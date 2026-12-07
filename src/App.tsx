@@ -406,22 +406,35 @@ export default function App() {
         ) {
           silentUpdateAttemptedRef.current = true;
           const checkRes = await fetch('/api/updates/check', { method: 'POST' });
-          if (!checkRes.ok || cancelled) return;
-          const checked = (await checkRes.json()) as AppUpdateStatus;
+          const checkedPayload = (await checkRes.json().catch(() => null)) as
+            | (AppUpdateStatus & { error?: string; status?: AppUpdateStatus })
+            | null;
           if (cancelled) return;
-          setUpdateStatus(checked);
+          if (!checkRes.ok) {
+            if (checkedPayload?.status) setUpdateStatus(checkedPayload.status);
+            return;
+          }
+          if (!checkedPayload) return;
+          setUpdateStatus(checkedPayload);
 
           if (
-            checked.updateAvailable &&
-            checked.updateSource === 'release' &&
-            !checked.requiresNativeUpdate &&
-            checked.canSelfPatch
+            checkedPayload.updateAvailable &&
+            checkedPayload.updateSource === 'release' &&
+            !checkedPayload.requiresNativeUpdate &&
+            checkedPayload.canSelfPatch
           ) {
             const installRes = await fetch('/api/updates/install', { method: 'POST' });
-            if (!installRes.ok || cancelled) return;
-            const installed = (await installRes.json()) as AppUpdateStatus;
-            if (!cancelled) {
-              setUpdateStatus(installed);
+            const installPayload = (await installRes.json().catch(() => null)) as
+              | (AppUpdateStatus & { error?: string; status?: AppUpdateStatus })
+              | null;
+            if (cancelled) return;
+            if (!installRes.ok) {
+              if (installPayload?.status) setUpdateStatus(installPayload.status);
+              if (installPayload?.error) setUpdateActionError(installPayload.error);
+              return;
+            }
+            if (installPayload) {
+              setUpdateStatus(installPayload);
             }
           }
         }
@@ -524,10 +537,20 @@ export default function App() {
       if (!data.restarting) {
         // Web mode fallback: reload SPA cleanly
         window.location.reload();
+        return;
       }
+      window.setTimeout(() => {
+        setIsRestartingForUpdate(false);
+        setUpdateActionError(
+          'Update is staged. If CouchCast did not reload automatically, close and reopen the app to apply it.'
+        );
+      }, 6000);
     } catch (error: unknown) {
       logOperationError('updates.restart', error);
       setIsRestartingForUpdate(false);
+      setUpdateActionError(
+        'Could not apply the update automatically. Close and reopen CouchCast to finish updating.'
+      );
     }
   }, []);
 

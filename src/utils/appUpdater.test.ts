@@ -16,6 +16,7 @@ import {
   parseAndValidateTarArchive,
   resolveAssetDownloadTarget,
   resolveBootPointerTransition,
+  sanitizeAppImageRelaunchArgs,
   sanitizeTarEntryPath,
   selectReleaseBundleAssets,
   shouldSendGithubAuthForUrl,
@@ -230,6 +231,27 @@ describe('appUpdater pure-Node USTAR extractor & rollback transitions', () => {
     );
     assert.equal(isAllowedUpdateUrl(urls.manifestUrl), true);
     assert.equal(isAllowedUpdateUrl(urls.bundleUrl), true);
+    assert.equal(
+      isAllowedUpdateUrl('https://github-releases.githubusercontent.com/1486483497/bundle.tar.gz'),
+      true
+    );
     assert.equal(buildDirectLatestReleaseUrls('invalid slug'), null);
+  });
+
+  it('strips ephemeral AppImage FUSE mount paths and one-shot flags before relaunching', () => {
+    const cleaned = sanitizeAppImageRelaunchArgs(
+      [
+        '/tmp/.mount_CouchCAb1234/usr/lib/couchcast/couchcast',
+        '/tmp/.mount_CouchCAb1234/usr/lib/couchcast/resources/app',
+        '--reset-data',
+        '--uninstall-cleanup',
+        '--start-fullscreen',
+      ],
+      {
+        appDir: '/tmp/.mount_CouchCAb1234',
+        builtinDir: '/tmp/.mount_CouchCAb1234/usr/lib/couchcast/resources/app',
+      }
+    );
+    assert.deepEqual(cleaned, ['--start-fullscreen']);
   });
 });

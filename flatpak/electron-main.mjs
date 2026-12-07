@@ -62,6 +62,8 @@ function readUpdatePointer(pointerFile) {
       bootAttempts: typeof raw.bootAttempts === 'number' ? raw.bootAttempts : 0,
       repo: typeof raw.repo === 'string' ? raw.repo : '',
       lastRollbackReason: typeof raw.lastRollbackReason === 'string' ? raw.lastRollbackReason : null,
+      activeCommitSha: typeof raw.activeCommitSha === 'string' ? raw.activeCommitSha : null,
+      pendingCommitSha: typeof raw.pendingCommitSha === 'string' ? raw.pendingCommitSha : null,
     };
   } catch {
     return null;
@@ -80,8 +82,11 @@ function writeUpdatePointer(pointerFile, root, state) {
 }
 
 function versionBundleIsValid(versionsDir, version) {
-  if (!version) return false;
-  const dir = path.join(versionsDir, version);
+  if (!version || typeof version !== 'string') return false;
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) return false;
+  const resolvedRoot = path.resolve(versionsDir);
+  const dir = path.resolve(resolvedRoot, version);
+  if (!dir.startsWith(resolvedRoot + path.sep)) return false;
   return (
     fs.existsSync(path.join(dir, 'dist', 'index.html')) &&
     fs.existsSync(path.join(dir, 'api-server.cjs'))
@@ -109,6 +114,10 @@ function resolveActiveBootPayload() {
         : next.previousVersion;
     next.activeVersion = next.pendingVersion;
     next.pendingVersion = null;
+    if (next.pendingCommitSha) {
+      next.activeCommitSha = next.pendingCommitSha;
+      next.pendingCommitSha = null;
+    }
     next.bootAttempts = 0;
     next.lastRollbackReason = null;
   }
@@ -262,25 +271,91 @@ function startStaticFallbackServer(distDir) {
   });
 }
 
+let blockerId = null;
+let localServer = null;
+let mainWindowRef = null;
+let currentAppOrigin = '';
+let isHotSwapping = false;
+
+function buildCleanAppImageRelaunchArgs() {
+  const appDir = process.env.APPDIR ? path.resolve(process.env.APPDIR) : null;
+  const builtinDir = path.resolve(__dirname);
+  return process.argv.slice(1).filter((arg) => {
+    if (!arg) return false;
+    if (arg === '--reset-data' || arg === '--uninstall-cleanup') return false;
+    if (arg.startsWith('/tmp/.mount_')) return false;
+    if (arg === builtinDir || arg.startsWith(builtinDir + path.sep)) return false;
+    if (appDir && (arg === appDir || arg.startsWith(appDir + path.sep))) return false;
+    return true;
+  });
+}
+
+function fallbackRelaunchProcess() {
+  try {
+    if (localServer) {
+      localServer.close();
+      localServer = null;
+    }
+  } catch {
+    // ignore close errors
+  }
+  const cleanArgs = buildCleanAppImageRelaunchArgs();
+  if (process.env.APPIMAGE && fs.existsSync(process.env.APPIMAGE)) {
+    app.relaunch({ execPath: process.env.APPIMAGE, args: cleanArgs });
+  } else {
+    app.relaunch({ args: cleanArgs });
+  }
+  app.exit(0);
+}
+
+async function applyUpdateInPlaceOrRelaunch() {
+  if (isHotSwapping) return;
+  if (!mainWindowRef || mainWindowRef.isDestroyed()) {
+    fallbackRelaunchProcess();
+    return;
+  }
+
+  isHotSwapping = true;
+  try {
+    const nextPayload = resolveActiveBootPayload();
+    if (nextPayload.apiServerPath && fs.existsSync(nextPayload.apiServerPath)) {
+      try {
+        const resolvedModule = require.resolve(nextPayload.apiServerPath);
+        delete require.cache[resolvedModule];
+      } catch {
+        // ignore cache eviction errors
+      }
+    }
+
+    const { server: nextServer, port: nextPort } = await startBackend(nextPayload);
+    const prevServer = localServer;
+    localServer = nextServer;
+    currentAppOrigin = `http://127.0.0.1:${nextPort}`;
+
+    await mainWindowRef.webContents.session.clearCache().catch(() => undefined);
+    await mainWindowRef.loadURL(`${currentAppOrigin}/`);
+    markBootHealthy(nextPayload.activeOverrideVersion);
+
+    if (prevServer && prevServer !== nextServer) {
+      setTimeout(() => {
+        try {
+          prevServer.close();
+        } catch {
+          // ignore close errors on previous server
+        }
+      }, 400);
+    }
+  } catch (error) {
+    logElectronError('updates.hotSwapFailed', error);
+    fallbackRelaunchProcess();
+  } finally {
+    isHotSwapping = false;
+  }
+}
+
 async function startBackend(payload) {
   const onRequestRelaunch = () => {
-    try {
-      if (localServer) {
-        localServer.close();
-        localServer = null;
-      }
-    } catch {
-      // ignore close errors
-    }
-    const relaunchArgs = process.argv
-      .slice(1)
-      .filter((arg) => arg !== '--reset-data' && arg !== '--uninstall-cleanup');
-    if (process.env.APPIMAGE && fs.existsSync(process.env.APPIMAGE)) {
-      app.relaunch({ execPath: process.env.APPIMAGE, args: relaunchArgs });
-    } else {
-      app.relaunch({ args: relaunchArgs });
-    }
-    app.exit(0);
+    void applyUpdateInPlaceOrRelaunch();
   };
 
   if (fs.existsSync(payload.apiServerPath)) {
@@ -316,9 +391,6 @@ async function startBackend(payload) {
   }
   return startStaticFallbackServer(payload.distDir);
 }
-
-let blockerId = null;
-let localServer = null;
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
@@ -361,7 +433,7 @@ app
       const { server, port } = await startBackend(bootPayload);
       localServer = server;
 
-      const appOrigin = `http://127.0.0.1:${port}`;
+      currentAppOrigin = `http://127.0.0.1:${port}`;
       const mainWindow = new BrowserWindow({
         width: 1920,
         height: 1080,
@@ -375,6 +447,12 @@ app
           sandbox: true,
         },
       });
+      mainWindowRef = mainWindow;
+      mainWindow.on('closed', () => {
+        if (mainWindowRef === mainWindow) {
+          mainWindowRef = null;
+        }
+      });
 
       mainWindow.webContents.on('before-input-event', (event, input) => {
         if (input.type === 'keyDown' && input.key === 'F11') {
@@ -384,7 +462,7 @@ app
       });
 
       mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-        if (url.startsWith(appOrigin) || url.startsWith('https://id.twitch.tv/')) {
+        if ((currentAppOrigin && url.startsWith(currentAppOrigin)) || url.startsWith('https://id.twitch.tv/')) {
           return {
             action: 'allow',
             overrideBrowserWindowOptions: {
@@ -406,7 +484,7 @@ app
         return { action: 'deny' };
       });
 
-      await mainWindow.loadURL(`${appOrigin}/`);
+      await mainWindow.loadURL(`${currentAppOrigin}/`);
       markBootHealthy(bootPayload.activeOverrideVersion);
     } catch (error) {
       logElectronError('app.startup', error);

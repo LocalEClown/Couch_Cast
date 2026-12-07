@@ -939,7 +939,7 @@ export function SettingsView({
                         </span>
                       </div>
                       <p className="text-xs text-slate-300">
-                        Restart CouchCast whenever you are ready to switch to the updated bundle.
+                        Apply now to reload CouchCast directly into the updated bundle—no AppImage re-download needed.
                       </p>
                     </div>
                     <button
@@ -953,7 +953,7 @@ export function SettingsView({
                         className={`w-3.5 h-3.5 ${isRestartingForUpdate ? 'animate-spin' : ''}`}
                         aria-hidden="true"
                       />
-                      {isRestartingForUpdate ? 'Restarting...' : 'Restart to Update'}
+                      {isRestartingForUpdate ? 'Applying Update...' : 'Apply Update Now'}
                     </button>
                   </div>
                 ) : updateStatus?.updateAvailable &&
@@ -983,12 +983,18 @@ export function SettingsView({
                       </p>
                     )}
 
+                    {!updateStatus.canSelfPatch && !updateStatus.requiresNativeUpdate && (
+                      <p data-testid="updates-web-mode-note" className="text-xs text-slate-400">
+                        You are viewing the browser preview. In-app patching downloads and applies updates directly inside the installed Linux AppImage or Flatpak.
+                      </p>
+                    )}
+
                     <div className="flex flex-wrap items-center gap-2 pt-1">
-                      {!updateStatus.requiresNativeUpdate && (
+                      {!updateStatus.requiresNativeUpdate && updateStatus.canSelfPatch && (
                         <button
                           type="button"
                           data-testid="settings-install-update-btn"
-                          disabled={isInstallingUpdate || !updateStatus.canSelfPatch}
+                          disabled={isInstallingUpdate}
                           onClick={() => void onInstallUpdate()}
                           className="tv-focusable inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#7C5CFF] hover:bg-[#6B4AF0] disabled:opacity-55 text-xs font-semibold text-white whitespace-nowrap"
                         >
@@ -997,6 +1003,18 @@ export function SettingsView({
                             ? 'Downloading & Verifying...'
                             : `Update Now (v${updateStatus.latestVersion})`}
                         </button>
+                      )}
+
+                      {!updateStatus.canSelfPatch && updateStatus.releaseUrl && (
+                        <a
+                          href={updateStatus.releaseUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="tv-focusable inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#7C5CFF] hover:bg-[#6B4AF0] text-xs font-semibold text-white whitespace-nowrap"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                          View Release v{updateStatus.latestVersion}
+                        </a>
                       )}
 
                       <button

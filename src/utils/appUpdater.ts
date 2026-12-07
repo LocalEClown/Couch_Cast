@@ -10,6 +10,7 @@ export const ALLOWED_GITHUB_HOSTS = new Set([
   'codeload.github.com',
   'objects.githubusercontent.com',
   'release-assets.githubusercontent.com',
+  'github-releases.githubusercontent.com',
 ]);
 
 export const BUNDLE_ARCHIVE_ASSET_NAMES = [
@@ -518,4 +519,30 @@ export function resolveBootPointerTransition(
     selectedVersion: state.activeVersion,
     rolledBackFrom,
   };
+}
+
+/**
+ * Strips one-shot maintenance flags and ephemeral AppImage FUSE mount paths
+ * (such as `/tmp/.mount_CouchC.../usr/lib/couchcast/resources/app`) from
+ * `process.argv.slice(1)` before relaunching `process.env.APPIMAGE`.
+ */
+export function sanitizeAppImageRelaunchArgs(
+  argv: ReadonlyArray<string>,
+  options?: { appDir?: string | null; builtinDir?: string | null }
+): string[] {
+  const appDir = options?.appDir ? path.resolve(options.appDir) : null;
+  const builtinDir = options?.builtinDir ? path.resolve(options.builtinDir) : null;
+
+  return argv.slice(1).filter((arg) => {
+    if (!arg) return false;
+    if (arg === '--reset-data' || arg === '--uninstall-cleanup') return false;
+    if (arg.startsWith('/tmp/.mount_')) return false;
+    if (builtinDir && (arg === builtinDir || arg.startsWith(builtinDir + path.sep))) {
+      return false;
+    }
+    if (appDir && (arg === appDir || arg.startsWith(appDir + path.sep))) {
+      return false;
+    }
+    return true;
+  });
 }

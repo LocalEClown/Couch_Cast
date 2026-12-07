@@ -280,8 +280,8 @@ export function createUpdateManager(options: UpdateManagerOptions) {
     );
   };
 
-  const getRunningVersion = (pointer: UpdatePointerState): string => {
-    return activeOverrideVersion || pointer.activeVersion || builtinVersion;
+  const getRunningVersion = (): string => {
+    return activeOverrideVersion || builtinVersion;
   };
 
   const getStatus = (): AppUpdateStatus => {
@@ -291,7 +291,7 @@ export function createUpdateManager(options: UpdateManagerOptions) {
       builtinRepo ||
       DEFAULT_COUCHCAST_GITHUB_REPO;
     const effectiveRepo = resolveEffectiveRepo(pointer);
-    const currentVersion = getRunningVersion(pointer);
+    const currentVersion = getRunningVersion();
     const patchSource: 'builtin' | 'local-override' = activeOverrideVersion
       ? 'local-override'
       : 'builtin';
@@ -419,7 +419,7 @@ export function createUpdateManager(options: UpdateManagerOptions) {
         ? commitJson.html_url
         : `https://github.com/${repo}/commits/${branch}`;
 
-    let remoteVersion = getRunningVersion(pointer);
+    let remoteVersion = getRunningVersion();
     try {
       const pkgBuf = await fetchAllowlistedBytes(
         `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(branch)}/package.json`,
@@ -463,7 +463,7 @@ export function createUpdateManager(options: UpdateManagerOptions) {
     const updateAvailable = isNewerCommitAvailable({
       currentCommitSha: pointer.activeCommitSha || localBuildMeta.commitSha,
       remoteCommitSha: commitSha,
-      currentVersion: getRunningVersion(pointer),
+      currentVersion: getRunningVersion(),
       remoteVersion,
       localTimestampMs: localBuildMeta.builtAtMs,
       remoteCommitDate: commitDate,
@@ -532,10 +532,10 @@ export function createUpdateManager(options: UpdateManagerOptions) {
           } catch {
             // Fall through to CDN manifest / repository branch commit check below
           }
-        } else if (err instanceof UpdateManagerError && (err.statusCode === 403 || err.statusCode === 429 || err.statusCode >= 500)) {
-          // Allow direct GitHub Releases CDN fallback when REST API is rate-limited
-        } else {
+        } else if (err instanceof UpdateManagerError && err.statusCode === 401) {
           throw err;
+        } else {
+          // Fall through to direct GitHub Releases CDN fallback when REST API is rate-limited or unreachable
         }
       }
 
@@ -557,7 +557,7 @@ export function createUpdateManager(options: UpdateManagerOptions) {
                 manifest.minNativeVersion && parseSemver(manifest.minNativeVersion)
                   ? normalizeVersionTag(manifest.minNativeVersion)
                   : null;
-              const runningVersion = getRunningVersion(pointer);
+              const runningVersion = getRunningVersion();
               const updateAvailable = isNewerVersionAvailable(runningVersion, latestVersion);
               const requiresNativeUpdate = !isNativeVersionCompatible(
                 nativeVersion,
@@ -654,7 +654,7 @@ export function createUpdateManager(options: UpdateManagerOptions) {
         }
       }
 
-      const runningVersion = getRunningVersion(pointer);
+      const runningVersion = getRunningVersion();
       const updateAvailable = isNewerVersionAvailable(runningVersion, latestVersion);
       const requiresNativeUpdate = !isNativeVersionCompatible(nativeVersion, minNativeVersion);
       const safeReleaseUrl =
@@ -722,7 +722,13 @@ export function createUpdateManager(options: UpdateManagerOptions) {
       );
     }
 
-    await checkForUpdates();
+    const cacheFresh =
+      cachedCheck.lastCheckedAt !== null &&
+      Date.now() - Date.parse(cachedCheck.lastCheckedAt) < 5 * 60_000 &&
+      Boolean(cachedCheck.bundleDownloadUrl);
+    if (!cacheFresh) {
+      await checkForUpdates();
+    }
 
     if (!cachedCheck.latestVersion) {
       throw new UpdateManagerError('No update metadata available from GitHub.', 502);

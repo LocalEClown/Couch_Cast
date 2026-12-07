@@ -57,7 +57,7 @@ modules:
           grep -E '^TWITCH_CLIENT_ID=[A-Za-z0-9]{15,40}$' .env | head -n 1 > /app/couchcast/.env
           chmod 644 /app/couchcast/.env
         fi
-      - printf '{"name":"couchcast","productName":"CouchCast","version":"1.0.0","type":"module","main":"electron-main.mjs"}\n' > /app/couchcast/package.json
+      - printf '{"name":"couchcast","productName":"CouchCast","version":"1.0.0","nativeVersion":"1.0.0","githubRepo":"LocalEClown/Couch_Cast","type":"module","main":"electron-main.mjs"}\n' > /app/couchcast/package.json
       - install -Dm755 flatpak/couchcast-launch.sh /app/bin/couchcast-launch
       - install -Dm644 flatpak/org.couchcast.TwitchTV.desktop /app/share/applications/org.couchcast.TwitchTV.desktop
       - install -Dm644 flatpak/org.couchcast.TwitchTV.metainfo.xml /app/share/metainfo/org.couchcast.TwitchTV.metainfo.xml
