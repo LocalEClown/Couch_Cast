@@ -363,13 +363,13 @@ export function selectHlsLevelForQuality(
 }
 
 /**
- * Resolves root-relative /api/twitch/variant?... URLs inside a Blob-backed HLS manifest
- * against the browser origin so hls.js can fetch them via same-origin XHR.
+ * Resolves root-relative /api/twitch/variant?... and /api/twitch/vod-variant?... URLs
+ * inside a Blob-backed HLS manifest against the browser origin so hls.js can fetch them via same-origin XHR.
  */
 export function resolveLocalHlsManifestUrls(manifestText: string, origin: string): string {
   const cleanOrigin = origin.replace(/\/+$/, '');
   return manifestText.replace(
-    /(^|\r?\n|URI=")(\/api\/twitch\/variant\?[^\s"'\r\n]+)/g,
+    /(^|\r?\n|URI=")(\/api\/twitch\/(?:variant|vod-variant|vod-seg)\?[^\s"'\r\n]+)/g,
     `$1${cleanOrigin}$2`
   );
 }

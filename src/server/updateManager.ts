@@ -9,6 +9,7 @@ import {
   extractSha256FromText,
   isAllowedUpdateUrl,
   isNativeVersionCompatible,
+  isNewerCommitAvailable,
   isNewerVersionAvailable,
   isValidGithubRepoSlug,
   normalizeGithubRepoSlug,
@@ -41,8 +42,14 @@ export interface UpdateManagerOptions {
 interface CachedCheckState {
   lastCheckedAt: string | null;
   updateAvailable: boolean;
+  updateSource: 'release' | 'repository' | null;
   latestVersion: string | null;
   latestReleaseName: string | null;
+  latestCommitSha: string | null;
+  latestCommitDate: string | null;
+  latestCommitUrl: string | null;
+  remoteWorkflowStatus: 'queued' | 'in_progress' | 'completed' | null;
+  remoteWorkflowConclusion: string | null;
   releaseNotes: string | null;
   releaseUrl: string | null;
   bundleSizeBytes: number | null;
@@ -70,6 +77,48 @@ function getUpdatesRootDir(): string {
 
 function resolveGithubToken(): string {
   return (process.env.COUCHCAST_GITHUB_TOKEN || process.env.GITHUB_TOKEN || '').trim();
+}
+
+function migrateLegacyRepoSlug(slug: string): string {
+  if (slug.toLowerCase() === 'localeclown/couchcast') {
+    return DEFAULT_COUCHCAST_GITHUB_REPO;
+  }
+  return slug;
+}
+
+function stripGithubUrlPrefix(raw: unknown): string {
+  let s = String(raw || '').trim();
+  s = s.replace(/^https?:\/\/(?:www\.)?github\.com\//i, '');
+  s = s.replace(/\.git$/i, '').replace(/\/+$/, '');
+  return migrateLegacyRepoSlug(s);
+}
+
+function readLocalBuildMeta(): { builtAtMs: number | null; commitSha: string | null } {
+  const candidates = [
+    path.resolve(process.cwd(), 'package.json'),
+    path.resolve(process.cwd(), 'manifest.json'),
+  ];
+  for (const file of candidates) {
+    try {
+      if (!fs.existsSync(file)) continue;
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as {
+        builtAt?: string;
+        commitSha?: string;
+      };
+      const builtAtMs =
+        typeof parsed.builtAt === 'string' && Number.isFinite(Date.parse(parsed.builtAt))
+          ? Date.parse(parsed.builtAt)
+          : fs.statSync(file).mtimeMs;
+      const commitSha =
+        typeof parsed.commitSha === 'string' && /^[a-f0-9]{7,40}$/i.test(parsed.commitSha.trim())
+          ? parsed.commitSha.trim().toLowerCase()
+          : null;
+      return { builtAtMs, commitSha };
+    } catch {
+      // ignore metadata read errors
+    }
+  }
+  return { builtAtMs: null, commitSha: null };
 }
 
 async function fetchAllowlistedBytes(
@@ -118,8 +167,6 @@ async function fetchAllowlistedBytes(
       if (!res.ok) {
         if (res.status === 401) {
           if (githubToken) {
-            // Token in environment was rejected or not authorized for this repo.
-            // Retry without token since public repositories do not require authentication:
             return await fetchAllowlistedBytes(rawUrl, maxBytes, accept, '');
           }
           throw new UpdateManagerError(
@@ -128,16 +175,11 @@ async function fetchAllowlistedBytes(
           );
         }
         if (res.status === 404) {
-          throw new UpdateManagerError(
-            githubToken
-              ? 'No published update bundle found on GitHub yet.'
-              : 'No published update bundle found yet (if you just exported to GitHub, wait ~20 seconds for Actions to finish building the release).',
-            404
-          );
+          throw new UpdateManagerError('Requested GitHub update endpoint returned 404.', 404);
         }
         if (res.status === 403 || res.status === 429) {
           throw new UpdateManagerError(
-            'GitHub Releases rate limit or permission check failed. Verify token access or try again shortly.',
+            'GitHub API rate limit or permission check failed. Verify token access or try again shortly.',
             429
           );
         }
@@ -160,7 +202,7 @@ async function fetchAllowlistedBytes(
     }
   }
 
-  throw new UpdateManagerError('Too many redirects while fetching GitHub Release.', 502);
+  throw new UpdateManagerError('Too many redirects while fetching GitHub update data.', 502);
 }
 
 export function createUpdateManager(options: UpdateManagerOptions) {
@@ -168,17 +210,24 @@ export function createUpdateManager(options: UpdateManagerOptions) {
   const builtinVersion = options.currentVersion || '1.0.0';
   const nativeVersion = options.nativeVersion || '1.0.0';
   const activeOverrideVersion = options.activeOverrideVersion || null;
-  const builtinRepo = normalizeGithubRepoSlug(options.builtinRepo);
+  const builtinRepo = migrateLegacyRepoSlug(normalizeGithubRepoSlug(options.builtinRepo));
 
   const updatesRoot = getUpdatesRootDir();
   const pointerPath = path.join(updatesRoot, 'active.json');
   const versionsDir = path.join(updatesRoot, 'versions');
+  const localBuildMeta = readLocalBuildMeta();
 
   let cachedCheck: CachedCheckState = {
     lastCheckedAt: null,
     updateAvailable: false,
+    updateSource: null,
     latestVersion: null,
     latestReleaseName: null,
+    latestCommitSha: null,
+    latestCommitDate: null,
+    latestCommitUrl: null,
+    remoteWorkflowStatus: null,
+    remoteWorkflowConclusion: null,
     releaseNotes: null,
     releaseUrl: null,
     bundleSizeBytes: null,
@@ -198,7 +247,11 @@ export function createUpdateManager(options: UpdateManagerOptions) {
         return { ...DEFAULT_UPDATE_POINTER };
       }
       const raw = JSON.parse(fs.readFileSync(pointerPath, 'utf8'));
-      return normalizeUpdatePointerState(raw);
+      const norm = normalizeUpdatePointerState(raw);
+      return {
+        ...norm,
+        repo: migrateLegacyRepoSlug(norm.repo),
+      };
     } catch {
       return { ...DEFAULT_UPDATE_POINTER };
     }
@@ -215,9 +268,12 @@ export function createUpdateManager(options: UpdateManagerOptions) {
 
   const resolveEffectiveRepo = (pointer?: UpdatePointerState): string => {
     const p = pointer ?? readPointer();
+    const envRepo = migrateLegacyRepoSlug(
+      normalizeGithubRepoSlug(process.env.COUCHCAST_GITHUB_REPO)
+    );
     return (
-      p.repo ||
-      normalizeGithubRepoSlug(process.env.COUCHCAST_GITHUB_REPO) ||
+      migrateLegacyRepoSlug(p.repo) ||
+      envRepo ||
       builtinRepo ||
       DEFAULT_COUCHCAST_GITHUB_REPO
     );
@@ -230,7 +286,7 @@ export function createUpdateManager(options: UpdateManagerOptions) {
   const getStatus = (): AppUpdateStatus => {
     const pointer = readPointer();
     const envDefaultRepo =
-      normalizeGithubRepoSlug(process.env.COUCHCAST_GITHUB_REPO) ||
+      migrateLegacyRepoSlug(normalizeGithubRepoSlug(process.env.COUCHCAST_GITHUB_REPO)) ||
       builtinRepo ||
       DEFAULT_COUCHCAST_GITHUB_REPO;
     const effectiveRepo = resolveEffectiveRepo(pointer);
@@ -252,8 +308,14 @@ export function createUpdateManager(options: UpdateManagerOptions) {
       envDefaultRepo,
       lastCheckedAt: cachedCheck.lastCheckedAt,
       updateAvailable: cachedCheck.updateAvailable,
+      updateSource: cachedCheck.updateSource,
       latestVersion: cachedCheck.latestVersion,
       latestReleaseName: cachedCheck.latestReleaseName,
+      latestCommitSha: cachedCheck.latestCommitSha,
+      latestCommitDate: cachedCheck.latestCommitDate,
+      latestCommitUrl: cachedCheck.latestCommitUrl,
+      remoteWorkflowStatus: cachedCheck.remoteWorkflowStatus,
+      remoteWorkflowConclusion: cachedCheck.remoteWorkflowConclusion,
       releaseNotes: cachedCheck.releaseNotes,
       releaseUrl: cachedCheck.releaseUrl,
       bundleSizeBytes: cachedCheck.bundleSizeBytes,
@@ -264,24 +326,30 @@ export function createUpdateManager(options: UpdateManagerOptions) {
   };
 
   const setGithubRepo = (rawRepo: unknown): AppUpdateStatus => {
-    const trimmed = String(rawRepo || '').trim();
-    if (trimmed && !isValidGithubRepoSlug(trimmed)) {
+    const cleaned = stripGithubUrlPrefix(rawRepo);
+    if (cleaned && !isValidGithubRepoSlug(cleaned)) {
       throw new UpdateManagerError(
-        'Enter a valid GitHub repository in owner/repo format (for example: alex/couchcast).',
+        'Enter a valid GitHub repository in owner/repo format (for example: LocalEClown/Couch_Cast).',
         400
       );
     }
     const pointer = readPointer();
     writePointer({
       ...pointer,
-      repo: trimmed ? normalizeGithubRepoSlug(trimmed) : '',
+      repo: cleaned ? normalizeGithubRepoSlug(cleaned) : '',
     });
     cachedCheck = {
       ...cachedCheck,
       lastCheckedAt: null,
       updateAvailable: false,
+      updateSource: null,
       latestVersion: null,
       latestReleaseName: null,
+      latestCommitSha: null,
+      latestCommitDate: null,
+      latestCommitUrl: null,
+      remoteWorkflowStatus: null,
+      remoteWorkflowConclusion: null,
       releaseNotes: null,
       releaseUrl: null,
       bundleSizeBytes: null,
@@ -293,6 +361,126 @@ export function createUpdateManager(options: UpdateManagerOptions) {
       errorMessage: null,
     };
     return getStatus();
+  };
+
+  const inspectRepositoryHead = async (
+    repo: string,
+    githubToken: string,
+    pointer: UpdatePointerState
+  ): Promise<{
+    branch: string;
+    commitSha: string;
+    shortSha: string;
+    commitDate: string | null;
+    commitTitle: string;
+    commitMessage: string;
+    commitUrl: string | null;
+    remoteVersion: string;
+    updateAvailable: boolean;
+    workflowStatus: 'queued' | 'in_progress' | 'completed' | null;
+    workflowConclusion: string | null;
+  }> => {
+    const repoMetaBuf = await fetchAllowlistedBytes(
+      `https://api.github.com/repos/${repo}`,
+      MAX_RELEASE_METADATA_BYTES,
+      'application/vnd.github+json',
+      githubToken
+    );
+    const repoMeta = JSON.parse(repoMetaBuf.toString('utf8')) as {
+      default_branch?: string;
+    };
+    const branch = (repoMeta.default_branch || 'main').trim();
+
+    const commitBuf = await fetchAllowlistedBytes(
+      `https://api.github.com/repos/${repo}/commits/${encodeURIComponent(branch)}`,
+      MAX_RELEASE_METADATA_BYTES,
+      'application/vnd.github+json',
+      githubToken
+    );
+    const commitJson = JSON.parse(commitBuf.toString('utf8')) as {
+      sha?: string;
+      html_url?: string;
+      commit?: {
+        message?: string;
+        committer?: { date?: string };
+        author?: { date?: string };
+      };
+    };
+
+    const commitSha = String(commitJson.sha || '').trim().toLowerCase();
+    const shortSha = commitSha.slice(0, 7) || 'head';
+    const commitDate =
+      commitJson.commit?.committer?.date || commitJson.commit?.author?.date || null;
+    const rawMsg = String(commitJson.commit?.message || '').trim();
+    const commitTitle = rawMsg.split('\n')[0].slice(0, 120) || `Commit ${shortSha}`;
+    const commitUrl =
+      commitJson.html_url && isAllowedUpdateUrl(commitJson.html_url)
+        ? commitJson.html_url
+        : `https://github.com/${repo}/commits/${branch}`;
+
+    let remoteVersion = getRunningVersion(pointer);
+    try {
+      const pkgBuf = await fetchAllowlistedBytes(
+        `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(branch)}/package.json`,
+        MAX_RELEASE_METADATA_BYTES,
+        'application/json',
+        ''
+      );
+      const pkg = JSON.parse(pkgBuf.toString('utf8')) as { version?: string };
+      if (pkg.version && parseSemver(pkg.version)) {
+        remoteVersion = normalizeVersionTag(pkg.version);
+      }
+    } catch {
+      // Optional remote package.json lookup failed; fall back cleanly
+    }
+
+    let workflowStatus: 'queued' | 'in_progress' | 'completed' | null = null;
+    let workflowConclusion: string | null = null;
+    try {
+      const runsBuf = await fetchAllowlistedBytes(
+        `https://api.github.com/repos/${repo}/actions/runs?branch=${encodeURIComponent(branch)}&per_page=1`,
+        MAX_RELEASE_METADATA_BYTES,
+        'application/vnd.github+json',
+        githubToken
+      );
+      const runsJson = JSON.parse(runsBuf.toString('utf8')) as {
+        workflow_runs?: Array<{ status?: string; conclusion?: string | null }>;
+      };
+      const latestRun = runsJson.workflow_runs?.[0];
+      if (
+        latestRun?.status === 'queued' ||
+        latestRun?.status === 'in_progress' ||
+        latestRun?.status === 'completed'
+      ) {
+        workflowStatus = latestRun.status;
+        workflowConclusion = latestRun.conclusion ?? null;
+      }
+    } catch {
+      // Best-effort GitHub Actions status lookup
+    }
+
+    const updateAvailable = isNewerCommitAvailable({
+      currentCommitSha: pointer.activeCommitSha || localBuildMeta.commitSha,
+      remoteCommitSha: commitSha,
+      currentVersion: getRunningVersion(pointer),
+      remoteVersion,
+      localTimestampMs: localBuildMeta.builtAtMs,
+      remoteCommitDate: commitDate,
+    });
+
+    return {
+      branch,
+      commitSha,
+      shortSha,
+      commitDate,
+      commitTitle,
+      commitMessage: rawMsg.slice(0, 1200),
+      commitUrl,
+      remoteVersion,
+      updateAvailable,
+      workflowStatus,
+      workflowConclusion,
+    };
   };
 
   const checkForUpdates = async (overrideRepo?: unknown): Promise<AppUpdateStatus> => {
@@ -323,7 +511,6 @@ export function createUpdateManager(options: UpdateManagerOptions) {
         release = JSON.parse(rawBuf.toString('utf8')) as GitHubReleaseLike;
       } catch (err: unknown) {
         if (err instanceof UpdateManagerError && err.statusCode === 404) {
-          // Check if any releases exist in the repository (e.g. pre-releases or tags without 'latest' tag)
           const listApiUrl = `https://api.github.com/repos/${repo}/releases?per_page=5`;
           try {
             const listBuf = await fetchAllowlistedBytes(
@@ -342,18 +529,39 @@ export function createUpdateManager(options: UpdateManagerOptions) {
               }
             }
           } catch {
-            // ignore list error and report specific 404
-          }
-
-          if (!release) {
-            throw new UpdateManagerError(
-              `No GitHub release found for "${repo}". To enable updates, create a Release on GitHub or push your code so GitHub Actions can build the release bundle.`,
-              404
-            );
+            // Fall through to repository branch commit check below
           }
         } else {
           throw err;
         }
+      }
+
+      // No GitHub Releases published yet (normal when exporting directly to the GitHub repository):
+      // check the repository's default branch commits cleanly instead of failing with a 404 error.
+      if (!release) {
+        const repoHead = await inspectRepositoryHead(repo, githubToken, pointer);
+        cachedCheck = {
+          lastCheckedAt: new Date().toISOString(),
+          updateAvailable: repoHead.updateAvailable,
+          updateSource: 'repository',
+          latestVersion: repoHead.remoteVersion,
+          latestReleaseName: `${repoHead.branch} @ ${repoHead.shortSha} — ${repoHead.commitTitle}`,
+          latestCommitSha: repoHead.shortSha,
+          latestCommitDate: repoHead.commitDate,
+          latestCommitUrl: repoHead.commitUrl,
+          remoteWorkflowStatus: repoHead.workflowStatus,
+          remoteWorkflowConclusion: repoHead.workflowConclusion,
+          releaseNotes: repoHead.commitMessage || null,
+          releaseUrl: repoHead.commitUrl,
+          bundleSizeBytes: null,
+          bundleDownloadUrl: null,
+          checksumDownloadUrl: null,
+          manifestDownloadUrl: null,
+          requiresNativeUpdate: false,
+          minNativeVersion: null,
+          errorMessage: null,
+        };
+        return getStatus();
       }
 
       const latestVersion = normalizeVersionTag(release.tag_name || release.name || '');
@@ -396,8 +604,14 @@ export function createUpdateManager(options: UpdateManagerOptions) {
       cachedCheck = {
         lastCheckedAt: new Date().toISOString(),
         updateAvailable,
+        updateSource: 'release',
         latestVersion,
         latestReleaseName: release.name ? String(release.name).slice(0, 120) : `v${latestVersion}`,
+        latestCommitSha: null,
+        latestCommitDate: null,
+        latestCommitUrl: null,
+        remoteWorkflowStatus: null,
+        remoteWorkflowConclusion: null,
         releaseNotes: release.body ? String(release.body).trim().slice(0, 1200) : null,
         releaseUrl: safeReleaseUrl,
         bundleSizeBytes: typeof bundleAsset?.size === 'number' ? bundleAsset.size : null,
@@ -413,7 +627,7 @@ export function createUpdateManager(options: UpdateManagerOptions) {
       const message =
         error instanceof UpdateManagerError
           ? error.message
-          : 'Unable to check GitHub Releases right now.';
+          : 'Unable to check GitHub repository updates right now.';
       cachedCheck = {
         ...cachedCheck,
         lastCheckedAt: new Date().toISOString(),
@@ -452,7 +666,7 @@ export function createUpdateManager(options: UpdateManagerOptions) {
     await checkForUpdates();
 
     if (!cachedCheck.latestVersion) {
-      throw new UpdateManagerError('No release metadata available from GitHub Releases.', 502);
+      throw new UpdateManagerError('No update metadata available from GitHub.', 502);
     }
     if (!cachedCheck.updateAvailable) {
       return getStatus();
@@ -464,6 +678,22 @@ export function createUpdateManager(options: UpdateManagerOptions) {
       );
     }
     if (!cachedCheck.bundleDownloadUrl) {
+      if (cachedCheck.updateSource === 'repository') {
+        const shaLabel = cachedCheck.latestCommitSha ? ` (${cachedCheck.latestCommitSha})` : '';
+        if (
+          cachedCheck.remoteWorkflowStatus === 'queued' ||
+          cachedCheck.remoteWorkflowStatus === 'in_progress'
+        ) {
+          throw new UpdateManagerError(
+            `GitHub Actions is currently building the update bundle for commit${shaLabel}. Try again in ~30 seconds.`,
+            409
+          );
+        }
+        throw new UpdateManagerError(
+          `Commit${shaLabel} is on GitHub, but no prebuilt Release bundle has been published yet. Trigger "Publish CouchCast Update Bundle" in GitHub Actions to publish a downloadable Release bundle.`,
+          409
+        );
+      }
       throw new UpdateManagerError(
         `Release v${cachedCheck.latestVersion} is missing the couchcast-bundle.tar.gz asset.`,
         404
@@ -574,6 +804,7 @@ export function createUpdateManager(options: UpdateManagerOptions) {
       const nextPointer = writePointer({
         ...prev,
         pendingVersion: bundleVersion,
+        pendingCommitSha: cachedCheck.latestCommitSha || prev.pendingCommitSha || null,
         lastRollbackReason: null,
       });
       pruneUnusedVersions(nextPointer);

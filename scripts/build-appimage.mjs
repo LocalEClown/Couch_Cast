@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
@@ -12,8 +13,8 @@ const ELECTRON_MODULE_DIR = path.join(ROOT_DIR, 'node_modules', 'electron');
 const ELECTRON_DIST_DIR = path.join(ELECTRON_MODULE_DIR, 'dist');
 const STAGING_ROOT = process.env.COUCHCAST_STAGING_DIR
   ? path.resolve(process.env.COUCHCAST_STAGING_DIR)
-  : path.join(ROOT_DIR, 'build');
-const APPDIR = path.join(STAGING_ROOT, 'CouchCast.AppDir');
+  : path.join(os.tmpdir(), 'couchcast-appimage-build');
+const APPDIR = path.join(STAGING_ROOT, `CouchCast.AppDir-${process.pid}`);
 const TOOLS_DIR = path.join(ROOT_DIR, 'build', 'tools');
 const APPIMAGETOOL_EXTRACTED = path.join(TOOLS_DIR, 'appimagetool-root');
 const APPIMAGETOOL_RUNNER = path.join(APPIMAGETOOL_EXTRACTED, 'AppRun');
@@ -219,6 +220,8 @@ async function buildAppImage() {
         productName: 'CouchCast',
         version: appVersion,
         nativeVersion: appVersion,
+        builtAt: new Date().toISOString(),
+        ...(process.env.GITHUB_SHA ? { commitSha: process.env.GITHUB_SHA } : {}),
         ...(builtinRepo ? { githubRepo: builtinRepo } : {}),
         type: 'module',
         main: 'electron-main.mjs',

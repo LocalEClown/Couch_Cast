@@ -1,32 +1,42 @@
 import { useMemo, useState } from 'react';
-import { Heart, Pin, PinOff, Play } from 'lucide-react';
+import { Eye, EyeOff, Heart, Pin, PinOff, Play } from 'lucide-react';
 import type { StreamChannel, VideoPreviewSettings } from '../types/twitch';
 import { formatViewerCount } from '../utils/bttvParser';
+import { useChannelHold } from '../hooks/useChannelHold';
 import { LiveStreamPreview } from './LiveStreamPreview';
 
 interface BrowseViewProps {
   channels: StreamChannel[];
   followedLogins: string[];
   pinnedLogins: string[];
+  hiddenCount?: number;
   pinLimitNotice: string | null;
   videoPreview: VideoPreviewSettings;
   onSelectChannel: (channel: StreamChannel) => void;
+  onInspectChannel?: (channel: StreamChannel) => void;
   onToggleFollow: (channel: StreamChannel) => void;
   onTogglePin: (login: string) => void;
+  onToggleHide?: (login: string) => void;
+  onUnhideAll?: () => void;
 }
 
 export function BrowseView({
   channels,
   followedLogins,
   pinnedLogins,
+  hiddenCount = 0,
   pinLimitNotice,
   videoPreview,
   onSelectChannel,
+  onInspectChannel,
   onToggleFollow,
   onTogglePin,
+  onToggleHide,
+  onUnhideAll,
 }: BrowseViewProps) {
   const [selectedCategory, setSelectedCategory] = useState<string>('All Channels');
   const [activePreviewKey, setActivePreviewKey] = useState<string | null>(null);
+  const { getHoldHandlers } = useChannelHold(onSelectChannel, onInspectChannel);
 
   const categories = useMemo(() => {
     const unique = new Set<string>();
@@ -95,7 +105,7 @@ export function BrowseView({
               <button
                 type="button"
                 data-tv-autofocus="true"
-                onClick={() => onSelectChannel(featured)}
+                {...getHoldHandlers(featured)}
                 onFocus={() => setActivePreviewKey(`hero-${featured.login}`)}
                 onBlur={() =>
                   setActivePreviewKey((curr) => (curr === `hero-${featured.login}` ? null : curr))
@@ -196,6 +206,33 @@ export function BrowseView({
           </p>
         )}
 
+        {channels.length === 0 ? (
+          <div className="rounded-2xl bg-[#141923] border border-white/8 p-12 text-center space-y-4">
+            <EyeOff className="w-9 h-9 text-slate-500 mx-auto" aria-hidden="true" />
+            <div className="space-y-1">
+              <h3 className="text-lg font-semibold text-white">
+                {hiddenCount > 0 ? 'All Browse channels are hidden' : 'No live channels available'}
+              </h3>
+              <p className="text-sm text-slate-400">
+                {hiddenCount > 0
+                  ? `${hiddenCount} hidden ${hiddenCount === 1 ? 'channel' : 'channels'} can be restored below or in Settings.`
+                  : 'Check back soon for live broadcasts.'}
+              </p>
+            </div>
+            {hiddenCount > 0 && onUnhideAll && (
+              <button
+                type="button"
+                data-tv-autofocus="true"
+                data-testid="browse-unhide-all-btn"
+                onClick={onUnhideAll}
+                className="tv-focusable inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#7C5CFF] hover:bg-[#6D4AEF] text-sm font-semibold text-white"
+              >
+                <Eye className="w-4 h-4" aria-hidden="true" />
+                Unhide All ({hiddenCount})
+              </button>
+            )}
+          </div>
+        ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
           {filteredChannels.map((channel) => {
             const followed = followedLogins.includes(channel.login);
@@ -204,6 +241,7 @@ export function BrowseView({
             return (
               <article
                 key={channel.id}
+                data-browse-login={channel.login}
                 onMouseEnter={() => setActivePreviewKey(cardKey)}
                 onMouseLeave={() =>
                   setActivePreviewKey((curr) => (curr === cardKey ? null : curr))
@@ -212,12 +250,12 @@ export function BrowseView({
               >
                 <button
                   type="button"
-                  onClick={() => onSelectChannel(channel)}
+                  {...getHoldHandlers(channel)}
                   onFocus={() => setActivePreviewKey(cardKey)}
                   onBlur={() =>
                     setActivePreviewKey((curr) => (curr === cardKey ? null : curr))
                   }
-                  aria-label={`Watch ${channel.displayName} in ${channel.resolution}`}
+                  aria-label={`Watch ${channel.displayName} in ${channel.resolution} (hold for channel info)`}
                   className="tv-focusable text-left flex-1 flex flex-col focus-visible:scale-[1.01]"
                 >
                   <div className="relative aspect-video w-full overflow-hidden bg-[#0B0E14]">
@@ -293,12 +331,26 @@ export function BrowseView({
                       />
                       {followed ? 'Following' : 'Follow'}
                     </button>
+
+                    {onToggleHide && (
+                      <button
+                        type="button"
+                        data-testid={`browse-hide-${channel.login}`}
+                        onClick={() => onToggleHide(channel.login)}
+                        aria-label={`Hide ${channel.displayName} from Browse`}
+                        title={`Hide ${channel.displayName} from Browse`}
+                        className="tv-focusable p-1.5 rounded-lg text-slate-400 hover:text-amber-300 hover:bg-white/8 shrink-0"
+                      >
+                        <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
                 </div>
               </article>
             );
           })}
         </div>
+        )}
       </section>
     </main>
   );

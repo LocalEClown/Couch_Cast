@@ -1068,15 +1068,7 @@ export function ChatOverlay({
           type="text"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder={
-            settings.widthPercent < 20
-              ? ircAuthMode === 'authenticated'
-                ? 'Send chat...'
-                : 'Chat...'
-              : ircAuthMode === 'authenticated'
-                ? 'Send to live Twitch chat (CatJAM PogU)...'
-                : 'Local preview: CatJAM PogU KEKW'
-          }
+          placeholder="type in chat"
           className="tv-focusable flex-1 min-w-0 bg-white/5 border border-white/10 rounded-lg px-2.5 py-2 text-sm text-white placeholder:text-slate-400 focus:border-[#7C5CFF]"
         />
 

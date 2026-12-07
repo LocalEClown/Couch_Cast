@@ -6,6 +6,7 @@ import type {
   AppView,
   AuthCapabilities,
   AuthSession,
+  ChannelVod,
   ChatOverlaySettings,
   PinnedLiveAlert,
   SidebarSettings,
@@ -29,40 +30,54 @@ import {
   loadLocalAccountSnapshot,
   partitionSidebarChannels,
   saveLocalAccountSnapshot,
+  toggleHiddenLogin,
   togglePinnedLogin,
 } from './utils/localAccountStorage';
 import { BrowseView } from './components/BrowseView';
+import { ChannelInfoModal } from './components/ChannelInfoModal';
 import { ChannelSidebar } from './components/ChannelSidebar';
 import { FollowingView } from './components/FollowingView';
-import { MiniPlayerPip } from './components/MiniPlayerPip';
 import { PinnedLivePill } from './components/PinnedLivePill';
 import { PlayerView, type PlayerRemoteControls } from './components/PlayerView';
 import { LoginView } from './components/LoginView';
 import { SearchView } from './components/SearchView';
 import { SettingsView } from './components/SettingsView';
+import { UnfollowHoldDialog } from './components/UnfollowHoldDialog';
 import { UpdateRestartBanner } from './components/UpdateRestartBanner';
 
-const BROWSE_TABS: readonly AppView[] = ['browse', 'followed', 'search', 'login', 'settings'];
+const BROWSE_TABS: readonly Exclude<AppView, 'watch'>[] = [
+  'browse',
+  'followed',
+  'search',
+  'login',
+  'settings',
+];
 
 export default function App() {
   const [initialSnapshot] = useState(() => loadLocalAccountSnapshot());
 
-  const [view, setView] = useState<AppView>(() => {
+  const [initialAutostart] = useState<boolean>(() => {
     try {
       if (typeof window !== 'undefined') {
-        const params = new URLSearchParams(window.location.search);
-        if (params.get('autostart') === '1') return 'watch';
+        return new URLSearchParams(window.location.search).get('autostart') === '1';
       }
     } catch (error: unknown) {
       logOperationError('routing.parseInitialQuery', error);
     }
-    return 'browse';
+    return false;
   });
 
-  const [returnView, setReturnView] = useState<'browse' | 'followed' | 'search'>('browse');
+  const [view, setView] = useState<Exclude<AppView, 'watch'>>('browse');
   const [directoryChannels, setDirectoryChannels] = useState<StreamChannel[]>(CURATED_CHANNELS);
-  const [activeChannel, setActiveChannel] = useState<StreamChannel>(CURATED_CHANNELS[0]);
-  const [pipChannel, setPipChannel] = useState<StreamChannel | null>(null);
+  const [playerChannel, setPlayerChannel] = useState<StreamChannel | null>(() =>
+    initialAutostart ? CURATED_CHANNELS[0] : null
+  );
+  const [playerVod, setPlayerVod] = useState<ChannelVod | null>(null);
+  const [playerMode, setPlayerMode] = useState<'fullscreen' | 'pip' | null>(() =>
+    initialAutostart ? 'fullscreen' : null
+  );
+  const [inspectedChannel, setInspectedChannel] = useState<StreamChannel | null>(null);
+  const [unfollowTarget, setUnfollowTarget] = useState<StreamChannel | null>(null);
   const [playerMuted, setPlayerMuted] = useState(false);
   const [playerVolume, setPlayerVolume] = useState(80);
   const playerControlsRef = useRef<PlayerRemoteControls | null>(null);
@@ -70,6 +85,7 @@ export default function App() {
 
   const [followedLogins, setFollowedLogins] = useState<string[]>(initialSnapshot.followedLogins);
   const [pinnedLogins, setPinnedLogins] = useState<string[]>(initialSnapshot.pinnedLogins);
+  const [hiddenLogins, setHiddenLogins] = useState<string[]>(initialSnapshot.hiddenLogins);
   const [pinLimitNotice, setPinLimitNotice] = useState<string | null>(null);
   const [followedStatusMap, setFollowedStatusMap] = useState<Record<string, StreamChannel>>({});
   const [accountFollowedChannels, setAccountFollowedChannels] = useState<StreamChannel[]>([]);
@@ -111,8 +127,10 @@ export default function App() {
   const [pinnedAlertBlurredAt, setPinnedAlertBlurredAt] = useState<number | null>(null);
   const pinnedPrevLiveRef = useRef<Record<string, boolean>>({});
   const pinnedInitLoginsRef = useRef<string[]>([]);
+  const isFullscreenPlayer = Boolean(playerChannel && playerMode === 'fullscreen');
+  const hasOpenModal = Boolean(inspectedChannel || unfollowTarget);
   const activeWatchLoginRef = useRef<string | null>(null);
-  activeWatchLoginRef.current = view === 'watch' ? activeChannel.login : null;
+  activeWatchLoginRef.current = isFullscreenPlayer && playerChannel ? playerChannel.login : null;
 
   const showPinLimitAlert = useCallback((message: string) => {
     setPinLimitNotice(message);
@@ -186,8 +204,8 @@ export default function App() {
         setDirectoryChannels(data.channels);
         if (initialLoad) {
           initialLoad = false;
-          setActiveChannel((prev) =>
-            prev.id === CURATED_CHANNELS[0].id ? data.channels![0] : prev
+          setPlayerChannel((prev) =>
+            prev && prev.id === CURATED_CHANNELS[0].id ? data.channels![0] : prev
           );
         }
       } catch (error: unknown) {
@@ -519,6 +537,7 @@ export default function App() {
       sessionToken: oauthSessionToken,
       followedLogins,
       pinnedLogins,
+      hiddenLogins,
       chatSettings,
       quality,
       videoPreview,
@@ -531,28 +550,44 @@ export default function App() {
     oauthSessionToken,
     followedLogins,
     pinnedLogins,
+    hiddenLogins,
     chatSettings,
     quality,
     videoPreview,
     sidebarSettings,
   ]);
 
-  const handleSelectChannel = useCallback(
-    (channel: StreamChannel) => {
-      if (view === 'followed' || view === 'browse' || view === 'search') {
-        setReturnView(view);
-      }
-      setPipChannel(null);
-      setActiveChannel(channel);
-      setView('watch');
-    },
-    [view]
-  );
+  const handleSelectChannel = useCallback((channel: StreamChannel) => {
+    setPlayerVod(null);
+    setPlayerChannel(channel);
+    setPlayerMode('fullscreen');
+  }, []);
+
+  const handleWatchVod = useCallback((channel: StreamChannel, vod: ChannelVod) => {
+    setPlayerChannel(channel);
+    setPlayerVod(vod);
+    setPlayerMode('fullscreen');
+  }, []);
 
   const handleLeavePlayerToPip = useCallback(() => {
-    setPipChannel(activeChannel);
-    setView(returnView);
-  }, [activeChannel, returnView]);
+    if (!playerChannel) return;
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (activeEl?.closest('[data-testid="player-stage"]')) {
+      activeEl.blur();
+    }
+    setPlayerMode('pip');
+  }, [playerChannel]);
+
+  const handleExpandFromPip = useCallback(() => {
+    if (!playerChannel) return;
+    setPlayerMode('fullscreen');
+  }, [playerChannel]);
+
+  const handleClosePip = useCallback(() => {
+    setPlayerMode(null);
+    setPlayerChannel(null);
+    setPlayerVod(null);
+  }, []);
 
   const handleToggleFollow = useCallback((channel: StreamChannel) => {
     setFollowedLogins((prev) =>
@@ -578,6 +613,19 @@ export default function App() {
     },
     [pinnedLogins, showPinLimitAlert]
   );
+
+  const handleToggleHide = useCallback((login: string) => {
+    setHiddenLogins((prev) => toggleHiddenLogin(prev, login).hidden);
+  }, []);
+
+  const handleUnhideChannel = useCallback((login: string) => {
+    const clean = login.trim().toLowerCase();
+    setHiddenLogins((prev) => prev.filter((item) => item.toLowerCase() !== clean));
+  }, []);
+
+  const handleUnhideAllChannels = useCallback(() => {
+    setHiddenLogins([]);
+  }, []);
 
   const handleUpdateChatSettings = useCallback((patch: Partial<ChatOverlaySettings>) => {
     setChatSettings((prev) => ({ ...prev, ...patch }));
@@ -636,13 +684,18 @@ export default function App() {
     }
 
     const defaults = getDefaultLocalSnapshot();
-    setPipChannel(null);
+    setPlayerMode(null);
+    setPlayerChannel(null);
+    setPlayerVod(null);
+    setInspectedChannel(null);
+    setUnfollowTarget(null);
     setOauthSessionToken(null);
     setOauthSession(null);
     setAccountFollowedChannels([]);
     setSignedInUser(null);
     setFollowedLogins(defaults.followedLogins);
     setPinnedLogins(defaults.pinnedLogins);
+    setHiddenLogins(defaults.hiddenLogins);
     setChatSettings(defaults.chatSettings);
     setQuality(defaults.quality);
     setVideoPreview(defaults.videoPreview);
@@ -654,33 +707,101 @@ export default function App() {
     playerControlsRef.current = controls;
   }, []);
 
+  const visibleDirectoryChannels = useMemo(() => {
+    if (hiddenLogins.length === 0) return directoryChannels;
+    const hiddenSet = new Set(hiddenLogins.map((h) => h.toLowerCase()));
+    return directoryChannels.filter((ch) => !hiddenSet.has(ch.login.toLowerCase()));
+  }, [directoryChannels, hiddenLogins]);
+
   const handleBumper = useCallback(
     (delta: -1 | 1) => {
-      if (view === 'watch') {
-        if (directoryChannels.length <= 1) return;
-        const currentIdx = directoryChannels.findIndex((c) => c.login === activeChannel.login);
+      if (hasOpenModal) return;
+      if (isFullscreenPlayer && playerChannel) {
+        const pool = visibleDirectoryChannels.length > 0 ? visibleDirectoryChannels : directoryChannels;
+        if (pool.length <= 1) return;
+        const currentIdx = pool.findIndex((c) => c.login === playerChannel.login);
         const startIdx = currentIdx >= 0 ? currentIdx : 0;
-        const nextIdx = (startIdx + delta + directoryChannels.length) % directoryChannels.length;
-        setActiveChannel(directoryChannels[nextIdx]);
+        const nextIdx = (startIdx + delta + pool.length) % pool.length;
+        setPlayerVod(null);
+        setPlayerChannel(pool[nextIdx]);
         return;
       }
       const nextTab = cycleTabOrder(BROWSE_TABS, view, delta);
       setView(nextTab);
     },
-    [view, directoryChannels, activeChannel.login]
+    [hasOpenModal, isFullscreenPlayer, playerChannel, visibleDirectoryChannels, directoryChannels, view]
   );
 
+  const handleFocusSidebar = useCallback(() => {
+    if (hasOpenModal) return;
+    if (isFullscreenPlayer) {
+      playerControlsRef.current?.toggleMute();
+      return;
+    }
+    const firstSidebarFocusable = document.querySelector<HTMLElement>(
+      '[data-testid="channel-sidebar"] .tv-focusable'
+    );
+    if (firstSidebarFocusable) {
+      try {
+        document.documentElement.dataset.inputMode = 'remote';
+      } catch {
+        // ignore
+      }
+      firstSidebarFocusable.focus({ preventScroll: true });
+      firstSidebarFocusable.scrollIntoView({ behavior: 'auto', block: 'nearest' });
+    }
+  }, [hasOpenModal, isFullscreenPlayer]);
+
+  const handleSelectPipShortcut = useCallback(() => {
+    if (hasOpenModal) return;
+    if (isFullscreenPlayer) {
+      playerControlsRef.current?.cycleChatMode();
+      return;
+    }
+    if (playerMode === 'pip') {
+      const pipExpand = document.querySelector<HTMLElement>('[data-testid="pip-expand-btn"]');
+      if (pipExpand) {
+        try {
+          document.documentElement.dataset.inputMode = 'remote';
+        } catch {
+          // ignore
+        }
+        pipExpand.focus({ preventScroll: true });
+      }
+    }
+  }, [hasOpenModal, isFullscreenPlayer, playerMode]);
+
   const handleGlobalBack = useCallback(() => {
-    if (view === 'watch') {
+    if (unfollowTarget) {
+      setUnfollowTarget(null);
+      return;
+    }
+    if (inspectedChannel) {
+      setInspectedChannel(null);
+      return;
+    }
+    if (isFullscreenPlayer) {
       if (playerControlsRef.current) {
         playerControlsRef.current.handleBack();
       } else {
-        setView(returnView);
+        handleLeavePlayerToPip();
       }
       return;
     }
 
     const activeEl = document.activeElement as HTMLElement | null;
+    if (activeEl?.closest('[data-tv-isolated-region="pip"]')) {
+      const target =
+        document.querySelector<HTMLElement>('header [aria-current="page"]') ??
+        document.querySelector<HTMLElement>('[data-tv-autofocus="true"]');
+      if (target) {
+        target.focus({ preventScroll: true });
+      } else {
+        activeEl.blur();
+      }
+      return;
+    }
+
     const inHeader = Boolean(activeEl?.closest('header'));
     if (!inHeader) {
       const currentTabBtn = document.querySelector<HTMLElement>('header [aria-current="page"]');
@@ -694,16 +815,16 @@ export default function App() {
     if (view !== 'browse') {
       setView('browse');
     }
-  }, [view, returnView]);
+  }, [unfollowTarget, inspectedChannel, isFullscreenPlayer, handleLeavePlayerToPip, view]);
 
   const spatialNav = useSpatialNavigation({
-    activeViewKey: `${view}:${activeChannel.login}`,
+    activeViewKey: `${isFullscreenPlayer ? `watch:${playerChannel?.login ?? ''}:${playerVod?.id ?? ''}` : view}`,
     onBeforeMove: (direction) => {
-      if (view !== 'watch') return false;
+      if (!isFullscreenPlayer || hasOpenModal) return false;
       return Boolean(playerControlsRef.current?.beforeSpatialMove(direction));
     },
     onBeforeActivate: () => {
-      if (view !== 'watch') return false;
+      if (!isFullscreenPlayer || hasOpenModal) return false;
       return Boolean(playerControlsRef.current?.beforeSpatialActivate());
     },
     onBack: handleGlobalBack,
@@ -712,12 +833,15 @@ export default function App() {
     onToggleMute: () => playerControlsRef.current?.toggleMute(),
     onTogglePlay: () => playerControlsRef.current?.togglePlay(),
     onOpenMenu: () => {
-      if (view === 'watch') {
+      if (hasOpenModal) return;
+      if (isFullscreenPlayer) {
         playerControlsRef.current?.toggleOsd();
       } else {
         setView((prev) => (prev === 'settings' ? 'browse' : 'settings'));
       }
     },
+    onShortcutX: handleFocusSidebar,
+    onShortcutY: handleSelectPipShortcut,
   });
 
   const handleGamepadAction = useCallback(
@@ -737,17 +861,10 @@ export default function App() {
             handleGlobalBack();
             break;
           case 'actionX':
-            if (view === 'watch') {
-              playerControlsRef.current?.toggleMute();
-            }
+            handleFocusSidebar();
             break;
           case 'actionY':
-            if (view === 'watch') {
-              playerControlsRef.current?.cycleChatMode();
-            } else {
-              setPipChannel(null);
-              setView('watch');
-            }
+            handleSelectPipShortcut();
             break;
           case 'bumperLeft':
             handleBumper(-1);
@@ -756,7 +873,8 @@ export default function App() {
             handleBumper(1);
             break;
           case 'menu':
-            if (view === 'watch') {
+            if (hasOpenModal) return;
+            if (isFullscreenPlayer) {
               playerControlsRef.current?.toggleOsd();
             } else {
               setView((prev) => (prev === 'settings' ? 'browse' : 'settings'));
@@ -767,13 +885,26 @@ export default function App() {
         logOperationError('gamepad.handleAction', error, { action });
       }
     },
-    [spatialNav, handleGlobalBack, handleBumper, view]
+    [
+      spatialNav,
+      handleGlobalBack,
+      handleFocusSidebar,
+      handleSelectPipShortcut,
+      handleBumper,
+      hasOpenModal,
+      isFullscreenPlayer,
+    ]
   );
+
+  const handleGamepadConfirmHoldChange = useCallback((held: boolean) => {
+    window.dispatchEvent(new CustomEvent(held ? 'couchcast:hold-start' : 'couchcast:hold-end'));
+  }, []);
 
   // Full W3C Gamepad support (Xbox / DualSense / 8BitDo / Steam Deck)
   const { connectedGamepad } = useGamepadNav({
     onAction: handleGamepadAction,
     onRightStickScroll: spatialNav.scrollActiveRegion,
+    onConfirmHoldChange: handleGamepadConfirmHoldChange,
   });
 
   const effectiveAuthSession = useMemo<AuthSession>(() => {
@@ -884,9 +1015,39 @@ export default function App() {
         directoryChannels,
         followedStatusMap,
         showPinned: sidebarSettings.showPinned,
+        hiddenLogins,
       }),
-    [pinnedLogins, followedChannels, directoryChannels, followedStatusMap, sidebarSettings.showPinned]
+    [
+      pinnedLogins,
+      followedChannels,
+      directoryChannels,
+      followedStatusMap,
+      sidebarSettings.showPinned,
+      hiddenLogins,
+    ]
   );
+
+  // Listen for hold-A / hold-Enter channel inspection events dispatched by spatial/gamepad hooks
+  useEffect(() => {
+    const onChannelHold = (e: Event) => {
+      const target = e.target as HTMLElement | null;
+      const login = target
+        ?.closest<HTMLElement>('[data-channel-login]')
+        ?.getAttribute('data-channel-login')
+        ?.toLowerCase();
+      if (!login) return;
+
+      const found =
+        followedChannels.find((c) => c.login === login) ??
+        directoryChannels.find((c) => c.login === login) ??
+        CURATED_CHANNELS.find((c) => c.login === login) ??
+        createCustomChannel(login);
+      setInspectedChannel(found);
+    };
+
+    window.addEventListener('couchcast:channel-hold', onChannelHold);
+    return () => window.removeEventListener('couchcast:channel-hold', onChannelHold);
+  }, [followedChannels, directoryChannels]);
 
   const handleOpenPinnedLiveChannel = useCallback(
     (ch: StreamChannel) => {
@@ -912,64 +1073,29 @@ export default function App() {
   const pinnedLiveOverlay = (
     <PinnedLivePill
       alert={pinnedLiveAlert}
-      hasTopBanner={hasPendingRestart && view !== 'watch'}
+      hasTopBanner={hasPendingRestart && !isFullscreenPlayer}
       onFocusChange={handlePinnedAlertFocusChange}
       onOpenChannel={handleOpenPinnedLiveChannel}
     />
   );
 
-  if (view === 'watch') {
-    return (
-      <>
-        <PlayerView
-          channel={activeChannel}
-          isFollowed={followedLogins.includes(activeChannel.login)}
-          signedInUser={effectiveAuthSession.login}
-          oauthSessionToken={oauthSessionToken}
-          canSendIrc={effectiveAuthSession.canSendIrc}
-          quality={quality}
-          chatSettings={chatSettings}
-          pinnedChannels={sidebarChannels.pinned}
-          followedLiveChannels={sidebarChannels.followedLive}
-          suggestedChannels={sidebarChannels.suggestions}
-          pinnedLogins={pinnedLogins}
-          followedLogins={followedLogins}
-          sidebarSettings={sidebarSettings}
-          pinLimitNotice={pinLimitNotice}
-          isMuted={playerMuted}
-          volume={playerVolume}
-          onMuteChange={setPlayerMuted}
-          onVolumeChange={setPlayerVolume}
-          onSelectChannel={handleSelectChannel}
-          onTogglePin={handleTogglePin}
-          onResizeSidebar={handleResizeSidebar}
-          onBack={handleLeavePlayerToPip}
-          onToggleFollow={handleToggleFollow}
-          onChangeQuality={setQuality}
-          onUpdateChatSettings={handleUpdateChatSettings}
-          onRegisterRemoteControls={handleRegisterPlayerControls}
-        />
-        <UpdateRestartBanner
-          variant="floating"
-          pendingVersion={updateStatus?.pendingRestartVersion ?? null}
-          isRestarting={isRestartingForUpdate}
-          onRestart={() => void handleRestartToUpdate()}
-        />
-        {pinnedLiveOverlay}
-      </>
-    );
-  }
-
   return (
-    <div className="min-h-screen bg-[#0B0E14] text-[#F1F5F9] flex flex-col">
-      {/* Persistent top chrome: update restart bar (when ready) stacked cleanly above 3-zone header */}
-      <div className="sticky top-0 z-30">
-        <UpdateRestartBanner
-          variant="sticky-bar"
-          pendingVersion={updateStatus?.pendingRestartVersion ?? null}
-          isRestarting={isRestartingForUpdate}
-          onRestart={() => void handleRestartToUpdate()}
-        />
+    <>
+      <div
+        aria-hidden={isFullscreenPlayer || undefined}
+        inert={isFullscreenPlayer ? true : undefined}
+        className={`min-h-screen bg-[#0B0E14] text-[#F1F5F9] flex flex-col ${
+          isFullscreenPlayer ? 'invisible pointer-events-none select-none' : ''
+        }`}
+      >
+        {/* Persistent top chrome: update restart bar (when ready) stacked cleanly above 3-zone header */}
+        <div className="sticky top-0 z-30">
+          <UpdateRestartBanner
+            variant="sticky-bar"
+            pendingVersion={updateStatus?.pendingRestartVersion ?? null}
+            isRestarting={isRestartingForUpdate}
+            onRestart={() => void handleRestartToUpdate()}
+          />
 
         {/* Strict 3-Zone Top Navigation Bar: Brand | Browse, Followed, Search | Twitch Login Icon & Settings Icon */}
         <header className="bg-[#0B0E14]/92 backdrop-blur-md border-b border-white/8">
@@ -1102,133 +1228,205 @@ export default function App() {
         </header>
       </div>
 
-      <div className="flex-1 flex flex-col lg:flex-row min-w-0 max-w-[1640px] w-full mx-auto">
-        {sidebarSettings.showSidebar && (
-          <ChannelSidebar
-            pinnedChannels={sidebarChannels.pinned}
-            followedLiveChannels={sidebarChannels.followedLive}
-            suggestedChannels={sidebarChannels.suggestions}
-            pinnedLogins={pinnedLogins}
-            followedLogins={followedLogins}
-            sidebarSettings={sidebarSettings}
-            pinLimitNotice={pinLimitNotice}
-            onSelectChannel={handleSelectChannel}
-            onTogglePin={handleTogglePin}
-            onToggleFollow={handleToggleFollow}
-            onResizeWidth={handleResizeSidebar}
-          />
-        )}
-
-        <div className="flex-1 min-w-0">
-          {view === 'browse' && (
-            <BrowseView
-              channels={directoryChannels}
+        <div className="flex-1 flex flex-col lg:flex-row min-w-0 max-w-[1640px] w-full mx-auto">
+          {sidebarSettings.showSidebar && (
+            <ChannelSidebar
+              pinnedChannels={sidebarChannels.pinned}
+              followedLiveChannels={sidebarChannels.followedLive}
+              suggestedChannels={sidebarChannels.suggestions}
+              pinnedLogins={pinnedLogins}
               followedLogins={followedLogins}
-              pinnedLogins={pinnedLogins}
-              pinLimitNotice={pinLimitNotice}
-              videoPreview={videoPreview}
-              onSelectChannel={handleSelectChannel}
-              onToggleFollow={handleToggleFollow}
-              onTogglePin={handleTogglePin}
-            />
-          )}
-
-          {view === 'followed' && (
-            <FollowingView
-              followedChannels={followedChannels}
-              pinnedLogins={pinnedLogins}
-              pinLimitNotice={pinLimitNotice}
-              videoPreview={videoPreview}
-              isSyncing={isSyncingFollowed}
-              isOAuthSynced={effectiveAuthSession.mode === 'oauth'}
-              onRefreshFollowed={() => void refreshFollowedStatuses()}
-              onSelectChannel={handleSelectChannel}
-              onUnfollow={handleUnfollow}
-              onTogglePin={handleTogglePin}
-              onGoBrowse={() => setView('browse')}
-              onGoSearch={() => setView('search')}
-            />
-          )}
-
-          {view === 'search' && (
-            <SearchView
-              directoryChannels={directoryChannels}
-              followedChannels={followedChannels}
-              followedLogins={followedLogins}
-              pinnedLogins={pinnedLogins}
-              pinLimitNotice={pinLimitNotice}
-              videoPreview={videoPreview}
-              onSelectChannel={handleSelectChannel}
-              onToggleFollow={handleToggleFollow}
-              onTogglePin={handleTogglePin}
-            />
-          )}
-
-          {view === 'login' && (
-            <LoginView
-              authSession={effectiveAuthSession}
-              capabilities={authCapabilities}
-              followedCount={followedChannels.length}
-              onLocalSignIn={(username) => setSignedInUser(username)}
-              onOAuthSignInSuccess={handleOAuthSignInSuccess}
-              onSignOut={handleSignOut}
-              onGoBrowse={() => setView('browse')}
-            />
-          )}
-
-          {view === 'settings' && (
-            <SettingsView
-              quality={quality}
-              chatSettings={chatSettings}
-              videoPreview={videoPreview}
               sidebarSettings={sidebarSettings}
-              updateStatus={updateStatus}
-              isCheckingUpdates={isCheckingUpdates}
-              isInstallingUpdate={isInstallingUpdate}
-              isRestartingForUpdate={isRestartingForUpdate}
-              updateActionError={updateActionError}
-              onChangeQuality={setQuality}
-              onUpdateChatSettings={handleUpdateChatSettings}
-              onUpdateVideoPreview={handleUpdateVideoPreview}
-              onUpdateSidebarSettings={handleUpdateSidebarSettings}
-              onSaveUpdateRepo={handleSaveUpdateRepo}
-              onCheckForUpdates={handleCheckForUpdates}
-              onInstallUpdate={handleInstallUpdate}
-              onRestoreBuiltinUpdate={handleRestoreBuiltinUpdate}
-              onRestartToUpdate={handleRestartToUpdate}
-              onResetDefaults={handleResetDefaults}
-              onDeleteAllSavedInfo={handleDeleteAllSavedInfo}
+              pinLimitNotice={pinLimitNotice}
+              onSelectChannel={handleSelectChannel}
+              onInspectChannel={setInspectedChannel}
+              onTogglePin={handleTogglePin}
+              onToggleFollow={handleToggleFollow}
+              onResizeWidth={handleResizeSidebar}
             />
           )}
+
+          <div className="flex-1 min-w-0">
+            {view === 'browse' && (
+              <BrowseView
+                channels={visibleDirectoryChannels}
+                followedLogins={followedLogins}
+                pinnedLogins={pinnedLogins}
+                hiddenCount={hiddenLogins.length}
+                pinLimitNotice={pinLimitNotice}
+                videoPreview={videoPreview}
+                onSelectChannel={handleSelectChannel}
+                onInspectChannel={setInspectedChannel}
+                onToggleFollow={handleToggleFollow}
+                onTogglePin={handleTogglePin}
+                onToggleHide={handleToggleHide}
+                onUnhideAll={handleUnhideAllChannels}
+              />
+            )}
+
+            {view === 'followed' && (
+              <FollowingView
+                followedChannels={followedChannels}
+                pinnedLogins={pinnedLogins}
+                pinLimitNotice={pinLimitNotice}
+                videoPreview={videoPreview}
+                isSyncing={isSyncingFollowed}
+                isOAuthSynced={effectiveAuthSession.mode === 'oauth'}
+                onRefreshFollowed={() => void refreshFollowedStatuses()}
+                onSelectChannel={handleSelectChannel}
+                onInspectChannel={setInspectedChannel}
+                onUnfollow={handleUnfollow}
+                onTogglePin={handleTogglePin}
+                onGoBrowse={() => setView('browse')}
+                onGoSearch={() => setView('search')}
+              />
+            )}
+
+            {view === 'search' && (
+              <SearchView
+                directoryChannels={directoryChannels}
+                followedChannels={followedChannels}
+                followedLogins={followedLogins}
+                pinnedLogins={pinnedLogins}
+                pinLimitNotice={pinLimitNotice}
+                videoPreview={videoPreview}
+                onSelectChannel={handleSelectChannel}
+                onInspectChannel={setInspectedChannel}
+                onToggleFollow={handleToggleFollow}
+                onTogglePin={handleTogglePin}
+              />
+            )}
+
+            {view === 'login' && (
+              <LoginView
+                authSession={effectiveAuthSession}
+                capabilities={authCapabilities}
+                followedCount={followedChannels.length}
+                onLocalSignIn={(username) => setSignedInUser(username)}
+                onOAuthSignInSuccess={handleOAuthSignInSuccess}
+                onSignOut={handleSignOut}
+                onGoBrowse={() => setView('browse')}
+              />
+            )}
+
+            {view === 'settings' && (
+              <SettingsView
+                quality={quality}
+                chatSettings={chatSettings}
+                videoPreview={videoPreview}
+                sidebarSettings={sidebarSettings}
+                hiddenLogins={hiddenLogins}
+                updateStatus={updateStatus}
+                isCheckingUpdates={isCheckingUpdates}
+                isInstallingUpdate={isInstallingUpdate}
+                isRestartingForUpdate={isRestartingForUpdate}
+                updateActionError={updateActionError}
+                onChangeQuality={setQuality}
+                onUpdateChatSettings={handleUpdateChatSettings}
+                onUpdateVideoPreview={handleUpdateVideoPreview}
+                onUpdateSidebarSettings={handleUpdateSidebarSettings}
+                onUnhideChannel={handleUnhideChannel}
+                onUnhideAllChannels={handleUnhideAllChannels}
+                onSaveUpdateRepo={handleSaveUpdateRepo}
+                onCheckForUpdates={handleCheckForUpdates}
+                onInstallUpdate={handleInstallUpdate}
+                onRestoreBuiltinUpdate={handleRestoreBuiltinUpdate}
+                onRestartToUpdate={handleRestartToUpdate}
+                onResetDefaults={handleResetDefaults}
+                onDeleteAllSavedInfo={handleDeleteAllSavedInfo}
+              />
+            )}
+          </div>
         </div>
+
+        {/* Quiet minimal footer */}
+        <footer className="border-t border-white/8 mt-12">
+          <div className="max-w-[1640px] mx-auto px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-400">
+            <span>
+              CouchCast · 10-Foot Living-Room Twitch Client
+              {connectedGamepad ? ' · Controller Connected' : ''}
+            </span>
+            <span className="font-mono">
+              D-Pad/Stick Move · Enter/A Select · Hold A Info · X Sidebar · Y Mini Player · LB/RB Tabs
+            </span>
+          </div>
+        </footer>
       </div>
 
-      {/* Quiet minimal footer */}
-      <footer className="border-t border-white/8 mt-12">
-        <div className="max-w-[1640px] mx-auto px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-400">
-          <span>
-            CouchCast · 10-Foot Living-Room Twitch Client
-            {connectedGamepad ? ' · Controller Connected' : ''}
-          </span>
-          <span className="font-mono">
-            Remote / Controller: D-Pad or Stick to Move · Enter/A Select · Back/B Return · LB/RB or PgUp/PgDn Tabs &amp; Channels
-          </span>
-        </div>
-      </footer>
-
-      {pipChannel && (
-        <MiniPlayerPip
-          channel={pipChannel}
+      {/* Persistent Animated Video Stage (animates seamlessly Fullscreen <-> Bottom-Right PiP without reloading) */}
+      {playerChannel && playerMode && (
+        <PlayerView
+          channel={playerChannel}
+          vod={playerVod}
+          mode={playerMode}
+          hasOpenModal={hasOpenModal}
+          isFollowed={followedLogins.includes(playerChannel.login)}
+          signedInUser={effectiveAuthSession.login}
+          oauthSessionToken={oauthSessionToken}
+          canSendIrc={effectiveAuthSession.canSendIrc}
           quality={quality}
+          chatSettings={chatSettings}
+          pinnedChannels={sidebarChannels.pinned}
+          followedLiveChannels={sidebarChannels.followedLive}
+          suggestedChannels={sidebarChannels.suggestions}
+          pinnedLogins={pinnedLogins}
+          followedLogins={followedLogins}
+          sidebarSettings={sidebarSettings}
+          pinLimitNotice={pinLimitNotice}
           isMuted={playerMuted}
           volume={playerVolume}
           onMuteChange={setPlayerMuted}
-          onExpand={handleSelectChannel}
-          onClose={() => setPipChannel(null)}
+          onVolumeChange={setPlayerVolume}
+          onSelectChannel={handleSelectChannel}
+          onInspectChannel={setInspectedChannel}
+          onTogglePin={handleTogglePin}
+          onResizeSidebar={handleResizeSidebar}
+          onBack={handleLeavePlayerToPip}
+          onExpandFromPip={handleExpandFromPip}
+          onClosePip={handleClosePip}
+          onToggleFollow={handleToggleFollow}
+          onRequestUnfollow={setUnfollowTarget}
+          onChangeQuality={setQuality}
+          onUpdateChatSettings={handleUpdateChatSettings}
+          onRegisterRemoteControls={handleRegisterPlayerControls}
+        />
+      )}
+
+      {isFullscreenPlayer && (
+        <UpdateRestartBanner
+          variant="floating"
+          pendingVersion={updateStatus?.pendingRestartVersion ?? null}
+          isRestarting={isRestartingForUpdate}
+          onRestart={() => void handleRestartToUpdate()}
         />
       )}
 
       {pinnedLiveOverlay}
-    </div>
+
+      <ChannelInfoModal
+        channel={inspectedChannel}
+        isOpen={Boolean(inspectedChannel)}
+        isFollowed={Boolean(inspectedChannel && followedLogins.includes(inspectedChannel.login))}
+        isPinned={Boolean(inspectedChannel && pinnedLogins.includes(inspectedChannel.login))}
+        isHidden={Boolean(inspectedChannel && hiddenLogins.includes(inspectedChannel.login.toLowerCase()))}
+        onClose={() => setInspectedChannel(null)}
+        onWatchLive={handleSelectChannel}
+        onWatchVod={handleWatchVod}
+        onTogglePin={handleTogglePin}
+        onToggleFollow={handleToggleFollow}
+        onRequestUnfollow={setUnfollowTarget}
+        onToggleHide={handleToggleHide}
+      />
+
+      <UnfollowHoldDialog
+        channel={unfollowTarget}
+        isOpen={Boolean(unfollowTarget)}
+        onCancel={() => setUnfollowTarget(null)}
+        onConfirmUnfollow={(login) => {
+          handleUnfollow(login);
+          setUnfollowTarget(null);
+        }}
+      />
+    </>
   );
 }

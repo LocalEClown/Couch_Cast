@@ -19,7 +19,7 @@ import {
   TWITCH_OAUTH_SCOPES,
   validateTwitchClientId,
 } from '../utils/twitchAuth.ts';
-import type { AuthSession, BttvEmote, FlatpakManifestFile } from '../types/twitch.ts';
+import type { AuthSession, BttvEmote, ChannelVod, FlatpakManifestFile } from '../types/twitch.ts';
 import type { TwitchBadgeDef } from '../utils/twitchBadges.ts';
 import { createUpdateManager, UpdateManagerError } from './updateManager.ts';
 import { FEATURED_SUGGESTED_LOGINS } from '../utils/localAccountStorage.ts';
@@ -569,6 +569,261 @@ async function fetchTwitchHlsPlaylist(login: string): Promise<TwitchHlsResult> {
   } catch (error: unknown) {
     logOperationError('twitch.hls.fetchPlaylist', error, { login: cleanLogin });
     return { status: 'error', error: 'Network error fetching live Twitch HLS stream.' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const VOD_ID_RE = /^[0-9]{4,20}$/;
+
+function isAllowedVodCloudfrontUrl(rawUrl: string): URL | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.username !== '' ||
+      parsed.password !== '' ||
+      parsed.port !== '' ||
+      !/^[a-z0-9-]+\.cloudfront\.net$/i.test(parsed.hostname)
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchTwitchChannelInfoAndVods(login: string): Promise<{
+  login: string;
+  displayName: string;
+  description: string;
+  avatarUrl?: string;
+  followersCount: number;
+  isLive: boolean;
+  streamTitle?: string;
+  category?: string;
+  viewers?: number;
+  thumbnail?: string;
+  vods: ChannelVod[];
+} | null> {
+  const cleanLogin = login.toLowerCase();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6500);
+  try {
+    const query = `
+      query($login: String!) {
+        user(login: $login) {
+          id
+          login
+          displayName
+          description
+          profileImageURL(width: 150)
+          followers { totalCount }
+          stream {
+            id
+            title
+            viewersCount
+            game { name }
+            previewImageURL(width: 1280, height: 720)
+          }
+          videos(first: 10, type: ARCHIVE, sort: TIME) {
+            edges {
+              node {
+                id
+                title
+                lengthSeconds
+                viewCount
+                publishedAt
+                previewThumbnailURL(width: 640, height: 360)
+                game { name }
+              }
+            }
+          }
+        }
+      }
+    `;
+
+    const res = await fetch('https://gql.twitch.tv/gql', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Client-ID': TWITCH_PUBLIC_WEB_CLIENT_ID,
+        'Content-Type': 'application/json',
+        'User-Agent': 'CouchCast-Fedora-Flatpak/1.0',
+      },
+      body: JSON.stringify({ query, variables: { login: cleanLogin } }),
+    });
+
+    if (!res.ok) {
+      logOperationError('twitch.channelInfo', new Error(`GQL HTTP ${res.status}`), {
+        login: cleanLogin,
+      });
+      return null;
+    }
+
+    const payload = (await res.json()) as {
+      data?: {
+        user?: {
+          id?: string;
+          login?: string;
+          displayName?: string;
+          description?: string;
+          profileImageURL?: string;
+          followers?: { totalCount?: number } | null;
+          stream?: {
+            id?: string;
+            title?: string;
+            viewersCount?: number;
+            game?: { name?: string };
+            previewImageURL?: string;
+          } | null;
+          videos?: {
+            edges?: Array<{
+              node?: {
+                id?: string;
+                title?: string;
+                lengthSeconds?: number;
+                viewCount?: number;
+                publishedAt?: string;
+                previewThumbnailURL?: string;
+                game?: { name?: string } | null;
+              };
+            }>;
+          } | null;
+        } | null;
+      };
+    };
+
+    const user = payload?.data?.user;
+    if (!user) return null;
+
+    const rawAvatar = user.profileImageURL ?? '';
+    const avatarUrl = rawAvatar.startsWith('https://static-cdn.jtvnw.net/')
+      ? rawAvatar
+      : undefined;
+    const rawThumb = user.stream?.previewImageURL ?? '';
+    const streamThumb = rawThumb.startsWith('https://static-cdn.jtvnw.net/') ? rawThumb : undefined;
+
+    const edges = user.videos?.edges ?? [];
+    const vods: ChannelVod[] = edges
+      .map((edge) => {
+        const node = edge?.node;
+        const id = typeof node?.id === 'string' ? node.id.trim() : '';
+        if (!VOD_ID_RE.test(id)) return null;
+        const rawVodThumb = node?.previewThumbnailURL ?? '';
+        const safeVodThumb = rawVodThumb.startsWith('https://static-cdn.jtvnw.net/')
+          ? rawVodThumb
+          : '/src/assets/images/stream_esports_arena_1796277875117.jpg';
+        return {
+          id,
+          title: node?.title || `VOD #${id}`,
+          lengthSeconds: typeof node?.lengthSeconds === 'number' ? node.lengthSeconds : 0,
+          viewCount: typeof node?.viewCount === 'number' ? node.viewCount : 0,
+          publishedAt: node?.publishedAt || new Date().toISOString(),
+          thumbnailUrl: safeVodThumb,
+          gameName: node?.game?.name || 'Past Broadcast',
+        };
+      })
+      .filter((v): v is ChannelVod => v !== null);
+
+    return {
+      login: (user.login || cleanLogin).toLowerCase(),
+      displayName: user.displayName || cleanLogin,
+      description: user.description || '',
+      avatarUrl,
+      followersCount: typeof user.followers?.totalCount === 'number' ? user.followers.totalCount : 0,
+      isLive: Boolean(user.stream?.id),
+      streamTitle: user.stream?.title || undefined,
+      category: user.stream?.game?.name || undefined,
+      viewers: typeof user.stream?.viewersCount === 'number' ? user.stream.viewersCount : undefined,
+      thumbnail: streamThumb,
+      vods,
+    };
+  } catch (error: unknown) {
+    logOperationError('twitch.channelInfo', error, { login: cleanLogin });
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchTwitchVodPlaylist(vodId: string): Promise<TwitchHlsResult> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 7000);
+
+  try {
+    const gqlRes = await fetch('https://gql.twitch.tv/gql', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Client-ID': TWITCH_PUBLIC_WEB_CLIENT_ID,
+        'Content-Type': 'application/json',
+        'User-Agent': 'CouchCast-Fedora-Flatpak/1.0',
+      },
+      body: JSON.stringify({
+        operationName: 'PlaybackAccessToken',
+        variables: {
+          isLive: false,
+          login: '',
+          isVod: true,
+          vodID: vodId,
+          playerType: 'embed',
+        },
+        extensions: {
+          persistedQuery: {
+            version: 1,
+            sha256Hash: TWITCH_PLAYBACK_TOKEN_HASH,
+          },
+        },
+      }),
+    });
+
+    if (!gqlRes.ok) {
+      return { status: 'error', error: 'Unable to obtain Twitch VOD playback token.' };
+    }
+
+    const gqlJson = (await gqlRes.json()) as {
+      data?: { videoPlaybackAccessToken?: { value?: string; signature?: string } };
+    };
+    const token = gqlJson?.data?.videoPlaybackAccessToken;
+    if (!token?.value || !token?.signature) {
+      return { status: 'offline', error: 'VOD playback is unavailable (subscriber-only or expired).' };
+    }
+
+    const randomP = Math.floor(100000 + Math.random() * 899999);
+    const usherUrl =
+      `https://usher.ttvnw.net/vod/${encodeURIComponent(vodId)}.m3u8` +
+      `?allow_source=true&allow_audio_only=true&p=${randomP}` +
+      `&player_backend=mediaplayer&playlist_include_framerate=true` +
+      `&sig=${encodeURIComponent(token.signature)}&token=${encodeURIComponent(token.value)}`;
+
+    const usherRes = await fetch(usherUrl, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'CouchCast-Fedora-Flatpak/1.0' },
+    });
+
+    if (usherRes.status === 404 || usherRes.status === 403) {
+      return { status: 'offline', error: 'This VOD is unavailable on Twitch.' };
+    }
+    if (!usherRes.ok) {
+      return { status: 'error', error: `Twitch VOD server returned HTTP ${usherRes.status}.` };
+    }
+
+    const rawPlaylist = await usherRes.text();
+    if (!rawPlaylist.includes('#EXTM3U')) {
+      return { status: 'offline', error: 'Twitch did not return a valid VOD playlist.' };
+    }
+
+    const playlist = rawPlaylist.replace(
+      /https:\/\/[a-z0-9-]+\.cloudfront\.net\/[^\s"']+/gi,
+      (variantUrl) => `/api/twitch/vod-variant?u=${encodeURIComponent(variantUrl)}`
+    );
+
+    return { status: 'ok', playlist };
+  } catch (error: unknown) {
+    logOperationError('twitch.vod.fetchPlaylist', error, { vodId });
+    return { status: 'error', error: 'Network error fetching Twitch VOD stream.' };
   } finally {
     clearTimeout(timer);
   }
@@ -2011,6 +2266,156 @@ export function createApiApp(options: CreateApiAppOptions): express.Express {
     } catch (error: unknown) {
       logOperationError('api.twitch.variant', error, { host: parsed.hostname });
       res.status(502).json({ error: 'Failed to fetch Twitch variant playlist.' });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  app.get('/api/twitch/channel/:login/info', async (req, res) => {
+    const login = String(req.params.login || '').trim().toLowerCase();
+    if (!CHANNEL_LOGIN_RE.test(login)) {
+      res.status(400).json({ error: 'Invalid Twitch channel login.' });
+      return;
+    }
+
+    try {
+      const info = await fetchTwitchChannelInfoAndVods(login);
+      if (!info) {
+        res.status(404).json({ error: `Channel @${login} could not be loaded.` });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(info);
+    } catch (error: unknown) {
+      logOperationError('api.twitch.channelInfo', error, { login });
+      res.status(500).json({ error: 'Unable to fetch Twitch channel info.' });
+    }
+  });
+
+  app.get('/api/twitch/vod/:vodId.m3u8', async (req, res) => {
+    const vodId = String(req.params.vodId || '').trim();
+    if (!VOD_ID_RE.test(vodId)) {
+      res.status(400).json({ error: 'Invalid Twitch VOD id.' });
+      return;
+    }
+
+    try {
+      const result = await fetchTwitchVodPlaylist(vodId);
+      if (result.status === 'offline') {
+        res.status(404).json({ error: result.error, offline: true });
+        return;
+      }
+      if (result.status !== 'ok' || !result.playlist) {
+        res.status(502).json({ error: result.error || 'Unable to load Twitch VOD playlist.' });
+        return;
+      }
+      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(result.playlist);
+    } catch (error: unknown) {
+      logOperationError('api.twitch.vodHls', error, { vodId });
+      res.status(500).json({ error: 'Unexpected error loading Twitch VOD.' });
+    }
+  });
+
+  app.get('/api/twitch/vod-variant', async (req, res) => {
+    const rawUrl = typeof req.query.u === 'string' ? req.query.u.trim() : '';
+    const parsed = isAllowedVodCloudfrontUrl(rawUrl);
+    if (!parsed || !parsed.pathname.endsWith('.m3u8')) {
+      res.status(400).json({ error: 'Disallowed VOD variant playlist URL.' });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6500);
+    try {
+      const upstream = await fetch(parsed.toString(), {
+        signal: controller.signal,
+        redirect: 'error',
+        headers: { 'User-Agent': 'CouchCast-Fedora-Flatpak/1.0' },
+      });
+
+      if (!upstream.ok) {
+        res
+          .status(upstream.status)
+          .json({ error: `Twitch VOD variant returned HTTP ${upstream.status}.` });
+        return;
+      }
+
+      const rawPlaylist = await upstream.text();
+      const rewritten = rawPlaylist
+        .replace(
+          /URI="([^"]+)"/gi,
+          (_match, uri: string) => {
+            try {
+              const abs = new URL(uri, parsed).toString();
+              return isAllowedVodCloudfrontUrl(abs)
+                ? `URI="/api/twitch/vod-seg?u=${encodeURIComponent(abs)}"`
+                : `URI="${uri}"`;
+            } catch {
+              return `URI="${uri}"`;
+            }
+          }
+        )
+        .split(/\r?\n/)
+        .map((line) => {
+          const trimmed = line.trim();
+          if (!trimmed || trimmed.startsWith('#')) return line;
+          try {
+            const abs = new URL(trimmed, parsed).toString();
+            if (isAllowedVodCloudfrontUrl(abs)) {
+              return `/api/twitch/vod-seg?u=${encodeURIComponent(abs)}`;
+            }
+          } catch {
+            // keep line untouched
+          }
+          return line;
+        })
+        .join('\n');
+
+      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(rewritten);
+    } catch (error: unknown) {
+      logOperationError('api.twitch.vodVariant', error, { host: parsed.hostname });
+      res.status(502).json({ error: 'Failed to fetch Twitch VOD variant playlist.' });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  app.get('/api/twitch/vod-seg', async (req, res) => {
+    const rawUrl = typeof req.query.u === 'string' ? req.query.u.trim() : '';
+    const parsed = isAllowedVodCloudfrontUrl(rawUrl);
+    if (!parsed) {
+      res.status(400).json({ error: 'Disallowed VOD segment URL.' });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12_000);
+    try {
+      const upstream = await fetch(parsed.toString(), {
+        signal: controller.signal,
+        redirect: 'error',
+        headers: { 'User-Agent': 'CouchCast-Fedora-Flatpak/1.0' },
+      });
+
+      if (!upstream.ok) {
+        res.status(upstream.status).end();
+        return;
+      }
+
+      const contentType = upstream.headers.get('content-type') || 'video/mp2t';
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      res.send(buf);
+    } catch (error: unknown) {
+      logOperationError('api.twitch.vodSeg', error, { host: parsed.hostname });
+      if (!res.headersSent) {
+        res.status(502).json({ error: 'Failed to fetch Twitch VOD segment.' });
+      }
     } finally {
       clearTimeout(timer);
     }

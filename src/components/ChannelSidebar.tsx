@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Heart, Pin, PinOff, X } from 'lucide-react';
 import type { SidebarSettings, StreamChannel } from '../types/twitch';
 import { formatViewerCount } from '../utils/bttvParser';
+import { useChannelHold } from '../hooks/useChannelHold';
 import {
   clampSidebarWidth,
   DEFAULT_SIDEBAR_WIDTH,
@@ -21,6 +22,7 @@ interface ChannelSidebarProps {
   embeddedInPlayer?: boolean;
   onClose?: () => void;
   onSelectChannel: (channel: StreamChannel) => void;
+  onInspectChannel?: (channel: StreamChannel) => void;
   onTogglePin: (login: string) => void;
   onToggleFollow: (channel: StreamChannel) => void;
   onResizeWidth: (widthPx: number) => void;
@@ -67,12 +69,14 @@ export function ChannelSidebar({
   embeddedInPlayer = false,
   onClose,
   onSelectChannel,
+  onInspectChannel,
   onTogglePin,
   onToggleFollow,
   onResizeWidth,
 }: ChannelSidebarProps) {
   const asideRef = useRef<HTMLElement>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const { getHoldHandlers } = useChannelHold(onSelectChannel, onInspectChannel);
 
   const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -163,7 +167,7 @@ export function ChannelSidebar({
                     <li key={`pin-${channel.login}`} className="flex items-center gap-1">
                       <button
                         type="button"
-                        onClick={() => onSelectChannel(channel)}
+                        {...getHoldHandlers(channel)}
                         aria-label={`Watch pinned channel ${channel.displayName}`}
                         className="tv-focusable flex-1 min-w-0 flex items-center gap-2.5 px-2 py-2 rounded-lg hover:bg-white/6 text-left"
                       >
@@ -235,7 +239,7 @@ export function ChannelSidebar({
                   <li key={`fol-${channel.login}`} className="flex items-center gap-1">
                     <button
                       type="button"
-                      onClick={() => onSelectChannel(channel)}
+                      {...getHoldHandlers(channel)}
                       aria-label={`Watch followed channel ${channel.displayName}`}
                       className="tv-focusable flex-1 min-w-0 flex items-center gap-2.5 px-2 py-2 rounded-lg hover:bg-white/6 text-left"
                     >
@@ -305,7 +309,7 @@ export function ChannelSidebar({
                   <li key={`sug-${channel.login}`} className="flex items-center gap-1">
                     <button
                       type="button"
-                      onClick={() => onSelectChannel(channel)}
+                      {...getHoldHandlers(channel)}
                       aria-label={`Watch suggested channel ${channel.displayName}`}
                       className="tv-focusable flex-1 min-w-0 flex items-center gap-2.5 px-2 py-2 rounded-lg hover:bg-white/6 text-left"
                     >

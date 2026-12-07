@@ -140,6 +140,16 @@ export interface FlatpakManifestFile {
   content: string;
 }
 
+export interface ChannelVod {
+  id: string;
+  title: string;
+  lengthSeconds: number;
+  viewCount: number;
+  publishedAt: string;
+  thumbnailUrl: string;
+  gameName: string;
+}
+
 export interface AppUpdateStatus {
   currentVersion: string;
   nativeVersion: string;
@@ -153,8 +163,14 @@ export interface AppUpdateStatus {
   envDefaultRepo: string;
   lastCheckedAt: string | null;
   updateAvailable: boolean;
+  updateSource?: 'release' | 'repository' | null;
   latestVersion: string | null;
   latestReleaseName: string | null;
+  latestCommitSha?: string | null;
+  latestCommitDate?: string | null;
+  latestCommitUrl?: string | null;
+  remoteWorkflowStatus?: 'queued' | 'in_progress' | 'completed' | null;
+  remoteWorkflowConclusion?: string | null;
   releaseNotes: string | null;
   releaseUrl: string | null;
   bundleSizeBytes: number | null;

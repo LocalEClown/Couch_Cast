@@ -92,50 +92,72 @@ export function findNextSpatialCandidate<T>(
     return bestSameRowId ?? bestColumnId;
   }
 
-  let bestId: T | null = null;
-  let bestScore = Number.POSITIVE_INFINITY;
+  const pickVerticalBest = (strictVerticalEdge: boolean): T | null => {
+    let bestId: T | null = null;
+    let bestScore = Number.POSITIVE_INFINITY;
 
-  for (const cand of candidates) {
-    const r = cand.rect;
-    if (r.width <= 0 || r.height <= 0) continue;
+    for (const cand of candidates) {
+      const r = cand.rect;
+      if (r.width <= 0 || r.height <= 0) continue;
 
-    const cx = r.left + r.width / 2;
-    const cy = r.top + r.height / 2;
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
 
-    if (direction === 'ArrowDown' && cy <= curCy + EPSILON) continue;
-    if (direction === 'ArrowUp' && cy >= curCy - EPSILON) continue;
+      if (direction === 'ArrowDown' && cy <= curCy + EPSILON) continue;
+      if (direction === 'ArrowUp' && cy >= curCy - EPSILON) continue;
 
-    const primaryDelta =
-      direction === 'ArrowDown'
-        ? r.top >= current.bottom - EPSILON
-          ? r.top - current.bottom
-          : cy - curCy
-        : current.top >= r.bottom - EPSILON
-          ? current.top - r.bottom
-          : curCy - cy;
+      const minH = Math.min(current.height, r.height);
+      const yOverlap = Math.min(current.bottom, r.bottom) - Math.max(current.top, r.top);
 
-    // Require clear vertical progression past overlapping same-row elements
-    if (primaryDelta <= 0 && Math.abs(cy - curCy) < Math.min(current.height, r.height) * 0.45) {
-      continue;
+      if (strictVerticalEdge) {
+        // Strictly reject same-row elements whose bounds overlap significantly on Y
+        if (yOverlap > Math.min(6, minH * 0.25)) continue;
+        if (direction === 'ArrowDown' && r.top < current.bottom - Math.min(6, minH * 0.2)) continue;
+        if (direction === 'ArrowUp' && r.bottom > current.top + Math.min(6, minH * 0.2)) continue;
+      } else {
+        // Fallback pass: still reject elements sharing a substantial horizontal band
+        if (yOverlap > minH * 0.45) continue;
+        if (Math.abs(cy - curCy) < Math.max(10, minH * 0.55)) continue;
+      }
+
+      const primaryDelta =
+        direction === 'ArrowDown'
+          ? Math.max(0, r.top >= current.bottom - EPSILON ? r.top - current.bottom : cy - curCy)
+          : Math.max(0, current.top >= r.bottom - EPSILON ? current.top - r.bottom : curCy - cy);
+
+      const xOverlap = Math.min(current.right, r.right) - Math.max(current.left, r.left);
+      const horizontalDist =
+        xOverlap > 0
+          ? 0
+          : cx < current.left
+            ? current.left - r.right > 0
+              ? current.left - r.right
+              : current.left - cx
+            : r.left - current.right > 0
+              ? r.left - current.right
+              : cx - current.right;
+
+      const centerOffset = Math.abs(cx - curCx);
+      const hasPerpendicularOverlap = xOverlap > 0;
+      const secondaryDelta = hasPerpendicularOverlap
+        ? centerOffset * 0.28
+        : horizontalDist * 0.95 + centerOffset * 0.25;
+
+      const score =
+        primaryDelta * 1.9 +
+        secondaryDelta +
+        Math.hypot(cx - curCx, cy - curCy) * 0.08;
+
+      if (score < bestScore) {
+        bestScore = score;
+        bestId = cand.id;
+      }
     }
 
-    const xOverlap = Math.min(current.right, r.right) - Math.max(current.left, r.left);
-    const hasPerpendicularOverlap = xOverlap > 0;
-    const horizontalDist = Math.abs(cx - curCx);
-    const secondaryDelta = hasPerpendicularOverlap ? horizontalDist * 0.35 : horizontalDist * 0.78;
+    return bestId;
+  };
 
-    const score =
-      Math.max(0, primaryDelta) * 1.65 +
-      secondaryDelta +
-      Math.hypot(cx - curCx, cy - curCy) * 0.1;
-
-    if (score < bestScore) {
-      bestScore = score;
-      bestId = cand.id;
-    }
-  }
-
-  return bestId;
+  return pickVerticalBest(true) ?? pickVerticalBest(false);
 }
 
 /**

@@ -3,13 +3,13 @@ import {
   ArrowUpCircle,
   CheckCircle2,
   Download,
+  Eye,
+  ExternalLink,
   MessageSquare,
   MonitorPlay,
-  Package,
   PanelLeft,
   RefreshCw,
   RotateCcw,
-  SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
 import type {
@@ -48,6 +48,7 @@ interface SettingsViewProps {
   chatSettings: ChatOverlaySettings;
   videoPreview: VideoPreviewSettings;
   sidebarSettings: SidebarSettings;
+  hiddenLogins?: string[];
   updateStatus: AppUpdateStatus | null;
   isCheckingUpdates: boolean;
   isInstallingUpdate: boolean;
@@ -57,6 +58,8 @@ interface SettingsViewProps {
   onUpdateChatSettings: (patch: Partial<ChatOverlaySettings>) => void;
   onUpdateVideoPreview: (patch: Partial<VideoPreviewSettings>) => void;
   onUpdateSidebarSettings: (patch: Partial<SidebarSettings>) => void;
+  onUnhideChannel?: (login: string) => void;
+  onUnhideAllChannels?: () => void;
   onSaveUpdateRepo: (repo: string) => Promise<void>;
   onCheckForUpdates: (repoOverride?: string) => Promise<void>;
   onInstallUpdate: () => Promise<void>;
@@ -105,6 +108,7 @@ export function SettingsView({
   chatSettings,
   videoPreview,
   sidebarSettings,
+  hiddenLogins = [],
   updateStatus,
   isCheckingUpdates,
   isInstallingUpdate,
@@ -114,6 +118,8 @@ export function SettingsView({
   onUpdateChatSettings,
   onUpdateVideoPreview,
   onUpdateSidebarSettings,
+  onUnhideChannel,
+  onUnhideAllChannels,
   onSaveUpdateRepo,
   onCheckForUpdates,
   onInstallUpdate,
@@ -122,7 +128,6 @@ export function SettingsView({
   onResetDefaults,
   onDeleteAllSavedInfo,
 }: SettingsViewProps) {
-  const [activeTab, setActiveTab] = useState<'playback' | 'flatpak'>('playback');
   const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>('playback');
   const [repoInput, setRepoInput] = useState(updateStatus?.githubRepo || '');
   const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
@@ -136,37 +141,8 @@ export function SettingsView({
     }
   }, [updateStatus?.githubRepo]);
 
-  useEffect(() => {
-    if (activeTab !== 'playback' || typeof IntersectionObserver === 'undefined') return undefined;
-    const sectionEls = SETTINGS_NAV_ITEMS.map((item) =>
-      document.getElementById(`settings-cat-${item.id}`)
-    ).filter((el): el is HTMLElement => Boolean(el));
-
-    if (sectionEls.length === 0) return undefined;
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const visible = entries
-          .filter((entry) => entry.isIntersecting)
-          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
-        if (visible.length > 0) {
-          const id = visible[0].target.id.replace('settings-cat-', '') as SettingsCategoryId;
-          setActiveCategory(id);
-        }
-      },
-      { rootMargin: '-20% 0px -65% 0px', threshold: 0 }
-    );
-
-    for (const el of sectionEls) observer.observe(el);
-    return () => observer.disconnect();
-  }, [activeTab]);
-
-  const jumpToCategory = (id: SettingsCategoryId) => {
+  const selectCategory = (id: SettingsCategoryId) => {
     setActiveCategory(id);
-    const el = document.getElementById(`settings-cat-${id}`);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
   };
 
   const handleDeleteAllSubmit = async (e: React.FormEvent) => {
@@ -193,126 +169,93 @@ export function SettingsView({
 
   return (
     <div className="max-w-[1160px] mx-auto px-6 lg:px-10 py-8 lg:py-10 space-y-8">
-      {/* Header + Top View Switcher */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/8 pb-6">
+      {/* Header */}
+      <div className="border-b border-white/8 pb-6">
         <div className="space-y-1">
           <h1 className="text-2xl lg:text-3xl font-semibold text-white tracking-tight">Settings</h1>
           <p className="text-sm text-slate-400">
             Playback, chat overlay, channel sidebar, updates, and Linux packaging.
           </p>
         </div>
-
-        <div
-          role="tablist"
-          aria-label="Settings sections"
-          className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#111620] border border-white/10 self-start sm:self-auto shrink-0"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'playback'}
-            data-tv-autofocus="true"
-            onClick={() => setActiveTab('playback')}
-            className={`tv-focusable inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-sm font-medium whitespace-nowrap ${
-              activeTab === 'playback'
-                ? 'bg-[#7C5CFF] text-white'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />
-            Playback &amp; Chat
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'flatpak'}
-            onClick={() => setActiveTab('flatpak')}
-            className={`tv-focusable inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-sm font-medium whitespace-nowrap ${
-              activeTab === 'flatpak'
-                ? 'bg-[#7C5CFF] text-white'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            <Package className="w-4 h-4" aria-hidden="true" />
-            Fedora Flatpak
-          </button>
-        </div>
       </div>
 
-      {activeTab === 'playback' ? (
-        <div className="lg:grid lg:grid-cols-[204px_minmax(0,1fr)] lg:gap-10 items-start space-y-6 lg:space-y-0">
-          {/* Desktop Sticky Category Rail */}
-          <nav
-            aria-label="Settings categories"
-            className="hidden lg:flex flex-col gap-1 sticky top-24"
-          >
-            {SETTINGS_NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeCategory === item.id;
-              const isDanger = item.id === 'danger';
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => jumpToCategory(item.id)}
-                  className={`tv-focusable flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-left transition-colors ${
-                    isActive
-                      ? isDanger
-                        ? 'bg-rose-500/12 text-rose-200'
-                        : 'bg-white/8 text-white'
-                      : isDanger
-                        ? 'text-rose-300/80 hover:text-rose-200 hover:bg-rose-500/8'
-                        : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.04]'
+      <div className="lg:grid lg:grid-cols-[204px_minmax(0,1fr)] lg:gap-10 items-start space-y-6 lg:space-y-0">
+        {/* Desktop Sticky Category Rail */}
+        <nav
+          aria-label="Settings categories"
+          className="hidden lg:flex flex-col gap-1 sticky top-24"
+        >
+          {SETTINGS_NAV_ITEMS.map((item, idx) => {
+            const Icon = item.icon;
+            const isActive = activeCategory === item.id;
+            const isDanger = item.id === 'danger';
+            return (
+              <button
+                key={item.id}
+                type="button"
+                data-testid={`settings-nav-${item.id}`}
+                data-tv-autofocus={idx === 0 ? 'true' : undefined}
+                aria-current={isActive ? 'page' : undefined}
+                onClick={() => selectCategory(item.id)}
+                className={`tv-focusable flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-left transition-colors ${
+                  isActive
+                    ? isDanger
+                      ? 'bg-rose-500/12 text-rose-200'
+                      : 'bg-white/8 text-white'
+                    : isDanger
+                      ? 'text-rose-300/80 hover:text-rose-200 hover:bg-rose-500/8'
+                      : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.04]'
+                }`}
+              >
+                <Icon
+                  className={`w-4 h-4 shrink-0 ${
+                    isDanger
+                      ? 'text-rose-400'
+                      : isActive
+                        ? 'text-[#A78BFA]'
+                        : 'text-slate-500'
                   }`}
-                >
-                  <Icon
-                    className={`w-4 h-4 shrink-0 ${
-                      isDanger
-                        ? 'text-rose-400'
-                        : isActive
-                          ? 'text-[#A78BFA]'
-                          : 'text-slate-500'
-                    }`}
-                    aria-hidden="true"
-                  />
-                  <span className="truncate">{item.label}</span>
-                </button>
-              );
-            })}
-          </nav>
+                  aria-hidden="true"
+                />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
 
-          {/* Compact Mobile/Tablet Category Strip */}
-          <nav
-            aria-label="Settings quick jump"
-            className="flex lg:hidden items-center gap-2 overflow-x-auto pb-1 border-b border-white/8"
-          >
-            {SETTINGS_NAV_ITEMS.map((item) => {
-              const isActive = activeCategory === item.id;
-              return (
-                <button
-                  key={`m-${item.id}`}
-                  type="button"
-                  onClick={() => jumpToCategory(item.id)}
-                  className={`tv-focusable px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 ${
-                    isActive
-                      ? 'bg-[#7C5CFF] text-white'
-                      : 'text-slate-300 hover:text-white bg-white/[0.04]'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
+        {/* Compact Mobile/Tablet Category Strip */}
+        <nav
+          aria-label="Settings quick jump"
+          className="flex lg:hidden items-center gap-2 overflow-x-auto pb-1 border-b border-white/8"
+        >
+          {SETTINGS_NAV_ITEMS.map((item) => {
+            const isActive = activeCategory === item.id;
+            return (
+              <button
+                key={`m-${item.id}`}
+                type="button"
+                aria-current={isActive ? 'page' : undefined}
+                onClick={() => selectCategory(item.id)}
+                className={`tv-focusable px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 ${
+                  isActive
+                    ? 'bg-[#7C5CFF] text-white'
+                    : 'text-slate-300 hover:text-white bg-white/[0.04]'
+                }`}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
 
-          {/* Clean Single-Column Settings Sheet */}
-          <main className="min-w-0 max-w-3xl space-y-10">
-            {/* 1. Video Playback & Previews */}
+        {/* Active Single Submenu Sheet */}
+        <main className="min-w-0 max-w-3xl space-y-8">
+          {/* 1. Video Playback & Previews */}
+          {activeCategory === 'playback' && (
             <section
               id="settings-cat-playback"
               aria-label="Video playback defaults"
-              className="scroll-mt-24 space-y-3"
+              className="space-y-3"
             >
               <div className="flex items-center justify-between gap-4">
                 <div>
@@ -448,12 +391,14 @@ export function SettingsView({
                 </div>
               </div>
             </section>
+          )}
 
-            {/* 2. Chat Overlay & Emotes */}
+          {/* 2. Chat Overlay & Emotes */}
+          {activeCategory === 'chat' && (
             <section
               id="settings-cat-chat"
               aria-label="Chat overlay and emote defaults"
-              className="scroll-mt-24 space-y-3"
+              className="space-y-3"
             >
               <div>
                 <h2 className="text-base font-semibold text-white">Chat &amp; Emotes</h2>
@@ -719,13 +664,15 @@ export function SettingsView({
                 </label>
               </div>
             </section>
+          )}
 
-            {/* 3. Left Channel Sidebar */}
+          {/* 3. Left Channel Sidebar */}
+          {activeCategory === 'sidebar' && (
             <section
               id="settings-cat-sidebar"
               aria-label="Left sidebar settings"
               data-testid="settings-sidebar-section"
-              className="scroll-mt-24 space-y-3"
+              className="space-y-3"
             >
               <div>
                 <h2 className="text-base font-semibold text-white">Channel Sidebar</h2>
@@ -888,19 +835,22 @@ export function SettingsView({
                 </div>
               </div>
             </section>
+          )}
 
-            {/* 4. App Updates */}
+          {/* 4. App Updates + Embedded Linux & Fedora Flatpak */}
+          {activeCategory === 'updates' && (
             <section
               id="settings-cat-updates"
               aria-label="App updates"
               data-testid="settings-updates-section"
-              className="scroll-mt-24 space-y-3"
+              className="space-y-6"
             >
+              <div className="space-y-3">
               <div className="flex flex-wrap items-baseline justify-between gap-3">
                 <div>
                   <h2 className="text-base font-semibold text-white">App Updates</h2>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Patch UI and API bundles from GitHub Releases without re-downloading the AppImage.
+                    Checks your GitHub repository commits and Releases to keep CouchCast current.
                   </p>
                 </div>
                 <div className="flex items-center gap-2 text-xs font-mono tabular-nums text-slate-400 shrink-0">
@@ -948,7 +898,7 @@ export function SettingsView({
                       type="text"
                       value={repoInput}
                       onChange={(e) => setRepoInput(e.target.value)}
-                      placeholder="LocalEClown/CouchCast"
+                      placeholder="LocalEClown/Couch_Cast"
                       className="tv-focusable flex-1 min-w-0 px-3.5 py-2 rounded-lg bg-[#0B0E14] border border-white/12 text-sm font-mono text-white placeholder:text-slate-500 focus:border-[#7C5CFF]"
                     />
                     <button
@@ -961,7 +911,7 @@ export function SettingsView({
                     </button>
                   </div>
                   <p className="text-[11px] text-slate-400">
-                    CouchCast checks this GitHub repository for published Releases. Pushing commits to main triggers the automated GitHub Actions workflow to build release bundles.
+                    Checks published GitHub Releases first and automatically tracks the repository&apos;s latest commit on <span className="font-mono text-slate-300">main</span> when no Release exists yet.
                   </p>
                   {updateActionError && (
                     <div
@@ -1062,6 +1012,61 @@ export function SettingsView({
                       </button>
                     </div>
                   </div>
+                ) : updateStatus?.updateSource === 'repository' && updateStatus.latestCommitSha ? (
+                  <div data-testid="updates-repo-commit-box" className="px-5 py-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
+                        <span>
+                          {updateStatus.updateAvailable
+                            ? `Newer commit on main (${updateStatus.latestCommitSha.slice(0, 7)})`
+                            : `Repository synced (${updateStatus.latestCommitSha.slice(0, 7)})`}
+                        </span>
+                      </div>
+                      {updateStatus.latestVersion && (
+                        <span className="text-xs font-mono tabular-nums text-slate-400">
+                          Repo v{updateStatus.latestVersion}
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      {updateStatus.remoteWorkflowStatus === 'in_progress' ||
+                      updateStatus.remoteWorkflowStatus === 'queued'
+                        ? 'GitHub Actions is currently packaging the release bundle for this commit.'
+                        : updateStatus.updateAvailable
+                          ? 'A newer commit is live in your GitHub repository. Download the updated source or trigger the bundle release action to auto-patch AppImage.'
+                          : 'Your repository commit matches the latest tracked build.'}
+                    </p>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        data-testid="settings-check-updates-btn"
+                        disabled={isCheckingUpdates}
+                        onClick={() => void onCheckForUpdates(repoInput)}
+                        className="tv-focusable inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#7C5CFF] hover:bg-[#6B4AF0] disabled:opacity-60 text-xs font-semibold text-white whitespace-nowrap"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${isCheckingUpdates ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
+                        />
+                        {isCheckingUpdates ? 'Checking...' : 'Check for Updates'}
+                      </button>
+
+                      {updateStatus.latestCommitUrl && (
+                        <a
+                          href={updateStatus.latestCommitUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="tv-focusable inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/14 border border-white/12 text-xs font-medium text-slate-200 whitespace-nowrap"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                          View Commit
+                        </a>
+                      )}
+                    </div>
+                  </div>
                 ) : (
                   <div className="px-5 py-4 flex flex-wrap items-center justify-between gap-3">
                     <div className="text-xs text-slate-400">
@@ -1071,7 +1076,7 @@ export function SettingsView({
                         </span>
                       ) : !updateStatus?.canSelfPatch ? (
                         <span>
-                          Running in browser server mode · In-app patching activates inside the Linux AppImage
+                          Checks GitHub Releases and main branch commits for updates
                         </span>
                       ) : (
                         <span>Downloads only lightweight UI &amp; API bundles</span>
@@ -1107,77 +1112,127 @@ export function SettingsView({
                   </div>
                 )}
               </div>
-            </section>
+              </div>
 
-            {/* 5. Saved Data / Delete All */}
+              <FlatpakView embedded />
+            </section>
+          )}
+
+          {/* 5. Saved Data / Hidden Channels & Delete All */}
+          {activeCategory === 'danger' && (
             <section
               id="settings-cat-danger"
-              aria-label="Delete all saved info"
+              aria-label="Saved data and hidden channels"
               data-testid="settings-delete-all-section"
-              className="scroll-mt-24 space-y-3"
+              className="space-y-6"
             >
-              <div>
-                <h2 className="text-base font-semibold text-rose-300">Saved Data</h2>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Permanently clear your Local Only account, followed channels, pinned favorites, and stored preferences.
-                </p>
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-semibold text-white">Hidden Channels</h2>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Channels hidden from Browse and sidebar suggestions.
+                    </p>
+                  </div>
+                  {hiddenLogins.length > 0 && onUnhideAllChannels && (
+                    <button
+                      type="button"
+                      data-testid="settings-unhide-all-btn"
+                      onClick={onUnhideAllChannels}
+                      className="tv-focusable inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/8 hover:bg-white/14 border border-white/12 text-xs font-medium text-slate-200 whitespace-nowrap"
+                    >
+                      <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                      Unhide All ({hiddenLogins.length})
+                    </button>
+                  )}
+                </div>
+
+                <div className="rounded-xl bg-[#111620] border border-white/8 px-5 py-4">
+                  {hiddenLogins.length === 0 ? (
+                    <p className="text-xs text-slate-400">
+                      No channels are hidden. Use the Hide icon or hold A on any channel card to hide it from Browse.
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap gap-2">
+                      {hiddenLogins.map((login) => (
+                        <button
+                          key={login}
+                          type="button"
+                          data-testid={`settings-unhide-${login}`}
+                          onClick={() => onUnhideChannel?.(login)}
+                          className="tv-focusable inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/8 hover:bg-white/15 border border-white/12 text-xs font-mono text-slate-200"
+                        >
+                          <span>@{login}</span>
+                          <Eye className="w-3.5 h-3.5 text-[#A78BFA]" aria-hidden="true" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
 
-              <div className="rounded-xl bg-[#111620] border border-rose-500/25 px-5 py-4">
-                <form onSubmit={handleDeleteAllSubmit} noValidate className="space-y-3">
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="delete-all-confirm-input"
-                      className="block text-sm font-medium text-slate-200"
-                    >
-                      Type <span className="font-mono text-white">delete all</span> to confirm
-                    </label>
-                    <div className="flex flex-col sm:flex-row gap-2.5">
-                      <input
-                        id="delete-all-confirm-input"
-                        data-testid="delete-all-confirm-input"
-                        type="text"
-                        value={deleteConfirmInput}
-                        onChange={(e) => {
-                          setDeleteConfirmInput(e.target.value);
-                          if (deleteError) setDeleteError(null);
-                          if (deleteSuccess) setDeleteSuccess(null);
-                        }}
-                        placeholder="delete all"
-                        aria-invalid={Boolean(deleteError)}
-                        className="tv-focusable flex-1 min-w-0 px-3.5 py-2 rounded-lg bg-[#0B0E14] border border-rose-500/30 text-sm text-white placeholder:text-slate-500 focus:border-rose-400"
-                      />
-                      <button
-                        type="submit"
-                        data-testid="delete-all-submit-btn"
-                        disabled={isDeleting}
-                        className="tv-focusable inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-xs font-semibold text-white whitespace-nowrap shrink-0"
+              <div className="space-y-3">
+                <div>
+                  <h2 className="text-base font-semibold text-rose-300">Saved Data</h2>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Permanently clear your Local Only account, followed channels, pinned favorites, hidden list, and stored preferences.
+                  </p>
+                </div>
+
+                <div className="rounded-xl bg-[#111620] border border-rose-500/25 px-5 py-4">
+                  <form onSubmit={handleDeleteAllSubmit} noValidate className="space-y-3">
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="delete-all-confirm-input"
+                        className="block text-sm font-medium text-slate-200"
                       >
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        {isDeleting ? 'Deleting...' : 'Delete All Saved Info'}
-                      </button>
+                        Type <span className="font-mono text-white">delete all</span> to confirm
+                      </label>
+                      <div className="flex flex-col sm:flex-row gap-2.5">
+                        <input
+                          id="delete-all-confirm-input"
+                          data-testid="delete-all-confirm-input"
+                          type="text"
+                          value={deleteConfirmInput}
+                          onChange={(e) => {
+                            setDeleteConfirmInput(e.target.value);
+                            if (deleteError) setDeleteError(null);
+                            if (deleteSuccess) setDeleteSuccess(null);
+                          }}
+                          placeholder="delete all"
+                          aria-invalid={Boolean(deleteError)}
+                          className="tv-focusable flex-1 min-w-0 px-3.5 py-2 rounded-lg bg-[#0B0E14] border border-rose-500/30 text-sm text-white placeholder:text-slate-500 focus:border-rose-400"
+                        />
+                        <button
+                          type="submit"
+                          data-testid="delete-all-submit-btn"
+                          disabled={isDeleting}
+                          className="tv-focusable inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-xs font-semibold text-white whitespace-nowrap shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          {isDeleting ? 'Deleting...' : 'Delete All Saved Info'}
+                        </button>
+                      </div>
                     </div>
-                  </div>
 
-                  {deleteError && (
-                    <p role="alert" data-testid="delete-all-error" className="text-xs text-rose-300">
-                      {deleteError}
-                    </p>
-                  )}
+                    {deleteError && (
+                      <p role="alert" data-testid="delete-all-error" className="text-xs text-rose-300">
+                        {deleteError}
+                      </p>
+                    )}
 
-                  {deleteSuccess && (
-                    <p role="status" data-testid="delete-all-success" className="text-xs text-emerald-300">
-                      {deleteSuccess}
-                    </p>
-                  )}
-                </form>
+                    {deleteSuccess && (
+                      <p role="status" data-testid="delete-all-success" className="text-xs text-emerald-300">
+                        {deleteSuccess}
+                      </p>
+                    )}
+                  </form>
+                </div>
               </div>
             </section>
-          </main>
-        </div>
-      ) : (
-        <FlatpakView embedded />
-      )}
+          )}
+        </main>
+      </div>
     </div>
   );
 }

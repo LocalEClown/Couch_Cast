@@ -122,12 +122,60 @@ describe('findNextSpatialCandidate', () => {
       'col2-qr-btn'
     );
   });
+
+  it('never drifts sideways onto uneven same-row controls or out of sidebar columns on Up/Down', () => {
+    const unevenLayout: Array<SpatialCandidate<string>> = [
+      // Header row with tall logo/button + shorter right button aligned near bottom of header
+      { id: 'row1-left', rect: rect(60, 20, 120, 44) },
+      { id: 'row1-right-offset', rect: rect(240, 34, 90, 32) },
+      // Row 2 directly below row1-left
+      { id: 'row2-left', rect: rect(60, 96, 140, 42) },
+      // Sidebar rows with [Watch] [Pin]
+      { id: 'side-0-watch', rect: rect(20, 200, 170, 52) },
+      { id: 'side-0-pin', rect: rect(196, 210, 32, 32) },
+      { id: 'side-1-watch', rect: rect(20, 260, 170, 52) },
+      { id: 'side-1-pin', rect: rect(196, 270, 32, 32) },
+      // Adjacent main grid card close on X, slightly offset vertically
+      { id: 'grid-0-card', rect: rect(300, 218, 360, 240) },
+    ];
+
+    const row1Left = unevenLayout[0];
+    assert.equal(
+      findNextSpatialCandidate(
+        row1Left.rect,
+        unevenLayout.filter((c) => c.id !== 'row1-left'),
+        'ArrowDown'
+      ),
+      'row2-left'
+    );
+
+    const side0Watch = unevenLayout.find((c) => c.id === 'side-0-watch')!;
+    assert.equal(
+      findNextSpatialCandidate(
+        side0Watch.rect,
+        unevenLayout.filter((c) => c.id !== 'side-0-watch'),
+        'ArrowDown'
+      ),
+      'side-1-watch'
+    );
+
+    const side1Pin = unevenLayout.find((c) => c.id === 'side-1-pin')!;
+    assert.equal(
+      findNextSpatialCandidate(
+        side1Pin.rect,
+        unevenLayout.filter((c) => c.id !== 'side-1-pin'),
+        'ArrowUp'
+      ),
+      'side-0-pin'
+    );
+  });
 });
 
 describe('cycleTabOrder', () => {
-  it('wraps around forward and backward cleanly for LB/RB controller bumpers', () => {
-    const tabs = ['browse', 'followed', 'login', 'settings'] as const;
+  it('wraps around forward and backward cleanly for LB/RB controller bumpers across 5 tabs', () => {
+    const tabs = ['browse', 'followed', 'search', 'login', 'settings'] as const;
     assert.equal(cycleTabOrder(tabs, 'browse', 1), 'followed');
+    assert.equal(cycleTabOrder(tabs, 'followed', 1), 'search');
     assert.equal(cycleTabOrder(tabs, 'settings', 1), 'browse');
     assert.equal(cycleTabOrder(tabs, 'browse', -1), 'settings');
   });

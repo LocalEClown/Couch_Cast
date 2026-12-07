@@ -10,6 +10,8 @@ interface HlsVideoPlayerProps {
   displayName: string;
   poster: string;
   quality: VideoQuality;
+  vodId?: string | null;
+  vodTitle?: string | null;
   isPlaying: boolean;
   isMuted: boolean;
   volume: number;
@@ -31,6 +33,8 @@ export function HlsVideoPlayer({
   displayName,
   poster,
   quality,
+  vodId = null,
+  vodTitle = null,
   isPlaying,
   isMuted,
   volume,
@@ -81,16 +85,20 @@ export function HlsVideoPlayer({
 
     setStatus('loading');
     setStatusMessage(
-      liveSyncNonce > 0
-        ? `Syncing #${channelLogin} to lowest-latency live edge...`
-        : `Connecting to #${channelLogin} live HLS...`
+      vodId
+        ? `Loading VOD: ${vodTitle || `#${vodId}`}...`
+        : liveSyncNonce > 0
+          ? `Syncing #${channelLogin} to lowest-latency live edge...`
+          : `Connecting to #${channelLogin} live HLS...`
     );
     setAutoplayMutedNotice(false);
     if (liveSyncNonce > 0) {
       callbacksRef.current.onLiveSyncStateChange?.(true);
     }
 
-    const hlsUrl = `/api/twitch/hls/${encodeURIComponent(channelLogin)}.m3u8?t=${Date.now()}&low_latency=1`;
+    const hlsUrl = vodId
+      ? `/api/twitch/vod/${encodeURIComponent(vodId)}.m3u8?t=${Date.now()}`
+      : `/api/twitch/hls/${encodeURIComponent(channelLogin)}.m3u8?t=${Date.now()}&low_latency=1`;
 
     const cleanupHls = () => {
       try {
@@ -181,17 +189,27 @@ export function HlsVideoPlayer({
         const blobUrl = URL.createObjectURL(manifestBlob);
 
         if (Hls.isSupported()) {
-          const hls = new Hls({
-            enableWorker: true,
-            lowLatencyMode: true,
-            backBufferLength: 10,
-            maxBufferLength: 8,
-            maxMaxBufferLength: 16,
-            liveSyncDurationCount: 1.5,
-            liveMaxLatencyDurationCount: 3,
-            maxLiveSyncPlaybackRate: 1.5,
-            highBufferWatchdogPeriod: 1,
-          });
+          const hls = new Hls(
+            vodId
+              ? {
+                  enableWorker: true,
+                  lowLatencyMode: false,
+                  backBufferLength: 30,
+                  maxBufferLength: 30,
+                  maxMaxBufferLength: 60,
+                }
+              : {
+                  enableWorker: true,
+                  lowLatencyMode: true,
+                  backBufferLength: 10,
+                  maxBufferLength: 8,
+                  maxMaxBufferLength: 16,
+                  liveSyncDurationCount: 1.5,
+                  liveMaxLatencyDurationCount: 3,
+                  maxLiveSyncPlaybackRate: 1.5,
+                  highBufferWatchdogPeriod: 1,
+                }
+          );
           hlsRef.current = hls;
 
           let recoveryAttempts = 0;
@@ -213,7 +231,7 @@ export function HlsVideoPlayer({
           });
 
           hls.once(Hls.Events.FRAG_BUFFERED, () => {
-            if (cancelled) return;
+            if (cancelled || vodId) return;
             try {
               const livePos = hls.liveSyncPosition;
               if (
@@ -309,7 +327,7 @@ export function HlsVideoPlayer({
         // ignore video cleanup errors
       }
     };
-  }, [channelLogin, reloadNonce, liveSyncNonce]);
+  }, [channelLogin, vodId, reloadNonce, liveSyncNonce]);
 
   // Sync quality preference with active HLS levels
   useEffect(() => {

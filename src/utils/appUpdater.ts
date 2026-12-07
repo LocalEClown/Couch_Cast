@@ -6,6 +6,8 @@ export const DEFAULT_COUCHCAST_GITHUB_REPO = 'LocalEClown/Couch_Cast';
 export const ALLOWED_GITHUB_HOSTS = new Set([
   'api.github.com',
   'github.com',
+  'raw.githubusercontent.com',
+  'codeload.github.com',
   'objects.githubusercontent.com',
   'release-assets.githubusercontent.com',
 ]);
@@ -49,6 +51,8 @@ export interface UpdatePointerState {
   bootAttempts: number;
   repo: string;
   lastRollbackReason?: string | null;
+  activeCommitSha?: string | null;
+  pendingCommitSha?: string | null;
 }
 
 export interface GitHubReleaseAssetLike {
@@ -81,6 +85,8 @@ export const DEFAULT_UPDATE_POINTER: UpdatePointerState = {
   bootAttempts: 0,
   repo: '',
   lastRollbackReason: null,
+  activeCommitSha: null,
+  pendingCommitSha: null,
 };
 
 export function normalizeGithubRepoSlug(raw: unknown): string {
@@ -147,6 +153,31 @@ export function isNewerVersionAvailable(currentRaw: unknown, candidateRaw: unkno
   const cand = parseSemver(candidateRaw);
   if (!cur || !cand) return false;
   return compareSemver(candidateRaw, currentRaw) > 0;
+}
+
+export function isNewerCommitAvailable(params: {
+  currentCommitSha?: string | null;
+  remoteCommitSha?: string | null;
+  currentVersion: string;
+  remoteVersion?: string | null;
+  localTimestampMs?: number | null;
+  remoteCommitDate?: string | null;
+}): boolean {
+  const remoteSha = (params.remoteCommitSha || '').trim().toLowerCase();
+  const currentSha = (params.currentCommitSha || '').trim().toLowerCase();
+  if (params.remoteVersion && isNewerVersionAvailable(params.currentVersion, params.remoteVersion)) {
+    return true;
+  }
+  if (remoteSha && currentSha) {
+    return remoteSha !== currentSha;
+  }
+  if (params.remoteCommitDate && params.localTimestampMs) {
+    const remoteMs = Date.parse(params.remoteCommitDate);
+    if (Number.isFinite(remoteMs) && remoteMs > params.localTimestampMs + 60_000) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function isNativeVersionCompatible(
@@ -387,6 +418,10 @@ export function normalizeUpdatePointerState(raw: unknown): UpdatePointerState {
     const str = typeof val === 'string' ? normalizeVersionTag(val) : '';
     return parseSemver(str) ? str : null;
   };
+  const cleanSha = (val: unknown): string | null => {
+    const str = typeof val === 'string' ? val.trim().toLowerCase() : '';
+    return /^[a-f0-9]{7,40}$/.test(str) ? str : null;
+  };
   return {
     activeVersion: cleanVer(rec.activeVersion),
     pendingVersion: cleanVer(rec.pendingVersion),
@@ -398,6 +433,8 @@ export function normalizeUpdatePointerState(raw: unknown): UpdatePointerState {
     repo: normalizeGithubRepoSlug(rec.repo),
     lastRollbackReason:
       typeof rec.lastRollbackReason === 'string' ? rec.lastRollbackReason.slice(0, 200) : null,
+    activeCommitSha: cleanSha(rec.activeCommitSha),
+    pendingCommitSha: cleanSha(rec.pendingCommitSha),
   };
 }
 

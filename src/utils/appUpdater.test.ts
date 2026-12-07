@@ -8,6 +8,7 @@ import {
   extractSha256FromText,
   isAllowedUpdateUrl,
   isNativeVersionCompatible,
+  isNewerCommitAvailable,
   isNewerVersionAvailable,
   isValidGithubRepoSlug,
   normalizeGithubRepoSlug,
@@ -37,6 +38,10 @@ describe('appUpdater semver & validation helpers', () => {
       true
     );
     assert.equal(
+      isAllowedUpdateUrl('https://raw.githubusercontent.com/a/b/main/package.json'),
+      true
+    );
+    assert.equal(
       isAllowedUpdateUrl('https://objects.githubusercontent.com/github-production-release-asset/123'),
       true
     );
@@ -45,7 +50,7 @@ describe('appUpdater semver & validation helpers', () => {
     assert.equal(isAllowedUpdateUrl('https://evil.example.com/bundle.tar.gz'), false);
   });
 
-  it('compares semantic versions and detects native compatibility requirements', () => {
+  it('compares semantic versions, repository commits, and detects native compatibility requirements', () => {
     assert.equal(compareSemver('v1.2.0', '1.1.9'), 1);
     assert.equal(compareSemver('1.0.0', 'v1.0.0'), 0);
     assert.equal(compareSemver('1.2.0-beta.1', '1.2.0'), -1);
@@ -53,6 +58,25 @@ describe('appUpdater semver & validation helpers', () => {
     assert.equal(isNewerVersionAvailable('1.0.0', 'v1.0.1'), true);
     assert.equal(isNewerVersionAvailable('1.2.0', '1.2.0'), false);
     assert.equal(isNewerVersionAvailable('1.2.0', '1.1.9'), false);
+
+    assert.equal(
+      isNewerCommitAvailable({
+        currentCommitSha: 'abcdef1',
+        remoteCommitSha: '1234567',
+        currentVersion: '1.0.0',
+        remoteVersion: '1.0.0',
+      }),
+      true
+    );
+    assert.equal(
+      isNewerCommitAvailable({
+        currentCommitSha: '1234567',
+        remoteCommitSha: '1234567',
+        currentVersion: '1.0.0',
+        remoteVersion: '1.0.0',
+      }),
+      false
+    );
 
     assert.equal(isNativeVersionCompatible('1.0.0', '1.0.0'), true);
     assert.equal(isNativeVersionCompatible('1.0.0', '2.0.0'), false);

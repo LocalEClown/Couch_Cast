@@ -19,6 +19,14 @@ interface UseSpatialNavigationOptions {
   onToggleMute?: () => void;
   onTogglePlay?: () => void;
   onOpenMenu?: () => void;
+  onShortcutX?: () => void;
+  onShortcutY?: () => void;
+}
+
+const CHANNEL_HOLD_MS = 450;
+
+function isInsidePipRegion(el: Element | null): boolean {
+  return Boolean(el && el.closest('[data-tv-isolated-region="pip"]'));
 }
 
 function isElementVisible(el: HTMLElement): boolean {
@@ -44,9 +52,13 @@ function getActiveScopeRoot(): ParentNode {
   return document;
 }
 
-function getFocusableElements(scope: ParentNode): HTMLElement[] {
+function getFocusableElements(scope: ParentNode, allowPip = false): HTMLElement[] {
   const nodes = Array.from(scope.querySelectorAll<HTMLElement>('.tv-focusable'));
-  return nodes.filter(isElementVisible);
+  return nodes.filter((el) => {
+    if (!isElementVisible(el)) return false;
+    const inPip = isInsidePipRegion(el);
+    return allowPip ? inPip : !inPip;
+  });
 }
 
 function isTextInput(el: Element | null): el is HTMLInputElement | HTMLTextAreaElement {
@@ -81,6 +93,8 @@ export function useSpatialNavigation({
   onToggleMute,
   onTogglePlay,
   onOpenMenu,
+  onShortcutX,
+  onShortcutY,
 }: UseSpatialNavigationOptions): SpatialNavController {
   const handlersRef = useRef({
     onBeforeMove,
@@ -91,6 +105,8 @@ export function useSpatialNavigation({
     onToggleMute,
     onTogglePlay,
     onOpenMenu,
+    onShortcutX,
+    onShortcutY,
   });
   handlersRef.current = {
     onBeforeMove,
@@ -101,6 +117,8 @@ export function useSpatialNavigation({
     onToggleMute,
     onTogglePlay,
     onOpenMenu,
+    onShortcutX,
+    onShortcutY,
   };
 
   const focusElement = useCallback((el: HTMLElement | null): boolean => {
@@ -127,10 +145,10 @@ export function useSpatialNavigation({
           }
         }
         const preferred = scope.querySelector<HTMLElement>('[data-tv-autofocus="true"]');
-        if (preferred && isElementVisible(preferred)) {
+        if (preferred && isElementVisible(preferred) && !isInsidePipRegion(preferred)) {
           return focusElement(preferred);
         }
-        const focusables = getFocusableElements(scope);
+        const focusables = getFocusableElements(scope, false);
         if (focusables.length > 0) {
           return focusElement(focusables[0]);
         }
@@ -169,10 +187,11 @@ export function useSpatialNavigation({
           return true;
         }
         const scope = getActiveScopeRoot();
-        const focusables = getFocusableElements(scope);
+        const active = document.activeElement as HTMLElement | null;
+        const activeInPip = scope === document && isInsidePipRegion(active);
+        const focusables = getFocusableElements(scope, activeInPip);
         if (focusables.length === 0) return false;
 
-        const active = document.activeElement as HTMLElement | null;
         if (!active || !focusables.includes(active)) {
           return focusFirstInScope();
         }
@@ -226,6 +245,9 @@ export function useSpatialNavigation({
       if (!active || active === document.body) {
         focusFirstInScope();
         return false;
+      }
+      if (active.dataset.holdConfirm === 'true') {
+        return true;
       }
       if (isTextInput(active)) {
         const form = active.closest('form');
@@ -292,6 +314,18 @@ export function useSpatialNavigation({
 
   // Global Keyboard & TV Remote D-Pad listener
   useEffect(() => {
+    let channelHoldTimer: number | null = null;
+    let channelHoldTarget: HTMLElement | null = null;
+    let channelHoldTriggered = false;
+    let confirmHoldActive = false;
+
+    const clearChannelHold = () => {
+      if (channelHoldTimer !== null) {
+        window.clearTimeout(channelHoldTimer);
+        channelHoldTimer = null;
+      }
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       try {
         if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -322,6 +356,18 @@ export function useSpatialNavigation({
             }
             return;
           }
+          if (e.key === 'PageUp' || e.key === 'ChannelUp') {
+            e.preventDefault();
+            setRemoteInputMode(true);
+            handlersRef.current.onBumper?.(-1);
+            return;
+          }
+          if (e.key === 'PageDown' || e.key === 'ChannelDown') {
+            e.preventDefault();
+            setRemoteInputMode(true);
+            handlersRef.current.onBumper?.(1);
+            return;
+          }
           if (e.key === 'ArrowRight') {
             const len = active.value.length;
             const start = active.selectionStart ?? len;
@@ -349,6 +395,32 @@ export function useSpatialNavigation({
         if (e.key === 'Enter' || e.key === ' ' || e.key === 'Select' || e.key === 'NumpadEnter') {
           if (handlersRef.current.onBeforeActivate?.()) {
             e.preventDefault();
+            return;
+          }
+
+          if (active?.dataset.holdConfirm === 'true') {
+            e.preventDefault();
+            if (!e.repeat && !confirmHoldActive) {
+              confirmHoldActive = true;
+              window.dispatchEvent(new CustomEvent('couchcast:hold-start'));
+            }
+            return;
+          }
+
+          if (active?.dataset.channelHold === 'true') {
+            e.preventDefault();
+            if (!e.repeat) {
+              clearChannelHold();
+              channelHoldTarget = active;
+              channelHoldTriggered = false;
+              channelHoldTimer = window.setTimeout(() => {
+                channelHoldTriggered = true;
+                channelHoldTimer = null;
+                channelHoldTarget?.dispatchEvent(
+                  new CustomEvent('couchcast:channel-hold', { bubbles: true })
+                );
+              }, CHANNEL_HOLD_MS);
+            }
             return;
           }
         }
@@ -399,6 +471,20 @@ export function useSpatialNavigation({
           return;
         }
 
+        if (e.key.toLowerCase() === 'x') {
+          e.preventDefault();
+          setRemoteInputMode(true);
+          handlersRef.current.onShortcutX?.();
+          return;
+        }
+
+        if (e.key.toLowerCase() === 'y') {
+          e.preventDefault();
+          setRemoteInputMode(true);
+          handlersRef.current.onShortcutY?.();
+          return;
+        }
+
         if (e.key === 'MediaPlayPause' || e.key === 'MediaPlay' || e.key === 'MediaPause') {
           e.preventDefault();
           handlersRef.current.onTogglePlay?.();
@@ -414,8 +500,48 @@ export function useSpatialNavigation({
       }
     };
 
+    const onKeyUp = (e: KeyboardEvent) => {
+      try {
+        if (e.key === 'Enter' || e.key === ' ' || e.key === 'Select' || e.key === 'NumpadEnter') {
+          if (confirmHoldActive) {
+            confirmHoldActive = false;
+            window.dispatchEvent(new CustomEvent('couchcast:hold-end'));
+          }
+          if (channelHoldTarget) {
+            const target = channelHoldTarget;
+            const fired = channelHoldTriggered;
+            clearChannelHold();
+            channelHoldTarget = null;
+            channelHoldTriggered = false;
+            if (!fired && document.activeElement === target) {
+              target.click();
+            }
+          }
+        }
+      } catch (error: unknown) {
+        logOperationError('spatialNav.keyup', error, { key: e.key });
+      }
+    };
+
+    const onBlur = () => {
+      clearChannelHold();
+      channelHoldTarget = null;
+      channelHoldTriggered = false;
+      if (confirmHoldActive) {
+        confirmHoldActive = false;
+        window.dispatchEvent(new CustomEvent('couchcast:hold-end'));
+      }
+    };
+
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      clearChannelHold();
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
   }, [activateFocused, moveFocus]);
 
   return {

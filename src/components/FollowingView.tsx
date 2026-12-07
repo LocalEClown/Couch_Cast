@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { HeartOff, Pin, PinOff, Play, RefreshCw, Search, Tv } from 'lucide-react';
 import type { StreamChannel, VideoPreviewSettings } from '../types/twitch';
 import { formatViewerCount } from '../utils/bttvParser';
+import { useChannelHold } from '../hooks/useChannelHold';
 import { LiveStreamPreview } from './LiveStreamPreview';
 
 interface FollowingViewProps {
@@ -13,6 +14,7 @@ interface FollowingViewProps {
   isOAuthSynced: boolean;
   onRefreshFollowed: () => void;
   onSelectChannel: (channel: StreamChannel) => void;
+  onInspectChannel?: (channel: StreamChannel) => void;
   onUnfollow: (login: string) => void;
   onTogglePin: (login: string) => void;
   onGoBrowse: () => void;
@@ -28,12 +30,14 @@ export function FollowingView({
   isOAuthSynced,
   onRefreshFollowed,
   onSelectChannel,
+  onInspectChannel,
   onUnfollow,
   onTogglePin,
   onGoBrowse,
   onGoSearch,
 }: FollowingViewProps) {
   const [hoveredLogin, setHoveredLogin] = useState<string | null>(null);
+  const { getHoldHandlers } = useChannelHold(onSelectChannel, onInspectChannel);
 
   const liveCount = followedChannels.filter((c) => c.isLive !== false).length;
 
@@ -160,7 +164,7 @@ export function FollowingView({
                     <button
                       type="button"
                       data-tv-autofocus={index === 0 ? 'true' : undefined}
-                      onClick={() => onSelectChannel(channel)}
+                      {...getHoldHandlers(channel)}
                       onFocus={() => {
                         if (isLive) setHoveredLogin(channel.login);
                       }}

@@ -4,6 +4,7 @@ import type { StreamChannel, VideoPreviewSettings } from '../types/twitch';
 import { createCustomChannel } from '../data/channels';
 import { formatViewerCount, validateChannelLogin } from '../utils/bttvParser';
 import { logOperationError } from '../utils/errorLogger';
+import { useChannelHold } from '../hooks/useChannelHold';
 import { LiveStreamPreview } from './LiveStreamPreview';
 
 interface SearchViewProps {
@@ -14,6 +15,7 @@ interface SearchViewProps {
   pinLimitNotice: string | null;
   videoPreview: VideoPreviewSettings;
   onSelectChannel: (channel: StreamChannel) => void;
+  onInspectChannel?: (channel: StreamChannel) => void;
   onToggleFollow: (channel: StreamChannel) => void;
   onTogglePin: (login: string) => void;
 }
@@ -26,6 +28,7 @@ export function SearchView({
   pinLimitNotice,
   videoPreview,
   onSelectChannel,
+  onInspectChannel,
   onToggleFollow,
   onTogglePin,
 }: SearchViewProps) {
@@ -34,6 +37,7 @@ export function SearchView({
   const [lookupChannel, setLookupChannel] = useState<StreamChannel | null>(null);
   const [isLookingUp, setIsLookingUp] = useState(false);
   const [activePreviewKey, setActivePreviewKey] = useState<string | null>(null);
+  const { getHoldHandlers } = useChannelHold(onSelectChannel, onInspectChannel);
 
   const trimmedQuery = query.trim();
   const normalizedQuery = trimmedQuery.toLowerCase();
@@ -289,7 +293,7 @@ export function SearchView({
               <button
                 type="button"
                 data-testid="search-direct-watch-btn"
-                onClick={() => onSelectChannel(directMatch)}
+                {...getHoldHandlers(directMatch)}
                 className="tv-focusable inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#7C5CFF] hover:bg-[#6D4AEF] text-sm font-semibold text-white whitespace-nowrap"
               >
                 <Play className="w-4 h-4 fill-current" aria-hidden="true" />
@@ -379,14 +383,14 @@ export function SearchView({
                 >
                   <button
                     type="button"
-                    onClick={() => onSelectChannel(channel)}
+                    {...getHoldHandlers(channel)}
                     onFocus={() => {
                       if (isLive) setActivePreviewKey(cardKey);
                     }}
                     onBlur={() =>
                       setActivePreviewKey((curr) => (curr === cardKey ? null : curr))
                     }
-                    aria-label={`Watch ${channel.displayName}`}
+                    aria-label={`Watch ${channel.displayName} (hold for channel info)`}
                     className="tv-focusable text-left flex-1 flex flex-col focus-visible:scale-[1.01]"
                   >
                     <div className="relative aspect-video w-full overflow-hidden bg-[#0B0E14]">

@@ -21,6 +21,7 @@ export const LOCAL_STORAGE_KEYS = {
   sessionToken: 'couchcast.sessionToken.v1',
   followed: 'couchcast.followed.v1',
   pinned: 'couchcast.pinned.v1',
+  hidden: 'couchcast.hidden.v1',
   chatSettings: 'couchcast.chatSettings.v1',
   quality: 'couchcast.quality.v1',
   videoPreview: 'couchcast.videoPreview.v1',
@@ -82,6 +83,7 @@ export interface LocalAccountSnapshot {
   sessionToken: string | null;
   followedLogins: string[];
   pinnedLogins: string[];
+  hiddenLogins: string[];
   chatSettings: ChatOverlaySettings;
   quality: VideoQuality;
   videoPreview: VideoPreviewSettings;
@@ -95,10 +97,32 @@ export function getDefaultLocalSnapshot(): LocalAccountSnapshot {
     sessionToken: null,
     followedLogins: [...DEFAULT_FOLLOWED_LOGINS],
     pinnedLogins: [],
+    hiddenLogins: [],
     chatSettings: { ...DEFAULT_CHAT_SETTINGS },
     quality: '1080p60',
     videoPreview: { ...DEFAULT_VIDEO_PREVIEW },
     sidebarSettings: { ...DEFAULT_SIDEBAR_SETTINGS },
+  };
+}
+
+export function toggleHiddenLogin(
+  currentHidden: ReadonlyArray<string>,
+  rawLogin: string
+): { hidden: string[]; hiddenNow: boolean } {
+  const login = rawLogin.trim().toLowerCase();
+  if (!login) {
+    return { hidden: [...currentHidden], hiddenNow: false };
+  }
+  const normalized = currentHidden.map((item) => item.toLowerCase());
+  if (normalized.includes(login)) {
+    return {
+      hidden: normalized.filter((item) => item !== login),
+      hiddenNow: false,
+    };
+  }
+  return {
+    hidden: [...normalized, login],
+    hiddenNow: true,
   };
 }
 
@@ -137,12 +161,20 @@ export function partitionSidebarChannels(params: {
   directoryChannels: ReadonlyArray<StreamChannel>;
   followedStatusMap: Record<string, StreamChannel>;
   showPinned: boolean;
+  hiddenLogins?: ReadonlyArray<string>;
 }): {
   pinned: StreamChannel[];
   followedLive: StreamChannel[];
   suggestions: StreamChannel[];
 } {
-  const { pinnedLogins, followedChannels, directoryChannels, followedStatusMap, showPinned } = params;
+  const {
+    pinnedLogins,
+    followedChannels,
+    directoryChannels,
+    followedStatusMap,
+    showPinned,
+    hiddenLogins = [],
+  } = params;
 
   const resolveChannel = (login: string): StreamChannel => {
     const clean = login.toLowerCase();
@@ -165,10 +197,15 @@ export function partitionSidebarChannels(params: {
     (c) => c.isLive !== false && !pinnedSet.has(c.login)
   );
   const followedSet = new Set(followedChannels.map((c) => c.login));
+  const hiddenSet = new Set(hiddenLogins.map((h) => h.toLowerCase()));
   const featuredSuggestedSet = new Set<string>(FEATURED_SUGGESTED_LOGINS);
 
   const eligibleSuggestions = directoryChannels.filter(
-    (c) => c.isLive !== false && !followedSet.has(c.login) && !pinnedSet.has(c.login)
+    (c) =>
+      c.isLive !== false &&
+      !followedSet.has(c.login) &&
+      !pinnedSet.has(c.login) &&
+      !hiddenSet.has(c.login)
   );
   const featuredSuggestions = eligibleSuggestions.filter((c) =>
     featuredSuggestedSet.has(c.login)
@@ -177,7 +214,7 @@ export function partitionSidebarChannels(params: {
     (c) => !featuredSuggestedSet.has(c.login)
   );
 
-  const suggestions = [...featuredSuggestions, ...generalSuggestions].slice(0, 6);
+  const suggestions = [...featuredSuggestions, ...generalSuggestions].slice(0, 4);
 
   return { pinned, followedLive, suggestions };
 }
@@ -236,6 +273,22 @@ export function loadLocalAccountSnapshot(explicitStorage?: Storage | null): Loca
         pinnedLogins = parsed
           .filter((item): item is string => typeof item === 'string')
           .slice(0, MAX_PINNED_CHANNELS);
+      }
+    }
+
+    let hiddenLogins: string[] = [];
+    const rawHidden = storage.getItem(LOCAL_STORAGE_KEYS.hidden);
+    if (rawHidden) {
+      const parsed = JSON.parse(rawHidden);
+      if (Array.isArray(parsed)) {
+        hiddenLogins = Array.from(
+          new Set(
+            parsed
+              .filter((item): item is string => typeof item === 'string')
+              .map((item) => item.trim().toLowerCase())
+              .filter(Boolean)
+          )
+        );
       }
     }
 
@@ -327,6 +380,7 @@ export function loadLocalAccountSnapshot(explicitStorage?: Storage | null): Loca
       sessionToken,
       followedLogins,
       pinnedLogins,
+      hiddenLogins,
       chatSettings,
       quality,
       videoPreview,
@@ -371,6 +425,10 @@ export function saveLocalAccountSnapshot(
     storage.setItem(
       LOCAL_STORAGE_KEYS.pinned,
       JSON.stringify(snapshot.pinnedLogins.slice(0, MAX_PINNED_CHANNELS))
+    );
+    storage.setItem(
+      LOCAL_STORAGE_KEYS.hidden,
+      JSON.stringify(Array.from(new Set(snapshot.hiddenLogins.map((h) => h.toLowerCase()))))
     );
     storage.setItem(LOCAL_STORAGE_KEYS.chatSettings, JSON.stringify(snapshot.chatSettings));
     storage.setItem(LOCAL_STORAGE_KEYS.quality, snapshot.quality);

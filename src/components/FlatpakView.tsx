@@ -159,29 +159,43 @@ export function FlatpakView({ embedded = false }: { embedded?: boolean }) {
     }
   };
 
+  const RootTag = embedded ? 'div' : 'main';
+
   return (
-    <main
+    <RootTag
       className={
         embedded
-          ? 'space-y-10'
+          ? 'space-y-8 pt-6 border-t border-white/10'
           : 'max-w-[1360px] mx-auto px-6 lg:px-10 py-10 space-y-10'
       }
     >
       {/* Header + Primary Export CTAs */}
-      <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 border-b border-white/10 pb-8">
-        <div className="space-y-2 max-w-2xl">
+      <section
+        className={
+          embedded
+            ? 'flex flex-col gap-5 border-b border-white/10 pb-6'
+            : 'flex flex-col lg:flex-row lg:items-end justify-between gap-6 border-b border-white/10 pb-8'
+        }
+      >
+        <div className={embedded ? 'space-y-2' : 'space-y-2 max-w-2xl'}>
           <div className="text-sm font-mono text-slate-400">
             org.couchcast.TwitchTV · Fedora 41+ Workstation, Silverblue &amp; Kinoite
           </div>
-          <h1 className="text-3xl lg:text-4xl font-semibold text-white tracking-tight">
-            Linux Desktop &amp; Fedora Flatpak
-          </h1>
+          {embedded ? (
+            <h2 className="text-2xl font-semibold text-white tracking-tight">
+              Linux Desktop &amp; Fedora Flatpak
+            </h2>
+          ) : (
+            <h1 className="text-3xl lg:text-4xl font-semibold text-white tracking-tight">
+              Linux Desktop &amp; Fedora Flatpak
+            </h1>
+          )}
           <p className="text-sm lg:text-base text-slate-300">
             Download the self-contained <span className="font-mono text-slate-200">CouchCast-x86_64.AppImage</span> (single portable Electron + Vite desktop app file) or build the Fedora Flatpak package.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 shrink-0">
+        <div className={`flex flex-wrap items-center gap-3 ${embedded ? '' : 'shrink-0'}`}>
           {linuxStatus.available && (
             <button
               type="button"
@@ -385,6 +399,6 @@ export function FlatpakView({ embedded = false }: { embedded?: boolean }) {
           <code>{QUICK_INSTALL_SNIPPET}</code>
         </pre>
       </section>
-    </main>
+    </RootTag>
   );
 }

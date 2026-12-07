@@ -8,6 +8,7 @@ import {
   MAX_PINNED_CHANNELS,
   partitionSidebarChannels,
   saveLocalAccountSnapshot,
+  toggleHiddenLogin,
   togglePinnedLogin,
 } from './localAccountStorage.ts';
 
@@ -68,6 +69,7 @@ describe('account and preferences persistence', () => {
         sessionToken: null,
         followedLogins: ['esl_cs', 'nasa'],
         pinnedLogins: ['esl_cs'],
+        hiddenLogins: ['filler_bad'],
         chatSettings: {
           mode: 'docked',
           opacity: 80,
@@ -109,6 +111,7 @@ describe('account and preferences persistence', () => {
         sessionToken: null,
         followedLogins: ['esl_cs', 'nasa'],
         pinnedLogins: ['nasa'],
+        hiddenLogins: [],
         chatSettings: {
           mode: 'fullscreen-docked',
           opacity: 80,
@@ -157,6 +160,7 @@ describe('account and preferences persistence', () => {
         sessionToken: 'test-oauth-session-token-12345',
         followedLogins: ['esl_cs'],
         pinnedLogins: [],
+        hiddenLogins: ['muted_streamer'],
         chatSettings: {
           mode: 'overlay',
           opacity: 65,
@@ -182,6 +186,7 @@ describe('account and preferences persistence', () => {
     assert.equal(loaded.user, 'alexliver');
     assert.equal(loaded.authMode, 'oauth');
     assert.equal(loaded.sessionToken, 'test-oauth-session-token-12345');
+    assert.deepEqual(loaded.hiddenLogins, ['muted_streamer']);
   });
 });
 
@@ -205,7 +210,7 @@ describe('partitionSidebarChannels', () => {
     );
   });
 
-  it('includes LocalEClown in suggestions when live even beyond top 6, and excludes when offline', () => {
+  it('caps sidebar suggestions to 4, prioritizes live LocalEClown, and filters hidden channels', () => {
     const fillerLive = Array.from({ length: 8 }, (_, idx) => ({
       ...CURATED_CHANNELS[0],
       id: `live-filler-${idx}`,
@@ -229,8 +234,27 @@ describe('partitionSidebarChannels', () => {
       followedStatusMap: {},
       showPinned: true,
     });
-    assert.equal(withLive.suggestions.length, 6);
+    assert.equal(withLive.suggestions.length, 4);
     assert.equal(withLive.suggestions[0].login, 'localeclown');
+
+    const withHidden = partitionSidebarChannels({
+      pinnedLogins: [],
+      followedChannels: [],
+      directoryChannels: [...fillerLive, liveLocaleClown],
+      followedStatusMap: {},
+      showPinned: true,
+      hiddenLogins: ['localeclown', 'filler_0'],
+    });
+    assert.equal(withHidden.suggestions.length, 4);
+    assert.equal(withHidden.suggestions.some((c) => c.login === 'localeclown'), false);
+    assert.equal(withHidden.suggestions.some((c) => c.login === 'filler_0'), false);
+
+    const toggled = toggleHiddenLogin(['filler_0'], 'LocalEClown');
+    assert.equal(toggled.hiddenNow, true);
+    assert.deepEqual(toggled.hidden, ['filler_0', 'localeclown']);
+    const unhidden = toggleHiddenLogin(toggled.hidden, 'localeclown');
+    assert.equal(unhidden.hiddenNow, false);
+    assert.deepEqual(unhidden.hidden, ['filler_0']);
 
     const withOffline = partitionSidebarChannels({
       pinnedLogins: [],
