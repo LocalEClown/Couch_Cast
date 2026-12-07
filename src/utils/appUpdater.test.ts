@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTarArchive } from './tarBuilder';
 import {
+  buildDirectLatestReleaseUrls,
   compareSemver,
   computeSha256Hex,
   DEFAULT_COUCHCAST_GITHUB_REPO,
@@ -214,5 +215,21 @@ describe('appUpdater pure-Node USTAR extractor & rollback transitions', () => {
     assert.equal(rollback.rolledBackFrom, '1.2.0');
     assert.equal(rollback.selectedVersion, '1.1.0');
     assert.equal(rollback.nextState.bootAttempts, 1);
+  });
+
+  it('builds allowlisted direct latest release CDN URLs for rate-limit fallback', () => {
+    const urls = buildDirectLatestReleaseUrls('LocalEClown/Couch_Cast');
+    assert.ok(urls);
+    assert.equal(
+      urls.manifestUrl,
+      'https://github.com/LocalEClown/Couch_Cast/releases/latest/download/couchcast-bundle.json'
+    );
+    assert.equal(
+      urls.bundleUrl,
+      'https://github.com/LocalEClown/Couch_Cast/releases/latest/download/couchcast-bundle.tar.gz'
+    );
+    assert.equal(isAllowedUpdateUrl(urls.manifestUrl), true);
+    assert.equal(isAllowedUpdateUrl(urls.bundleUrl), true);
+    assert.equal(buildDirectLatestReleaseUrls('invalid slug'), null);
   });
 });

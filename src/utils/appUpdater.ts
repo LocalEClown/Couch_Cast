@@ -42,6 +42,7 @@ export interface BundleManifest {
   minNativeVersion?: string;
   builtAt?: string;
   sha256?: string;
+  sizeBytes?: number;
 }
 
 export interface UpdatePointerState {
@@ -237,6 +238,23 @@ export function resolveAssetDownloadTarget(
     return apiUrl;
   }
   return null;
+}
+
+export function buildDirectLatestReleaseUrls(repoSlug: string): {
+  manifestUrl: string;
+  bundleUrl: string;
+  checksumUrl: string;
+  releaseUrl: string;
+} | null {
+  const normalized = normalizeGithubRepoSlug(repoSlug);
+  if (!normalized) return null;
+  const base = `https://github.com/${normalized}/releases/latest/download`;
+  return {
+    manifestUrl: `${base}/couchcast-bundle.json`,
+    bundleUrl: `${base}/couchcast-bundle.tar.gz`,
+    checksumUrl: `${base}/couchcast-bundle.sha256`,
+    releaseUrl: `https://github.com/${normalized}/releases/latest`,
+  };
 }
 
 /**

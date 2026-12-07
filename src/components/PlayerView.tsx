@@ -905,35 +905,56 @@ export function PlayerView({
           </div>
         )}
 
-        {/* Left Channels Sidebar Drawer (opened from top-left tab icon) */}
-        {!isPip && showChannelsSidebar && (
+        {/* Left Channels Sidebar Drawer (slides smoothly in/out from top-left tab icon) */}
+        {!isPip && (
           <div
-            className="absolute inset-0 z-30 flex bg-black/45"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) {
-                setShowChannelsSidebar(false);
-              }
-            }}
+            data-testid="player-channels-drawer"
+            data-open={showChannelsSidebar ? 'true' : 'false'}
+            aria-hidden={!showChannelsSidebar}
+            inert={!showChannelsSidebar ? true : undefined}
+            className={`absolute inset-0 z-30 flex overflow-hidden ${
+              showChannelsSidebar ? 'pointer-events-auto' : 'pointer-events-none'
+            }`}
           >
-            <ChannelSidebar
-              pinnedChannels={pinnedChannels}
-              followedLiveChannels={followedLiveChannels}
-              suggestedChannels={suggestedChannels}
-              pinnedLogins={pinnedLogins}
-              followedLogins={followedLogins}
-              sidebarSettings={sidebarSettings}
-              pinLimitNotice={pinLimitNotice}
-              embeddedInPlayer
-              onClose={() => setShowChannelsSidebar(false)}
-              onSelectChannel={(ch) => {
-                onSelectChannel(ch);
-                setShowChannelsSidebar(false);
+            <div
+              data-testid="player-channels-backdrop"
+              className={`absolute inset-0 bg-black/50 transition-opacity duration-300 ease-out ${
+                showChannelsSidebar ? 'opacity-100' : 'opacity-0'
+              }`}
+              onClick={(e) => {
+                if (showChannelsSidebar) {
+                  e.stopPropagation();
+                  setShowChannelsSidebar(false);
+                }
               }}
-              onInspectChannel={onInspectChannel}
-              onTogglePin={onTogglePin}
-              onToggleFollow={onToggleFollow}
-              onResizeWidth={onResizeSidebar}
             />
+            <div
+              data-testid="player-channels-drawer-panel"
+              className={`relative z-10 h-full shrink-0 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform ${
+                showChannelsSidebar ? 'translate-x-[0%]' : '-translate-x-full'
+              }`}
+            >
+              <ChannelSidebar
+                pinnedChannels={pinnedChannels}
+                followedLiveChannels={followedLiveChannels}
+                suggestedChannels={suggestedChannels}
+                pinnedLogins={pinnedLogins}
+                followedLogins={followedLogins}
+                sidebarSettings={sidebarSettings}
+                pinLimitNotice={pinLimitNotice}
+                embeddedInPlayer
+                drawerOpen={showChannelsSidebar}
+                onClose={() => setShowChannelsSidebar(false)}
+                onSelectChannel={(ch) => {
+                  onSelectChannel(ch);
+                  setShowChannelsSidebar(false);
+                }}
+                onInspectChannel={onInspectChannel}
+                onTogglePin={onTogglePin}
+                onToggleFollow={onToggleFollow}
+                onResizeWidth={onResizeSidebar}
+              />
+            </div>
           </div>
         )}
 

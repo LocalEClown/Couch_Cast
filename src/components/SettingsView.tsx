@@ -913,14 +913,14 @@ export function SettingsView({
                   <p className="text-[11px] text-slate-400">
                     Checks published GitHub Releases first and automatically tracks the repository&apos;s latest commit on <span className="font-mono text-slate-300">main</span> when no Release exists yet.
                   </p>
-                  {updateActionError && (
+                  {(updateActionError || updateStatus?.errorMessage) && (
                     <div
                       role="alert"
                       data-testid="updates-error-msg"
                       className="rounded-lg bg-rose-500/10 border border-rose-500/25 px-3.5 py-2.5 text-xs text-rose-200 space-y-1"
                     >
                       <div className="font-semibold text-rose-300">Update Check Notice</div>
-                      <p className="leading-relaxed">{updateActionError}</p>
+                      <p className="leading-relaxed">{updateActionError || updateStatus?.errorMessage}</p>
                     </div>
                   )}
                 </form>
@@ -956,7 +956,9 @@ export function SettingsView({
                       {isRestartingForUpdate ? 'Restarting...' : 'Restart to Update'}
                     </button>
                   </div>
-                ) : updateStatus?.updateAvailable && updateStatus.latestVersion ? (
+                ) : updateStatus?.updateAvailable &&
+                  updateStatus.latestVersion &&
+                  updateStatus.updateSource !== 'repository' ? (
                   <div data-testid="updates-available-box" className="px-5 py-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-sm font-semibold text-white font-mono tabular-nums">

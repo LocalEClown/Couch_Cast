@@ -4,6 +4,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import type { AppUpdateStatus } from '../types/twitch.ts';
 import {
+  buildDirectLatestReleaseUrls,
   DEFAULT_COUCHCAST_GITHUB_REPO,
   DEFAULT_UPDATE_POINTER,
   extractSha256FromText,
@@ -529,10 +530,68 @@ export function createUpdateManager(options: UpdateManagerOptions) {
               }
             }
           } catch {
-            // Fall through to repository branch commit check below
+            // Fall through to CDN manifest / repository branch commit check below
           }
+        } else if (err instanceof UpdateManagerError && (err.statusCode === 403 || err.statusCode === 429 || err.statusCode >= 500)) {
+          // Allow direct GitHub Releases CDN fallback when REST API is rate-limited
         } else {
           throw err;
+        }
+      }
+
+      // Direct GitHub Releases CDN fallback (works even if api.github.com is rate-limited)
+      if (!release) {
+        const directUrls = buildDirectLatestReleaseUrls(repo);
+        if (directUrls) {
+          try {
+            const manifestBuf = await fetchAllowlistedBytes(
+              directUrls.manifestUrl,
+              MAX_RELEASE_METADATA_BYTES,
+              'application/json',
+              ''
+            );
+            const manifest = JSON.parse(manifestBuf.toString('utf8')) as BundleManifest;
+            if (manifest.version && parseSemver(manifest.version)) {
+              const latestVersion = normalizeVersionTag(manifest.version);
+              const minNativeVersion =
+                manifest.minNativeVersion && parseSemver(manifest.minNativeVersion)
+                  ? normalizeVersionTag(manifest.minNativeVersion)
+                  : null;
+              const runningVersion = getRunningVersion(pointer);
+              const updateAvailable = isNewerVersionAvailable(runningVersion, latestVersion);
+              const requiresNativeUpdate = !isNativeVersionCompatible(
+                nativeVersion,
+                minNativeVersion
+              );
+              cachedCheck = {
+                lastCheckedAt: new Date().toISOString(),
+                updateAvailable,
+                updateSource: 'release',
+                latestVersion,
+                latestReleaseName: `CouchCast v${latestVersion}`,
+                latestCommitSha: null,
+                latestCommitDate: null,
+                latestCommitUrl: null,
+                remoteWorkflowStatus: null,
+                remoteWorkflowConclusion: null,
+                releaseNotes: manifest.builtAt ? `Published ${manifest.builtAt}` : null,
+                releaseUrl: directUrls.releaseUrl,
+                bundleSizeBytes:
+                  typeof manifest.sizeBytes === 'number' && Number.isFinite(manifest.sizeBytes)
+                    ? manifest.sizeBytes
+                    : null,
+                bundleDownloadUrl: directUrls.bundleUrl,
+                checksumDownloadUrl: directUrls.checksumUrl,
+                manifestDownloadUrl: directUrls.manifestUrl,
+                requiresNativeUpdate,
+                minNativeVersion,
+                errorMessage: null,
+              };
+              return getStatus();
+            }
+          } catch {
+            // No published latest CDN bundle yet; fall through to repository commit check
+          }
         }
       }
 

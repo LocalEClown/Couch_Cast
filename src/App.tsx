@@ -411,7 +411,12 @@ export default function App() {
           if (cancelled) return;
           setUpdateStatus(checked);
 
-          if (checked.updateAvailable && !checked.requiresNativeUpdate && checked.canSelfPatch) {
+          if (
+            checked.updateAvailable &&
+            checked.updateSource === 'release' &&
+            !checked.requiresNativeUpdate &&
+            checked.canSelfPatch
+          ) {
             const installRes = await fetch('/api/updates/install', { method: 'POST' });
             if (!installRes.ok || cancelled) return;
             const installed = (await installRes.json()) as AppUpdateStatus;

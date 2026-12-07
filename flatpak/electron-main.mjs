@@ -272,7 +272,14 @@ async function startBackend(payload) {
     } catch {
       // ignore close errors
     }
-    app.relaunch();
+    const relaunchArgs = process.argv
+      .slice(1)
+      .filter((arg) => arg !== '--reset-data' && arg !== '--uninstall-cleanup');
+    if (process.env.APPIMAGE && fs.existsSync(process.env.APPIMAGE)) {
+      app.relaunch({ execPath: process.env.APPIMAGE, args: relaunchArgs });
+    } else {
+      app.relaunch({ args: relaunchArgs });
+    }
     app.exit(0);
   };
 

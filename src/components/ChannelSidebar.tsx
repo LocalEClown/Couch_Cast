@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Heart, Pin, PinOff, X } from 'lucide-react';
+import { Heart, PanelLeft, Pin, PinOff } from 'lucide-react';
 import type { SidebarSettings, StreamChannel } from '../types/twitch';
 import { formatViewerCount } from '../utils/bttvParser';
 import { useChannelHold } from '../hooks/useChannelHold';
@@ -20,6 +20,7 @@ interface ChannelSidebarProps {
   sidebarSettings: SidebarSettings;
   pinLimitNotice: string | null;
   embeddedInPlayer?: boolean;
+  drawerOpen?: boolean;
   onClose?: () => void;
   onSelectChannel: (channel: StreamChannel) => void;
   onInspectChannel?: (channel: StreamChannel) => void;
@@ -67,6 +68,7 @@ export function ChannelSidebar({
   sidebarSettings,
   pinLimitNotice,
   embeddedInPlayer = false,
+  drawerOpen = true,
   onClose,
   onSelectChannel,
   onInspectChannel,
@@ -104,7 +106,7 @@ export function ChannelSidebar({
     <aside
       ref={asideRef}
       data-testid="channel-sidebar"
-      role={embeddedInPlayer ? 'dialog' : undefined}
+      role={embeddedInPlayer && drawerOpen ? 'dialog' : undefined}
       aria-label="Followed and suggested channels"
       className={
         embeddedInPlayer
@@ -120,11 +122,13 @@ export function ChannelSidebar({
               <button
                 type="button"
                 data-tv-autofocus="true"
+                data-testid="player-channels-close-btn"
                 onClick={onClose}
                 aria-label="Close channels sidebar"
-                className="tv-focusable p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10"
+                title="Close channels"
+                className="tv-focusable inline-flex items-center justify-center w-9 h-9 rounded-lg bg-white/8 hover:bg-white/15 border border-white/12 text-slate-200 hover:text-white transition-colors"
               >
-                <X className="w-4 h-4" aria-hidden="true" />
+                <PanelLeft className="w-5 h-5 -scale-x-100" aria-hidden="true" />
               </button>
             )}
           </div>
