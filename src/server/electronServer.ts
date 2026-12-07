@@ -43,6 +43,7 @@ export interface StartElectronServerOptions {
   flatpakDir?: string;
   builtinAppDir?: string;
   port?: number;
+  preferredPort?: number;
   host?: string;
   currentVersion?: string;
   nativeVersion?: string;
@@ -60,6 +61,7 @@ export function startElectronBackend(
     flatpakDir = distDir,
     builtinAppDir,
     port = 0,
+    preferredPort = 0,
     host = '127.0.0.1',
     currentVersion,
     nativeVersion,
@@ -115,16 +117,29 @@ export function startElectronBackend(
     }
   );
 
+  const initialPort = port > 0 ? port : preferredPort > 0 ? preferredPort : 0;
+  const allowEphemeralFallback = port === 0 && preferredPort > 0;
+
   return new Promise((resolve, reject) => {
     const server = http.createServer(app);
-    server.on('error', (err) => {
+    let attemptedFallback = false;
+
+    server.on('error', (err: NodeJS.ErrnoException) => {
+      if (allowEphemeralFallback && !attemptedFallback && err?.code === 'EADDRINUSE') {
+        attemptedFallback = true;
+        server.listen(0, host);
+        return;
+      }
       logOperationError('electronServer.listen', err);
       reject(err);
     });
-    server.listen(port, host, () => {
+
+    server.on('listening', () => {
       const addr = server.address();
-      const resolvedPort = typeof addr === 'object' && addr ? addr.port : port;
+      const resolvedPort = typeof addr === 'object' && addr ? addr.port : initialPort;
       resolve({ server, port: resolvedPort });
     });
+
+    server.listen(initialPort, host);
   });
 }

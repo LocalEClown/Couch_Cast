@@ -1,5 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { CURATED_CHANNELS } from '../data/channels.ts';
 import {
   clearAllCouchCastStorage,
@@ -7,10 +10,16 @@ import {
   loadLocalAccountSnapshot,
   MAX_PINNED_CHANNELS,
   partitionSidebarChannels,
+  sanitizeLocalAccountSnapshot,
   saveLocalAccountSnapshot,
   toggleHiddenLogin,
   togglePinnedLogin,
 } from './localAccountStorage.ts';
+import {
+  clearUserPreferences,
+  loadUserPreferences,
+  saveUserPreferences,
+} from '../server/userPreferencesStore.ts';
 
 function createMemoryStorage(): Storage {
   const map = new Map<string, string>();
@@ -279,5 +288,107 @@ describe('partitionSidebarChannels', () => {
       whenFollowed.suggestions.some((c) => c.login === 'localeclown'),
       false
     );
+  });
+});
+
+describe('sanitizeLocalAccountSnapshot and disk userPreferencesStore', () => {
+  it('clamps and sanitizes chat delay, pinned streams, volume, and rejects invalid values', () => {
+    const clean = sanitizeLocalAccountSnapshot({
+      user: 'CouchViewer',
+      authMode: 'invalid-mode',
+      sessionToken: 'tok-abcdefgh1234',
+      followedLogins: ['NASA', 'nasa', '  esl_cs  ', ''],
+      pinnedLogins: ['NASA', 'esl_cs', 'localeclown', 'fourth_should_be_dropped', 'nasa'],
+      hiddenLogins: ['Spammer', 'spammer'],
+      chatSettings: {
+        mode: 'docked',
+        opacity: 150,
+        fontSize: 'compact',
+        showTimestamps: true,
+        enableBttvGlobal: false,
+        enableBttvChannel: true,
+        widthPercent: 5,
+        streamOffsetPercent: -999,
+        chatDelaySeconds: 99,
+      },
+      quality: '720p60',
+      videoPreview: { enabled: false, quality: '480p' },
+      sidebarSettings: { showSidebar: false, showPinned: true, showSuggestions: false, widthPx: 999 },
+      playerVolume: 150,
+      playerMuted: true,
+    });
+
+    assert.equal(clean.user, 'couchviewer');
+    assert.equal(clean.authMode, 'local');
+    assert.equal(clean.sessionToken, 'tok-abcdefgh1234');
+    assert.deepEqual(clean.followedLogins, ['nasa', 'esl_cs']);
+    assert.deepEqual(clean.pinnedLogins, ['nasa', 'esl_cs', 'localeclown']);
+    assert.deepEqual(clean.hiddenLogins, ['spammer']);
+    assert.equal(clean.chatSettings.mode, 'docked');
+    assert.equal(clean.chatSettings.opacity, 95);
+    assert.equal(clean.chatSettings.widthPercent, 12);
+    assert.equal(clean.chatSettings.chatDelaySeconds, 30);
+    assert.equal(clean.chatSettings.streamOffsetPercent, -35);
+    assert.equal(clean.sidebarSettings.widthPx, 420);
+    assert.equal(clean.playerVolume, 100);
+    assert.equal(clean.playerMuted, true);
+  });
+
+  it('persists chat delay, pinned streams, and playback settings atomically on disk and clears cleanly', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'couchcast-prefs-test-'));
+    const prefsFile = path.join(tmpDir, 'preferences.json');
+    try {
+      const before = loadUserPreferences(prefsFile);
+      assert.equal(before.hasSavedState, false);
+
+      saveUserPreferences(
+        {
+          user: 'couchviewer',
+          authMode: 'local',
+          sessionToken: null,
+          followedLogins: ['esl_cs', 'nasa'],
+          pinnedLogins: ['esl_cs', 'nasa'],
+          hiddenLogins: ['blocked_ch'],
+          chatSettings: {
+            mode: 'overlay',
+            opacity: 75,
+            fontSize: 'standard',
+            showTimestamps: true,
+            enableBttvGlobal: true,
+            enableBttvChannel: false,
+            widthPercent: 24,
+            overlayXPercent: 60,
+            overlayYPercent: 10,
+            overlayHeightPercent: 70,
+            streamOffsetPercent: -6,
+            chatDelaySeconds: 8.5,
+          },
+          quality: '1080p60',
+          videoPreview: { enabled: false, quality: '480p' },
+          sidebarSettings: { showSidebar: true, showPinned: true, showSuggestions: false, widthPx: 310 },
+          playerVolume: 45,
+          playerMuted: false,
+        },
+        prefsFile
+      );
+
+      const loaded = loadUserPreferences(prefsFile);
+      assert.equal(loaded.hasSavedState, true);
+      assert.equal(loaded.snapshot.user, 'couchviewer');
+      assert.deepEqual(loaded.snapshot.pinnedLogins, ['esl_cs', 'nasa']);
+      assert.deepEqual(loaded.snapshot.hiddenLogins, ['blocked_ch']);
+      assert.equal(loaded.snapshot.chatSettings.chatDelaySeconds, 8.5);
+      assert.equal(loaded.snapshot.chatSettings.streamOffsetPercent, -6);
+      assert.equal(loaded.snapshot.chatSettings.showTimestamps, true);
+      assert.equal(loaded.snapshot.sidebarSettings.showSuggestions, false);
+      assert.equal(loaded.snapshot.playerVolume, 45);
+      assert.equal(loaded.snapshot.playerMuted, false);
+
+      clearUserPreferences(prefsFile);
+      const afterClear = loadUserPreferences(prefsFile);
+      assert.equal(afterClear.hasSavedState, false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

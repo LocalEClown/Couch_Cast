@@ -26,6 +26,8 @@ export const LOCAL_STORAGE_KEYS = {
   quality: 'couchcast.quality.v1',
   videoPreview: 'couchcast.videoPreview.v1',
   sidebar: 'couchcast.sidebar.v1',
+  playerVolume: 'couchcast.playerVolume.v1',
+  playerMuted: 'couchcast.playerMuted.v1',
 } as const;
 
 export const MIN_STREAM_OFFSET_PCT = -35;
@@ -88,6 +90,14 @@ export interface LocalAccountSnapshot {
   quality: VideoQuality;
   videoPreview: VideoPreviewSettings;
   sidebarSettings: SidebarSettings;
+  playerVolume?: number;
+  playerMuted?: boolean;
+}
+
+export function clampPlayerVolume(value: unknown): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return 80;
+  return Math.max(0, Math.min(100, Math.round(num)));
 }
 
 export function getDefaultLocalSnapshot(): LocalAccountSnapshot {
@@ -102,6 +112,166 @@ export function getDefaultLocalSnapshot(): LocalAccountSnapshot {
     quality: '1080p60',
     videoPreview: { ...DEFAULT_VIDEO_PREVIEW },
     sidebarSettings: { ...DEFAULT_SIDEBAR_SETTINGS },
+    playerVolume: 80,
+    playerMuted: false,
+  };
+}
+
+/**
+ * Validates and normalizes an untrusted snapshot object (from disk or HTTP JSON)
+ * into a safe, strongly typed LocalAccountSnapshot.
+ */
+export function sanitizeLocalAccountSnapshot(raw: unknown): LocalAccountSnapshot {
+  const defaults = getDefaultLocalSnapshot();
+  if (!raw || typeof raw !== 'object') return defaults;
+  const rec = raw as Record<string, unknown>;
+
+  const rawUser = typeof rec.user === 'string' ? rec.user.trim() : '';
+  const validUser = rawUser && /^[a-z0-9_]{2,25}$/i.test(rawUser) ? rawUser.toLowerCase() : null;
+
+  const authMode: 'anonymous' | 'local' | 'oauth' =
+    rec.authMode === 'local' || rec.authMode === 'oauth'
+      ? rec.authMode
+      : validUser
+        ? 'local'
+        : 'anonymous';
+
+  const rawToken = typeof rec.sessionToken === 'string' ? rec.sessionToken.trim() : '';
+  const sessionToken = rawToken.length >= 8 && rawToken.length <= 256 ? rawToken : null;
+
+  const cleanLogins = (list: unknown, fallback: string[], maxCount?: number): string[] => {
+    if (!Array.isArray(list)) return fallback;
+    const deduped = Array.from(
+      new Set(
+        list
+          .filter((item): item is string => typeof item === 'string')
+          .map((item) => item.trim().toLowerCase())
+          .filter((item) => /^[a-z0-9_]{1,40}$/.test(item))
+      )
+    );
+    return typeof maxCount === 'number' ? deduped.slice(0, maxCount) : deduped.slice(0, 500);
+  };
+
+  const followedLogins = cleanLogins(rec.followedLogins, [...DEFAULT_FOLLOWED_LOGINS]);
+  const pinnedLogins = cleanLogins(rec.pinnedLogins, [], MAX_PINNED_CHANNELS);
+  const hiddenLogins = cleanLogins(rec.hiddenLogins, []);
+
+  const rawChat =
+    rec.chatSettings && typeof rec.chatSettings === 'object'
+      ? (rec.chatSettings as Partial<ChatOverlaySettings>)
+      : {};
+  const validMode =
+    rawChat.mode === 'overlay' ||
+    rawChat.mode === 'docked' ||
+    rawChat.mode === 'fullscreen-docked' ||
+    rawChat.mode === 'hidden'
+      ? rawChat.mode
+      : DEFAULT_CHAT_SETTINGS.mode;
+  const validFontSize =
+    rawChat.fontSize === 'large' ||
+    rawChat.fontSize === 'standard' ||
+    rawChat.fontSize === 'compact'
+      ? rawChat.fontSize
+      : DEFAULT_CHAT_SETTINGS.fontSize;
+  const validOpacity =
+    typeof rawChat.opacity === 'number' && Number.isFinite(rawChat.opacity)
+      ? Math.max(20, Math.min(95, Math.round(rawChat.opacity)))
+      : DEFAULT_CHAT_SETTINGS.opacity;
+
+  const chatSettings: ChatOverlaySettings = {
+    mode: validMode,
+    opacity: validOpacity,
+    fontSize: validFontSize,
+    showTimestamps:
+      typeof rawChat.showTimestamps === 'boolean'
+        ? rawChat.showTimestamps
+        : DEFAULT_CHAT_SETTINGS.showTimestamps,
+    enableBttvGlobal:
+      typeof rawChat.enableBttvGlobal === 'boolean'
+        ? rawChat.enableBttvGlobal
+        : DEFAULT_CHAT_SETTINGS.enableBttvGlobal,
+    enableBttvChannel:
+      typeof rawChat.enableBttvChannel === 'boolean'
+        ? rawChat.enableBttvChannel
+        : DEFAULT_CHAT_SETTINGS.enableBttvChannel,
+    widthPercent:
+      typeof rawChat.widthPercent === 'number' && Number.isFinite(rawChat.widthPercent)
+        ? Math.max(MIN_OVERLAY_WIDTH_PCT, Math.min(MAX_OVERLAY_WIDTH_PCT, rawChat.widthPercent))
+        : DEFAULT_CHAT_SETTINGS.widthPercent,
+    overlayXPercent:
+      typeof rawChat.overlayXPercent === 'number' && Number.isFinite(rawChat.overlayXPercent)
+        ? Math.max(0, Math.min(100, rawChat.overlayXPercent))
+        : null,
+    overlayYPercent:
+      typeof rawChat.overlayYPercent === 'number' && Number.isFinite(rawChat.overlayYPercent)
+        ? Math.max(0, Math.min(100, rawChat.overlayYPercent))
+        : null,
+    overlayHeightPercent:
+      typeof rawChat.overlayHeightPercent === 'number' &&
+      Number.isFinite(rawChat.overlayHeightPercent)
+        ? Math.max(20, Math.min(100, rawChat.overlayHeightPercent))
+        : null,
+    streamOffsetPercent: clampStreamOffsetPercent(rawChat.streamOffsetPercent),
+    chatDelaySeconds: clampChatDelaySeconds(rawChat.chatDelaySeconds),
+  };
+
+  const quality: VideoQuality =
+    rec.quality === '1080p60' ||
+    rec.quality === '1080p30' ||
+    rec.quality === '720p60' ||
+    rec.quality === '480p' ||
+    rec.quality === '360p' ||
+    rec.quality === 'auto'
+      ? rec.quality
+      : '1080p60';
+
+  const rawPreview =
+    rec.videoPreview && typeof rec.videoPreview === 'object'
+      ? (rec.videoPreview as Partial<VideoPreviewSettings>)
+      : {};
+  const videoPreview: VideoPreviewSettings = {
+    enabled:
+      typeof rawPreview.enabled === 'boolean' ? rawPreview.enabled : DEFAULT_VIDEO_PREVIEW.enabled,
+    quality: rawPreview.quality === '480p' ? '480p' : '360p',
+  };
+
+  const rawSidebar =
+    rec.sidebarSettings && typeof rec.sidebarSettings === 'object'
+      ? (rec.sidebarSettings as Partial<SidebarSettings>)
+      : {};
+  const sidebarSettings: SidebarSettings = {
+    showSidebar:
+      typeof rawSidebar.showSidebar === 'boolean'
+        ? rawSidebar.showSidebar
+        : DEFAULT_SIDEBAR_SETTINGS.showSidebar,
+    showPinned:
+      typeof rawSidebar.showPinned === 'boolean'
+        ? rawSidebar.showPinned
+        : DEFAULT_SIDEBAR_SETTINGS.showPinned,
+    showSuggestions:
+      typeof rawSidebar.showSuggestions === 'boolean'
+        ? rawSidebar.showSuggestions
+        : DEFAULT_SIDEBAR_SETTINGS.showSuggestions,
+    widthPx: clampSidebarWidth(rawSidebar.widthPx),
+  };
+
+  const playerVolume =
+    rec.playerVolume !== undefined ? clampPlayerVolume(rec.playerVolume) : 80;
+  const playerMuted = typeof rec.playerMuted === 'boolean' ? rec.playerMuted : false;
+
+  return {
+    user: validUser,
+    authMode,
+    sessionToken,
+    followedLogins,
+    pinnedLogins,
+    hiddenLogins,
+    chatSettings,
+    quality,
+    videoPreview,
+    sidebarSettings,
+    playerVolume,
+    playerMuted,
   };
 }
 
@@ -374,6 +544,11 @@ export function loadLocalAccountSnapshot(explicitStorage?: Storage | null): Loca
       };
     }
 
+    const rawVol = storage.getItem(LOCAL_STORAGE_KEYS.playerVolume);
+    const playerVolume = rawVol !== null ? clampPlayerVolume(Number(rawVol)) : 80;
+    const rawMuted = storage.getItem(LOCAL_STORAGE_KEYS.playerMuted);
+    const playerMuted = rawMuted === 'true';
+
     return {
       user: validUser,
       authMode,
@@ -385,6 +560,8 @@ export function loadLocalAccountSnapshot(explicitStorage?: Storage | null): Loca
       quality,
       videoPreview,
       sidebarSettings,
+      playerVolume,
+      playerMuted,
     };
   } catch (error: unknown) {
     logOperationError('storage.loadLocalAccountSnapshot', error);
@@ -434,6 +611,15 @@ export function saveLocalAccountSnapshot(
     storage.setItem(LOCAL_STORAGE_KEYS.quality, snapshot.quality);
     storage.setItem(LOCAL_STORAGE_KEYS.videoPreview, JSON.stringify(snapshot.videoPreview));
     storage.setItem(LOCAL_STORAGE_KEYS.sidebar, JSON.stringify(snapshot.sidebarSettings));
+    if (snapshot.playerVolume !== undefined) {
+      storage.setItem(
+        LOCAL_STORAGE_KEYS.playerVolume,
+        String(clampPlayerVolume(snapshot.playerVolume))
+      );
+    }
+    if (snapshot.playerMuted !== undefined) {
+      storage.setItem(LOCAL_STORAGE_KEYS.playerMuted, snapshot.playerMuted ? 'true' : 'false');
+    }
   } catch (error: unknown) {
     logOperationError('storage.saveLocalAccountSnapshot', error);
   }

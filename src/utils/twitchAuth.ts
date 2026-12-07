@@ -192,7 +192,8 @@ export function buildPopupCallbackHtml(payload: {
         var msg = ${safeJson};
         try {
           if (window.opener && typeof window.opener.postMessage === 'function') {
-            window.opener.postMessage(msg, '*');
+            var targetOrigin = window.location.origin && window.location.origin !== 'null' ? window.location.origin : '*';
+            window.opener.postMessage(msg, targetOrigin);
             window.close();
             return;
           }

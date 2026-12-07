@@ -73,6 +73,8 @@ describe('buildPopupCallbackHtml', () => {
     assert.equal(html.includes('</script><img'), false);
     assert.ok(html.includes('&lt;/script&gt;&lt;img'));
     assert.ok(html.includes('\\u003c/script\\u003e'));
+    assert.ok(html.includes('window.location.origin'));
+    assert.equal(html.includes("postMessage(msg, '*')"), false);
   });
 });
 

@@ -733,7 +733,7 @@ export function PlayerView({
     >
       {/* Main 1080p HLS Video Viewport (preserved DOM node across Fullscreen <-> PiP transitions) */}
       <div
-        className={`relative flex-1 min-w-0 min-h-0 overflow-hidden bg-black ${
+        className={`relative isolate flex-1 min-w-0 min-h-0 overflow-hidden bg-black ${
           isPip ? 'group w-full' : 'h-full'
         }`}
         onMouseMove={handleVideoViewportMouseMove}
@@ -764,31 +764,49 @@ export function PlayerView({
 
         {isPip && (
           <>
-            <button
-              type="button"
-              data-testid="pip-expand-btn"
+            <div
+              aria-hidden="true"
               onClick={() => onExpandFromPip?.()}
-              aria-label={`Return to ${channel.displayName} stream`}
-              className="tv-focusable absolute inset-0 z-10 flex items-center justify-center bg-black/0 hover:bg-black/30 focus-visible:bg-black/30 transition-colors focus:outline-none"
-            >
-              <span className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-black/75 border border-white/20 text-white opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
-                <Maximize2 className="w-4 h-4" aria-hidden="true" />
-              </span>
-            </button>
+              className="absolute inset-0 z-10 cursor-pointer bg-black/0 hover:bg-black/20 transition-colors"
+            />
 
-            <button
-              type="button"
-              data-testid="pip-close-btn"
-              onClick={(e) => {
-                e.stopPropagation();
-                onClosePip?.();
-              }}
-              aria-label="Close mini player"
-              title="Stop mini player"
-              className="tv-focusable absolute top-2 right-2 z-20 inline-flex items-center justify-center w-8 h-8 rounded-full bg-black/75 hover:bg-black border border-white/20 text-white shadow-lg"
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 top-0 h-14 z-20 bg-gradient-to-b from-black/75 via-black/25 to-transparent"
+            />
+
+            <div
+              data-testid="pip-top-controls"
+              className="absolute top-2 right-2 z-30 flex items-center gap-1.5 [transform:translateZ(0)]"
             >
-              <X className="w-4 h-4" aria-hidden="true" />
-            </button>
+              <button
+                type="button"
+                data-testid="pip-expand-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onExpandFromPip?.();
+                }}
+                aria-label={`Return to ${channel.displayName} fullscreen`}
+                title="Return to fullscreen"
+                className="tv-focusable inline-flex items-center justify-center w-8 h-8 rounded-full bg-black/80 hover:bg-[#7C5CFF] border border-white/25 text-white shadow-lg transition-colors"
+              >
+                <Maximize2 className="w-4 h-4" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                data-testid="pip-close-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClosePip?.();
+                }}
+                aria-label="Close mini player"
+                title="Close mini player"
+                className="tv-focusable inline-flex items-center justify-center w-8 h-8 rounded-full bg-black/80 hover:bg-rose-600 border border-white/25 text-white shadow-lg transition-colors"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
           </>
         )}
 

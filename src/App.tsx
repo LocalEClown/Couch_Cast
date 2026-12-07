@@ -32,6 +32,7 @@ import {
   saveLocalAccountSnapshot,
   toggleHiddenLogin,
   togglePinnedLogin,
+  type LocalAccountSnapshot,
 } from './utils/localAccountStorage';
 import { BrowseView } from './components/BrowseView';
 import { ChannelInfoModal } from './components/ChannelInfoModal';
@@ -78,10 +79,16 @@ export default function App() {
   );
   const [inspectedChannel, setInspectedChannel] = useState<StreamChannel | null>(null);
   const [unfollowTarget, setUnfollowTarget] = useState<StreamChannel | null>(null);
-  const [playerMuted, setPlayerMuted] = useState(false);
-  const [playerVolume, setPlayerVolume] = useState(80);
+  const [playerMuted, setPlayerMuted] = useState<boolean>(Boolean(initialSnapshot.playerMuted));
+  const [playerVolume, setPlayerVolume] = useState<number>(initialSnapshot.playerVolume ?? 80);
   const playerControlsRef = useRef<PlayerRemoteControls | null>(null);
   const pinNoticeTimerRef = useRef<number | null>(null);
+  const preferencesHydratedRef = useRef<boolean>(false);
+  const didMountPersistEffectRef = useRef<boolean>(false);
+  const mutatedBeforeHydrateRef = useRef<boolean>(false);
+  const skipNextPersistenceModeRef = useRef<'none' | 'disk-only' | 'all'>('none');
+  const pendingDiskSnapshotRef = useRef<LocalAccountSnapshot | null>(null);
+  const diskSaveTimerRef = useRef<number | null>(null);
 
   const [followedLogins, setFollowedLogins] = useState<string[]>(initialSnapshot.followedLogins);
   const [pinnedLogins, setPinnedLogins] = useState<string[]>(initialSnapshot.pinnedLogins);
@@ -103,6 +110,8 @@ export default function App() {
   const [oauthSessionToken, setOauthSessionToken] = useState<string | null>(
     initialSnapshot.sessionToken || null
   );
+  const oauthSessionTokenRef = useRef<string | null>(oauthSessionToken);
+  oauthSessionTokenRef.current = oauthSessionToken;
   const [oauthSession, setOauthSession] = useState<AuthSession | null>(null);
   const [authCapabilities, setAuthCapabilities] = useState<AuthCapabilities>(() => ({
     hasServerClientId: false,
@@ -152,44 +161,42 @@ export default function App() {
     };
   }, []);
 
-  const refreshAuthSession = useCallback(
-    async (explicitToken?: string | null) => {
-      try {
-        const headers: Record<string, string> = {};
-        const tokenToUse = explicitToken !== undefined ? explicitToken : oauthSessionToken;
-        if (tokenToUse) {
-          headers.Authorization = `Bearer ${tokenToUse}`;
-        }
-        const res = await fetch('/api/auth/session', { headers, cache: 'no-store' });
-        if (!res.ok) return;
-        const data = (await res.json()) as {
-          capabilities?: AuthCapabilities;
-          authenticated?: boolean;
-          session?: AuthSession;
-        };
-        if (data.capabilities) {
-          setAuthCapabilities(data.capabilities);
-        }
-        if (data.authenticated && data.session?.mode === 'oauth') {
-          setOauthSession(data.session);
-          if (data.session.login) {
-            setSignedInUser(data.session.login);
-          }
-        } else {
-          setOauthSession(null);
-        }
-      } catch (error: unknown) {
-        logOperationError('auth.refreshSession', error);
-      } finally {
-        setAuthCapabilitiesLoading(false);
+  const refreshAuthSession = useCallback(async (explicitToken?: string | null) => {
+    try {
+      const headers: Record<string, string> = {};
+      const tokenToUse =
+        explicitToken !== undefined ? explicitToken : oauthSessionTokenRef.current;
+      if (tokenToUse) {
+        headers.Authorization = `Bearer ${tokenToUse}`;
       }
-    },
-    [oauthSessionToken]
-  );
+      const res = await fetch('/api/auth/session', { headers, cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        capabilities?: AuthCapabilities;
+        authenticated?: boolean;
+        session?: AuthSession;
+      };
+      if (data.capabilities) {
+        setAuthCapabilities(data.capabilities);
+      }
+      if (data.authenticated && data.session?.mode === 'oauth') {
+        setOauthSession(data.session);
+        if (data.session.login) {
+          setSignedInUser(data.session.login);
+        }
+      } else {
+        setOauthSession(null);
+      }
+    } catch (error: unknown) {
+      logOperationError('auth.refreshSession', error);
+    } finally {
+      setAuthCapabilitiesLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    void refreshAuthSession(initialSnapshot.sessionToken || null);
-  }, [refreshAuthSession, initialSnapshot.sessionToken]);
+    void refreshAuthSession(oauthSessionTokenRef.current);
+  }, [refreshAuthSession]);
 
   useEffect(() => {
     if (view === 'login' && !authCapabilities.hasServerClientId) {
@@ -449,37 +456,14 @@ export default function App() {
     };
   }, []);
 
-  const handleSaveUpdateRepo = useCallback(async (repo: string) => {
-    setUpdateActionError(null);
-    try {
-      const res = await fetch('/api/updates/config', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ githubRepo: repo }),
-      });
-      const data = (await res.json()) as AppUpdateStatus & { error?: string; status?: AppUpdateStatus };
-      if (!res.ok) {
-        if (data.status) setUpdateStatus(data.status);
-        setUpdateActionError(data.error || 'Unable to save repository setting.');
-        return;
-      }
-      setUpdateStatus(data);
-    } catch (error: unknown) {
-      logOperationError('updates.saveRepo', error);
-      setUpdateActionError('Unable to reach local update service.');
-    }
-  }, []);
-
-  const handleCheckForUpdates = useCallback(async (repoOverride?: string) => {
+  const handleCheckForUpdates = useCallback(async () => {
     setIsCheckingUpdates(true);
     setUpdateActionError(null);
     try {
       const res = await fetch('/api/updates/check', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(
-          repoOverride !== undefined ? { githubRepo: repoOverride } : {}
-        ),
+        body: JSON.stringify({}),
       });
       const data = (await res.json()) as AppUpdateStatus & { error?: string; status?: AppUpdateStatus };
       if (!res.ok) {
@@ -566,9 +550,115 @@ export default function App() {
     }
   }, [sidebarSettings.widthPx]);
 
-  // Persist user preferences, chat overlay customization, and account session to storage
+  // Hydrate saved settings, pinned streams, chat delay, and account session from disk once on boot
   useEffect(() => {
-    saveLocalAccountSnapshot({
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/preferences', { cache: 'no-store' });
+        if (!res.ok || cancelled) {
+          preferencesHydratedRef.current = true;
+          return;
+        }
+        const data = (await res.json()) as {
+          hasSavedState?: boolean;
+          snapshot?: LocalAccountSnapshot;
+        };
+        if (cancelled) return;
+
+        if (data.hasSavedState && data.snapshot && !mutatedBeforeHydrateRef.current) {
+          const saved = data.snapshot;
+          skipNextPersistenceModeRef.current = 'disk-only';
+          setFollowedLogins(saved.followedLogins);
+          setPinnedLogins(saved.pinnedLogins);
+          setHiddenLogins(saved.hiddenLogins);
+          setChatSettings(saved.chatSettings);
+          setQuality(saved.quality);
+          setVideoPreview(saved.videoPreview);
+          setSidebarSettings(saved.sidebarSettings);
+          setPlayerVolume(saved.playerVolume ?? 80);
+          setPlayerMuted(Boolean(saved.playerMuted));
+          setSignedInUser(saved.user);
+          if (saved.sessionToken) {
+            oauthSessionTokenRef.current = saved.sessionToken;
+            setOauthSessionToken(saved.sessionToken);
+            void refreshAuthSession(saved.sessionToken);
+          }
+          saveLocalAccountSnapshot(saved);
+        } else if (mutatedBeforeHydrateRef.current) {
+          // User already changed a setting before hydration returned: persist their latest state to disk
+          const latestLocal = loadLocalAccountSnapshot();
+          void fetch('/api/preferences', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ snapshot: latestLocal }),
+          }).catch(() => undefined);
+        } else {
+          // First boot with disk store: seed disk with current snapshot if user already customized localStorage
+          const initialLocal = loadLocalAccountSnapshot();
+          const hasLocalCustom =
+            initialLocal.pinnedLogins.length > 0 ||
+            initialLocal.hiddenLogins.length > 0 ||
+            Boolean(initialLocal.user) ||
+            Boolean(initialLocal.sessionToken) ||
+            (initialLocal.chatSettings.chatDelaySeconds ?? 0) > 0 ||
+            initialLocal.chatSettings.mode !== 'overlay';
+          if (hasLocalCustom) {
+            void fetch('/api/preferences', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ snapshot: initialLocal }),
+            }).catch(() => undefined);
+          }
+        }
+      } catch (error: unknown) {
+        if (!cancelled) {
+          logOperationError('preferences.hydrate', error);
+        }
+      } finally {
+        if (!cancelled) {
+          preferencesHydratedRef.current = true;
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshAuthSession]);
+
+  // Flush any pending disk preference save on page hide / app close
+  useEffect(() => {
+    const flushPendingToDisk = () => {
+      const pending = pendingDiskSnapshotRef.current;
+      if (!pending) return;
+      pendingDiskSnapshotRef.current = null;
+      if (diskSaveTimerRef.current !== null) {
+        window.clearTimeout(diskSaveTimerRef.current);
+        diskSaveTimerRef.current = null;
+      }
+      try {
+        void fetch('/api/preferences', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ snapshot: pending }),
+          keepalive: true,
+        });
+      } catch {
+        // ignore unload errors
+      }
+    };
+    window.addEventListener('pagehide', flushPendingToDisk);
+    window.addEventListener('beforeunload', flushPendingToDisk);
+    return () => {
+      window.removeEventListener('pagehide', flushPendingToDisk);
+      window.removeEventListener('beforeunload', flushPendingToDisk);
+    };
+  }, []);
+
+  // Persist user preferences, chat delay, pinned streams, overlay layout, and account session
+  useEffect(() => {
+    const snapshot: LocalAccountSnapshot = {
       user: signedInUser || oauthSession?.login || null,
       authMode: oauthSession?.mode === 'oauth' ? 'oauth' : signedInUser ? 'local' : 'anonymous',
       sessionToken: oauthSessionToken,
@@ -579,7 +669,48 @@ export default function App() {
       quality,
       videoPreview,
       sidebarSettings,
-    });
+      playerVolume,
+      playerMuted,
+    };
+    if (skipNextPersistenceModeRef.current === 'all') {
+      skipNextPersistenceModeRef.current = 'none';
+      return;
+    }
+
+    saveLocalAccountSnapshot(snapshot);
+
+    if (!preferencesHydratedRef.current) {
+      if (didMountPersistEffectRef.current) {
+        mutatedBeforeHydrateRef.current = true;
+      } else {
+        didMountPersistEffectRef.current = true;
+      }
+      return;
+    }
+    didMountPersistEffectRef.current = true;
+
+    if (skipNextPersistenceModeRef.current === 'disk-only') {
+      skipNextPersistenceModeRef.current = 'none';
+      return;
+    }
+
+    pendingDiskSnapshotRef.current = snapshot;
+    if (diskSaveTimerRef.current !== null) {
+      window.clearTimeout(diskSaveTimerRef.current);
+    }
+    diskSaveTimerRef.current = window.setTimeout(() => {
+      diskSaveTimerRef.current = null;
+      const toSave = pendingDiskSnapshotRef.current;
+      pendingDiskSnapshotRef.current = null;
+      if (!toSave) return;
+      void fetch('/api/preferences', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ snapshot: toSave }),
+      }).catch((err: unknown) => {
+        logOperationError('preferences.persist', err);
+      });
+    }, 120);
   }, [
     signedInUser,
     oauthSession?.mode,
@@ -592,6 +723,8 @@ export default function App() {
     quality,
     videoPreview,
     sidebarSettings,
+    playerVolume,
+    playerMuted,
   ]);
 
   const handleSelectChannel = useCallback((channel: StreamChannel) => {
@@ -720,7 +853,19 @@ export default function App() {
       // ignore storage cleanup errors
     }
 
+    pendingDiskSnapshotRef.current = null;
+    if (diskSaveTimerRef.current !== null) {
+      window.clearTimeout(diskSaveTimerRef.current);
+      diskSaveTimerRef.current = null;
+    }
+    try {
+      await fetch('/api/preferences', { method: 'DELETE' });
+    } catch (error: unknown) {
+      logOperationError('preferences.deleteAll', error);
+    }
+
     const defaults = getDefaultLocalSnapshot();
+    skipNextPersistenceModeRef.current = 'all';
     setPlayerMode(null);
     setPlayerChannel(null);
     setPlayerVod(null);
@@ -737,6 +882,8 @@ export default function App() {
     setQuality(defaults.quality);
     setVideoPreview(defaults.videoPreview);
     setSidebarSettings(defaults.sidebarSettings);
+    setPlayerVolume(defaults.playerVolume ?? 80);
+    setPlayerMuted(Boolean(defaults.playerMuted));
     setPinLimitNotice(null);
   }, [oauthSession?.mode, oauthSessionToken]);
 
@@ -1372,7 +1519,6 @@ export default function App() {
                 onUpdateSidebarSettings={handleUpdateSidebarSettings}
                 onUnhideChannel={handleUnhideChannel}
                 onUnhideAllChannels={handleUnhideAllChannels}
-                onSaveUpdateRepo={handleSaveUpdateRepo}
                 onCheckForUpdates={handleCheckForUpdates}
                 onInstallUpdate={handleInstallUpdate}
                 onRestoreBuiltinUpdate={handleRestoreBuiltinUpdate}

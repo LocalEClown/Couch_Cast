@@ -228,7 +228,9 @@ function logElectronError(operation, error, context) {
   );
 }
 
-function startStaticFallbackServer(distDir) {
+const PREFERRED_LOCAL_PORT = 41937;
+
+function startStaticFallbackServer(distDir, preferredPort = 0) {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
       try {
@@ -260,15 +262,23 @@ function startStaticFallbackServer(distDir) {
       }
     });
 
+    let attemptedFallback = false;
     server.on('error', (error) => {
+      if (preferredPort > 0 && !attemptedFallback && error?.code === 'EADDRINUSE') {
+        attemptedFallback = true;
+        server.listen(0, '127.0.0.1');
+        return;
+      }
       logElectronError('staticServer.listen', error);
       reject(error);
     });
 
-    server.listen(0, '127.0.0.1', () => {
+    server.on('listening', () => {
       const addr = server.address();
       resolve({ server, port: typeof addr === 'object' && addr ? addr.port : 3000 });
     });
+
+    server.listen(preferredPort > 0 ? preferredPort : 0, '127.0.0.1');
   });
 }
 
@@ -346,7 +356,9 @@ async function applyUpdateInPlaceOrRelaunch() {
       }
     }
 
-    const { server: nextServer, port: nextPort } = await startBackend(nextPayload);
+    const { server: nextServer, port: nextPort } = await startBackend(nextPayload, {
+      preferredPort: 0,
+    });
     const prevServer = localServer;
     localServer = nextServer;
     currentAppOrigin = `http://127.0.0.1:${nextPort}`;
@@ -372,7 +384,9 @@ async function applyUpdateInPlaceOrRelaunch() {
   }
 }
 
-async function startBackend(payload) {
+async function startBackend(payload, opts = {}) {
+  const preferredPort =
+    typeof opts.preferredPort === 'number' ? opts.preferredPort : PREFERRED_LOCAL_PORT;
   const onRequestRelaunch = () => {
     void applyUpdateInPlaceOrRelaunch();
   };
@@ -387,6 +401,7 @@ async function startBackend(payload) {
           builtinAppDir: __dirname,
           host: '127.0.0.1',
           port: 0,
+          preferredPort,
           currentVersion: payload.activeOverrideVersion || BUILTIN_META.appVersion,
           nativeVersion: BUILTIN_META.nativeVersion,
           activeOverrideVersion: payload.activeOverrideVersion,
@@ -401,15 +416,18 @@ async function startBackend(payload) {
       });
       if (payload.activeOverrideVersion) {
         rollbackOverrideOnFailure(payload.activeOverrideVersion, error);
-        return startBackend({
-          distDir: BUILTIN_DIST_DIR,
-          apiServerPath: BUILTIN_API_SERVER_PATH,
-          activeOverrideVersion: null,
-        });
+        return startBackend(
+          {
+            distDir: BUILTIN_DIST_DIR,
+            apiServerPath: BUILTIN_API_SERVER_PATH,
+            activeOverrideVersion: null,
+          },
+          { preferredPort }
+        );
       }
     }
   }
-  return startStaticFallbackServer(payload.distDir);
+  return startStaticFallbackServer(payload.distDir, preferredPort);
 }
 
 app.on('window-all-closed', () => {
@@ -443,6 +461,11 @@ app
         if (userDataDir && fs.existsSync(userDataDir)) {
           fs.rmSync(userDataDir, { recursive: true, force: true });
         }
+        const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+        const prefsFile = path.join(xdgConfig, 'couchcast', 'preferences.json');
+        if (fs.existsSync(prefsFile)) {
+          fs.rmSync(prefsFile, { force: true });
+        }
         console.log('[CouchCast:Electron] Cleared all saved local data and cache.');
         app.exit(0);
         return;
@@ -450,7 +473,9 @@ app
 
       blockerId = powerSaveBlocker.start('prevent-display-sleep');
       const bootPayload = resolveActiveBootPayload();
-      const { server, port } = await startBackend(bootPayload);
+      const { server, port } = await startBackend(bootPayload, {
+        preferredPort: PREFERRED_LOCAL_PORT,
+      });
       localServer = server;
 
       currentAppOrigin = `http://127.0.0.1:${port}`;

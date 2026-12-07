@@ -1,10 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   ArrowUpCircle,
   CheckCircle2,
   Download,
   Eye,
-  ExternalLink,
   MessageSquare,
   MonitorPlay,
   PanelLeft,
@@ -60,8 +59,7 @@ interface SettingsViewProps {
   onUpdateSidebarSettings: (patch: Partial<SidebarSettings>) => void;
   onUnhideChannel?: (login: string) => void;
   onUnhideAllChannels?: () => void;
-  onSaveUpdateRepo: (repo: string) => Promise<void>;
-  onCheckForUpdates: (repoOverride?: string) => Promise<void>;
+  onCheckForUpdates: () => Promise<void>;
   onInstallUpdate: () => Promise<void>;
   onRestoreBuiltinUpdate: () => Promise<void>;
   onRestartToUpdate: () => Promise<void>;
@@ -120,7 +118,6 @@ export function SettingsView({
   onUpdateSidebarSettings,
   onUnhideChannel,
   onUnhideAllChannels,
-  onSaveUpdateRepo,
   onCheckForUpdates,
   onInstallUpdate,
   onRestoreBuiltinUpdate,
@@ -129,17 +126,10 @@ export function SettingsView({
   onDeleteAllSavedInfo,
 }: SettingsViewProps) {
   const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>('playback');
-  const [repoInput, setRepoInput] = useState(updateStatus?.githubRepo || '');
   const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleteSuccess, setDeleteSuccess] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
-
-  useEffect(() => {
-    if (updateStatus?.githubRepo !== undefined) {
-      setRepoInput(updateStatus.githubRepo);
-    }
-  }, [updateStatus?.githubRepo]);
 
   const selectCategory = (id: SettingsCategoryId) => {
     setActiveCategory(id);
@@ -850,7 +840,7 @@ export function SettingsView({
                 <div>
                   <h2 className="text-base font-semibold text-white">App Updates</h2>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Checks your GitHub repository commits and Releases to keep CouchCast current.
+                    Download and apply new CouchCast updates directly inside the app.
                   </p>
                 </div>
                 <div className="flex items-center gap-2 text-xs font-mono tabular-nums text-slate-400 shrink-0">
@@ -865,55 +855,20 @@ export function SettingsView({
                   </span>
                   <span aria-hidden="true">·</span>
                   <span>Shell v{updateStatus?.nativeVersion || '1.0.0'}</span>
+                  {updateStatus?.lastCheckedAt && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        Checked {new Date(updateStatus.lastCheckedAt).toLocaleTimeString()}
+                      </span>
+                    </>
+                  )}
                 </div>
               </div>
 
               <div className="rounded-xl bg-[#111620] border border-white/8 divide-y divide-white/8">
-                {/* GitHub Repo Row */}
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void onCheckForUpdates(repoInput);
-                  }}
-                  noValidate
-                  className="px-5 py-4 space-y-2.5"
-                >
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <label
-                      htmlFor="updates-github-repo-input"
-                      className="text-sm font-medium text-slate-100"
-                    >
-                      GitHub Releases Repository
-                    </label>
-                    {updateStatus?.lastCheckedAt && (
-                      <span className="text-[11px] font-mono tabular-nums text-slate-400">
-                        Checked {new Date(updateStatus.lastCheckedAt).toLocaleTimeString()}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      id="updates-github-repo-input"
-                      data-testid="updates-github-repo-input"
-                      type="text"
-                      value={repoInput}
-                      onChange={(e) => setRepoInput(e.target.value)}
-                      placeholder="LocalEClown/Couch_Cast"
-                      className="tv-focusable flex-1 min-w-0 px-3.5 py-2 rounded-lg bg-[#0B0E14] border border-white/12 text-sm font-mono text-white placeholder:text-slate-500 focus:border-[#7C5CFF]"
-                    />
-                    <button
-                      type="button"
-                      data-testid="updates-save-repo-btn"
-                      onClick={() => void onSaveUpdateRepo(repoInput)}
-                      className="tv-focusable px-4 py-2 rounded-lg bg-white/8 hover:bg-white/14 border border-white/12 text-xs font-semibold text-slate-200 whitespace-nowrap shrink-0"
-                    >
-                      Save Repo
-                    </button>
-                  </div>
-                  <p className="text-[11px] text-slate-400">
-                    Checks published GitHub Releases first and automatically tracks the repository&apos;s latest commit on <span className="font-mono text-slate-300">main</span> when no Release exists yet.
-                  </p>
-                  {(updateActionError || updateStatus?.errorMessage) && (
+                {(updateActionError || updateStatus?.errorMessage) && (
+                  <div className="px-5 py-3.5">
                     <div
                       role="alert"
                       data-testid="updates-error-msg"
@@ -922,8 +877,8 @@ export function SettingsView({
                       <div className="font-semibold text-rose-300">Update Check Notice</div>
                       <p className="leading-relaxed">{updateActionError || updateStatus?.errorMessage}</p>
                     </div>
-                  )}
-                </form>
+                  </div>
+                )}
 
                 {/* Status & Action Row */}
                 {updateStatus?.pendingRestartVersion ? (
@@ -979,7 +934,7 @@ export function SettingsView({
 
                     {updateStatus.requiresNativeUpdate && (
                       <p className="text-xs text-amber-300">
-                        This release requires AppImage shell v{updateStatus.minNativeVersion}. Download the latest AppImage from GitHub Releases once, then resume automatic patching.
+                        This update requires AppImage shell v{updateStatus.minNativeVersion}. Download the latest AppImage below once, then resume automatic patching.
                       </p>
                     )}
 
@@ -1005,23 +960,11 @@ export function SettingsView({
                         </button>
                       )}
 
-                      {!updateStatus.canSelfPatch && updateStatus.releaseUrl && (
-                        <a
-                          href={updateStatus.releaseUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="tv-focusable inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#7C5CFF] hover:bg-[#6B4AF0] text-xs font-semibold text-white whitespace-nowrap"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                          View Release v{updateStatus.latestVersion}
-                        </a>
-                      )}
-
                       <button
                         type="button"
                         data-testid="settings-check-updates-btn"
                         disabled={isCheckingUpdates}
-                        onClick={() => void onCheckForUpdates(repoInput)}
+                        onClick={() => void onCheckForUpdates()}
                         className="tv-focusable inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/14 border border-white/12 text-xs font-semibold text-slate-200 whitespace-nowrap"
                       >
                         <RefreshCw
@@ -1039,13 +982,13 @@ export function SettingsView({
                         <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
                         <span>
                           {updateStatus.updateAvailable
-                            ? `Newer commit on main (${updateStatus.latestCommitSha.slice(0, 7)})`
-                            : `Repository synced (${updateStatus.latestCommitSha.slice(0, 7)})`}
+                            ? `New build detected (${updateStatus.latestCommitSha.slice(0, 7)})`
+                            : `Up to date (${updateStatus.latestCommitSha.slice(0, 7)})`}
                         </span>
                       </div>
                       {updateStatus.latestVersion && (
                         <span className="text-xs font-mono tabular-nums text-slate-400">
-                          Repo v{updateStatus.latestVersion}
+                          v{updateStatus.latestVersion}
                         </span>
                       )}
                     </div>
@@ -1053,10 +996,10 @@ export function SettingsView({
                     <p className="text-xs text-slate-300 leading-relaxed">
                       {updateStatus.remoteWorkflowStatus === 'in_progress' ||
                       updateStatus.remoteWorkflowStatus === 'queued'
-                        ? 'GitHub Actions is currently packaging the release bundle for this commit.'
+                        ? 'A new update bundle is currently packaging. Check again in a moment.'
                         : updateStatus.updateAvailable
-                          ? 'A newer commit is live in your GitHub repository. Download the updated source or trigger the bundle release action to auto-patch AppImage.'
-                          : 'Your repository commit matches the latest tracked build.'}
+                          ? 'A newer build is being prepared for in-app download.'
+                          : 'CouchCast is running the latest build.'}
                     </p>
 
                     <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -1064,7 +1007,7 @@ export function SettingsView({
                         type="button"
                         data-testid="settings-check-updates-btn"
                         disabled={isCheckingUpdates}
-                        onClick={() => void onCheckForUpdates(repoInput)}
+                        onClick={() => void onCheckForUpdates()}
                         className="tv-focusable inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#7C5CFF] hover:bg-[#6B4AF0] disabled:opacity-60 text-xs font-semibold text-white whitespace-nowrap"
                       >
                         <RefreshCw
@@ -1073,18 +1016,6 @@ export function SettingsView({
                         />
                         {isCheckingUpdates ? 'Checking...' : 'Check for Updates'}
                       </button>
-
-                      {updateStatus.latestCommitUrl && (
-                        <a
-                          href={updateStatus.latestCommitUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="tv-focusable inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/14 border border-white/12 text-xs font-medium text-slate-200 whitespace-nowrap"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                          View Commit
-                        </a>
-                      )}
                     </div>
                   </div>
                 ) : (
@@ -1096,7 +1027,7 @@ export function SettingsView({
                         </span>
                       ) : !updateStatus?.canSelfPatch ? (
                         <span>
-                          Checks GitHub Releases and main branch commits for updates
+                          Check whether a newer CouchCast release bundle is available
                         </span>
                       ) : (
                         <span>Downloads only lightweight UI &amp; API bundles</span>
@@ -1119,7 +1050,7 @@ export function SettingsView({
                         type="button"
                         data-testid="settings-check-updates-btn"
                         disabled={isCheckingUpdates}
-                        onClick={() => void onCheckForUpdates(repoInput)}
+                        onClick={() => void onCheckForUpdates()}
                         className="tv-focusable inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#7C5CFF] hover:bg-[#6B4AF0] disabled:opacity-60 text-xs font-semibold text-white whitespace-nowrap"
                       >
                         <RefreshCw

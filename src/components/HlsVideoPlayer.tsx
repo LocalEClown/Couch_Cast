@@ -383,7 +383,7 @@ export function HlsVideoPlayer({
     <div
       data-testid="hls-video-container"
       data-hls-status={status}
-      className="relative w-full h-full bg-black overflow-hidden"
+      className="relative z-0 w-full h-full bg-black overflow-hidden"
     >
       <video
         ref={videoRef}

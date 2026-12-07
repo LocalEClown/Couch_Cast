@@ -22,6 +22,11 @@ import {
 import type { AuthSession, BttvEmote, ChannelVod, FlatpakManifestFile } from '../types/twitch.ts';
 import type { TwitchBadgeDef } from '../utils/twitchBadges.ts';
 import { createUpdateManager, UpdateManagerError } from './updateManager.ts';
+import {
+  clearUserPreferences,
+  loadUserPreferences,
+  saveUserPreferences,
+} from './userPreferencesStore.ts';
 import { FEATURED_SUGGESTED_LOGINS } from '../utils/localAccountStorage.ts';
 
 const CHANNEL_LOGIN_RE = /^[a-zA-Z0-9_]{2,25}$/;
@@ -2713,6 +2718,44 @@ export function createApiApp(options: CreateApiAppOptions): express.Express {
     } catch (error: unknown) {
       logOperationError('api.updates.restart', error);
       res.status(500).json({ error: 'Unable to restart CouchCast.' });
+    }
+  });
+
+  app.get('/api/preferences', (_req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(loadUserPreferences());
+    } catch (error: unknown) {
+      logOperationError('api.preferences.get', error);
+      res.status(500).json({ error: 'Unable to load saved preferences.' });
+    }
+  });
+
+  app.put('/api/preferences', (req, res) => {
+    try {
+      const payload =
+        req.body && typeof req.body === 'object' && !Array.isArray(req.body) && 'snapshot' in req.body
+          ? (req.body as { snapshot?: unknown }).snapshot
+          : req.body;
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        res.status(400).json({ error: 'Invalid preferences payload.' });
+        return;
+      }
+      const snapshot = saveUserPreferences(payload);
+      res.json({ ok: true, snapshot });
+    } catch (error: unknown) {
+      logOperationError('api.preferences.put', error);
+      res.status(500).json({ error: 'Unable to save preferences.' });
+    }
+  });
+
+  app.delete('/api/preferences', (_req, res) => {
+    try {
+      clearUserPreferences();
+      res.json({ ok: true });
+    } catch (error: unknown) {
+      logOperationError('api.preferences.delete', error);
+      res.status(500).json({ error: 'Unable to clear saved preferences.' });
     }
   });
 
