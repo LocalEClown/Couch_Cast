@@ -1137,14 +1137,21 @@ export default function App() {
         {/* Strict 3-Zone Top Navigation Bar: Brand | Browse, Followed, Search | Twitch Login Icon & Settings Icon */}
         <header className="bg-[#0B0E14]/92 backdrop-blur-md border-b border-white/8">
         <div className="max-w-[1640px] mx-auto px-6 lg:px-8 h-18 flex items-center justify-between gap-6">
-          {/* Zone 1: Brand Wordmark */}
-          <button
-            type="button"
-            onClick={() => setView('browse')}
-            className="tv-focusable font-display text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0 rounded-md px-1"
+          {/* Zone 1: Non-clickable Brand Wordmark & Version */}
+          <div
+            data-testid="nav-brand"
+            className="inline-flex items-baseline gap-2.5 whitespace-nowrap shrink-0 select-none"
           >
-            CouchCast
-          </button>
+            <span className="font-display text-xl font-bold tracking-tight text-white">
+              CouchCast
+            </span>
+            <span
+              data-testid="nav-app-version"
+              className="text-xs font-mono tabular-nums text-slate-400"
+            >
+              v{updateStatus?.currentVersion || '1.0.0'}
+            </span>
+          </div>
 
           {/* Zone 2: Middle Tabs (Browse, Followed, Search) */}
           <nav aria-label="Primary navigation" className="flex items-center gap-8 text-sm font-medium">

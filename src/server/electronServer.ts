@@ -48,6 +48,7 @@ export interface StartElectronServerOptions {
   nativeVersion?: string;
   activeOverrideVersion?: string | null;
   builtinRepo?: string;
+  supportsHotSwap?: boolean;
   onRequestRelaunch?: () => void;
 }
 
@@ -64,6 +65,7 @@ export function startElectronBackend(
     nativeVersion,
     activeOverrideVersion,
     builtinRepo,
+    supportsHotSwap,
     onRequestRelaunch,
   } = options;
   loadDesktopEnvFiles({
@@ -78,6 +80,7 @@ export function startElectronBackend(
     nativeVersion,
     activeOverrideVersion,
     builtinRepo,
+    supportsHotSwap,
     onRequestRelaunch,
   });
 

@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTarArchive } from './tarBuilder';
 import {
+  buildCleanAppImageSpawnEnv,
   buildDirectLatestReleaseUrls,
   compareSemver,
   computeSha256Hex,
@@ -253,5 +254,18 @@ describe('appUpdater pure-Node USTAR extractor & rollback transitions', () => {
       }
     );
     assert.deepEqual(cleaned, ['--start-fullscreen']);
+
+    const env = buildCleanAppImageSpawnEnv({
+      HOME: '/home/couch',
+      APPIMAGE: '/home/couch/CouchCast-x86_64.AppImage',
+      APPDIR: '/tmp/.mount_CouchCAb1234',
+      ARGV0: './CouchCast-x86_64.AppImage',
+      OWD: '/home/couch',
+    });
+    assert.equal(env.HOME, '/home/couch');
+    assert.equal(env.APPIMAGE, '/home/couch/CouchCast-x86_64.AppImage');
+    assert.equal(env.APPDIR, undefined);
+    assert.equal(env.ARGV0, undefined);
+    assert.equal(env.OWD, undefined);
   });
 });

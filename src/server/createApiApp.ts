@@ -1548,6 +1548,7 @@ export interface CreateApiAppOptions {
   nativeVersion?: string;
   activeOverrideVersion?: string | null;
   builtinRepo?: string;
+  supportsHotSwap?: boolean;
   onRequestRelaunch?: () => void;
 }
 
@@ -1583,6 +1584,7 @@ export function createApiApp(options: CreateApiAppOptions): express.Express {
     nativeVersion,
     activeOverrideVersion,
     builtinRepo,
+    supportsHotSwap,
     onRequestRelaunch,
   } = options;
   loadPersistedSessions();
@@ -1596,6 +1598,7 @@ export function createApiApp(options: CreateApiAppOptions): express.Express {
     nativeVersion,
     activeOverrideVersion,
     builtinRepo,
+    supportsHotSwap,
     onRequestRelaunch,
   });
 

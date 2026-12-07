@@ -1,4 +1,5 @@
 import { app, BrowserWindow, powerSaveBlocker, session, shell } from 'electron';
+import { spawn } from 'node:child_process';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -300,11 +301,29 @@ function fallbackRelaunchProcess() {
     // ignore close errors
   }
   const cleanArgs = buildCleanAppImageRelaunchArgs();
-  if (process.env.APPIMAGE && fs.existsSync(process.env.APPIMAGE)) {
-    app.relaunch({ execPath: process.env.APPIMAGE, args: cleanArgs });
-  } else {
-    app.relaunch({ args: cleanArgs });
+  const rawAppImage = (process.env.APPIMAGE || '').trim();
+  if (rawAppImage) {
+    try {
+      const appImagePath = path.resolve(rawAppImage);
+      if (fs.existsSync(appImagePath) && fs.statSync(appImagePath).isFile()) {
+        const cleanEnv = { ...process.env };
+        delete cleanEnv.APPDIR;
+        delete cleanEnv.ARGV0;
+        delete cleanEnv.OWD;
+        const child = spawn(appImagePath, cleanArgs, {
+          detached: true,
+          stdio: 'ignore',
+          env: cleanEnv,
+        });
+        child.unref();
+        app.exit(0);
+        return;
+      }
+    } catch (err) {
+      logElectronError('updates.spawnAppImageFallback', err);
+    }
   }
+  app.relaunch({ args: cleanArgs });
   app.exit(0);
 }
 
@@ -372,6 +391,7 @@ async function startBackend(payload) {
           nativeVersion: BUILTIN_META.nativeVersion,
           activeOverrideVersion: payload.activeOverrideVersion,
           builtinRepo: BUILTIN_META.builtinRepo,
+          supportsHotSwap: true,
           onRequestRelaunch,
         });
       }

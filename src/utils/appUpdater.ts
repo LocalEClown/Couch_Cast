@@ -546,3 +546,18 @@ export function sanitizeAppImageRelaunchArgs(
     return true;
   });
 }
+
+/**
+ * Strips ephemeral AppImage FUSE mount variables (`APPDIR`, `ARGV0`, `OWD`) so a
+ * freshly spawned AppImage mounts its own clean filesystem instead of inheriting
+ * the exiting process's mount point.
+ */
+export function buildCleanAppImageSpawnEnv(
+  sourceEnv: NodeJS.ProcessEnv
+): NodeJS.ProcessEnv {
+  const next: NodeJS.ProcessEnv = { ...sourceEnv };
+  delete next.APPDIR;
+  delete next.ARGV0;
+  delete next.OWD;
+  return next;
+}

@@ -1,9 +1,11 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import type { AppUpdateStatus } from '../types/twitch.ts';
 import {
+  buildCleanAppImageSpawnEnv,
   buildDirectLatestReleaseUrls,
   DEFAULT_COUCHCAST_GITHUB_REPO,
   DEFAULT_UPDATE_POINTER,
@@ -19,6 +21,7 @@ import {
   parseAndValidateTarArchive,
   parseSemver,
   resolveAssetDownloadTarget,
+  sanitizeAppImageRelaunchArgs,
   selectReleaseBundleAssets,
   shouldSendGithubAuthForUrl,
   verifySha256Hex,
@@ -37,6 +40,7 @@ export interface UpdateManagerOptions {
   nativeVersion?: string;
   activeOverrideVersion?: string | null;
   builtinRepo?: string;
+  supportsHotSwap?: boolean;
   onRequestRelaunch?: () => void;
 }
 
@@ -906,9 +910,38 @@ export function createUpdateManager(options: UpdateManagerOptions) {
     return getStatus();
   };
 
+  const relaunchAppImageDirectly = (): boolean => {
+    const rawAppImage = (process.env.APPIMAGE || '').trim();
+    if (!rawAppImage) return false;
+    try {
+      const appImagePath = path.resolve(rawAppImage);
+      if (!fs.existsSync(appImagePath) || !fs.statSync(appImagePath).isFile()) {
+        return false;
+      }
+      const cleanArgs = sanitizeAppImageRelaunchArgs(process.argv, {
+        appDir: process.env.APPDIR || null,
+      });
+      const child = spawn(appImagePath, cleanArgs, {
+        detached: true,
+        stdio: 'ignore',
+        env: buildCleanAppImageSpawnEnv(process.env),
+      });
+      child.unref();
+      setTimeout(() => {
+        process.exit(0);
+      }, 150);
+      return true;
+    } catch (err) {
+      logOperationError('updates.relaunchAppImageDirect', err);
+      return false;
+    }
+  };
+
   const requestRestart = (): { restarting: boolean; pendingVersion: string | null } => {
     const pointer = readPointer();
-    if (runtimeMode !== 'electron' || !options.onRequestRelaunch) {
+    const canDirectRelaunch =
+      runtimeMode === 'electron' && Boolean((process.env.APPIMAGE || '').trim());
+    if (runtimeMode !== 'electron' || (!options.onRequestRelaunch && !canDirectRelaunch)) {
       return {
         restarting: false,
         pendingVersion: pointer.pendingVersion,
@@ -916,6 +949,15 @@ export function createUpdateManager(options: UpdateManagerOptions) {
     }
     setTimeout(() => {
       try {
+        if (options.supportsHotSwap && options.onRequestRelaunch) {
+          options.onRequestRelaunch();
+          return;
+        }
+        // Older AppImage launchers have a broken app.relaunch() pointing at the dying FUSE mount;
+        // spawn process.env.APPIMAGE directly with a clean environment so it reliably restarts.
+        if (relaunchAppImageDirectly()) {
+          return;
+        }
         options.onRequestRelaunch?.();
       } catch (err) {
         logOperationError('updates.relaunch', err);
