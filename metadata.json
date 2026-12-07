@@ -1,0 +1,6 @@
+{
+  "name": "CouchCast",
+  "description": "10-foot Linux Fedora Flatpak Twitch TV application with 1080p60 playback and translucent BetterTTV emote chat overlay.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

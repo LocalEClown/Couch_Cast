@@ -1,0 +1,1076 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ArrowDown, Move, Maximize2, RotateCcw, Send, Smile } from 'lucide-react';
+import type { BttvEmote, ChatMessage, ChatOverlaySettings } from '../types/twitch';
+import type { SpatialDirection } from '../utils/spatialNav';
+import {
+  applyOsdClearanceToOverlayBox,
+  clampOverlayBox,
+  DEFAULT_CHAT_GEOMETRY_FALLBACK,
+  getResolvedOverlayBox,
+  measureOverlayBoxFromElements,
+  moveOverlayBox,
+  resizeOverlayBox,
+  stepOverlayBoxByDirection,
+  type OverlayBoxPct,
+} from '../utils/chatOverlayGeometry';
+import {
+  clampChatDelaySeconds,
+  formatChatDelayLabel,
+} from '../utils/chatDelayQueue';
+import {
+  evaluateChatScroll,
+  USER_SCROLL_INTENT_WINDOW_MS,
+} from '../utils/chatScrollPause';
+import {
+  resolveChatBadge,
+  type TwitchBadgeLookup,
+} from '../utils/twitchBadges';
+import { EmoteToken, TwitchEmoteToken } from './EmoteToken';
+
+export interface ChatOverlayControls {
+  selectOverlayContainer: () => boolean;
+  isOverlayContainerFocused: () => boolean;
+  isInsideChatPanel: () => boolean;
+  isInComposerWithoutPicker: () => boolean;
+  isScrollPaused: () => boolean;
+  isScrollPausedBtnFocused: () => boolean;
+  focusScrollPausedBtn: () => boolean;
+  isEditingLayout: () => boolean;
+  enterLayoutEdit: () => void;
+  exitLayoutEdit: (refocusContainer?: boolean) => void;
+  toggleLayoutSubMode: () => void;
+  nudgeLayout: (direction: SpatialDirection, forceResize?: boolean) => boolean;
+  focusChatInput: () => boolean;
+}
+
+interface ChatOverlayProps {
+  channelName: string;
+  channelDisplayName: string;
+  messages: ChatMessage[];
+  settings: ChatOverlaySettings;
+  bttvCount: number;
+  quickEmotes: BttvEmote[];
+  badgeLookup?: TwitchBadgeLookup;
+  ircState: 'connecting' | 'connected' | 'error';
+  ircAuthMode?: 'authenticated' | 'anonymous';
+  osdVisible?: boolean;
+  onSendLocalMessage: (text: string) => boolean;
+  onUpdateSettings?: (patch: Partial<ChatOverlaySettings>) => void;
+  onRegisterControls?: (controls: ChatOverlayControls | null) => void;
+  onLayoutEditChange?: (editing: boolean) => void;
+}
+
+const FONT_SIZE_MAP = {
+  large: {
+    text: 'text-[17px] leading-[1.45]',
+    emote: 'h-7',
+    badge: 'w-5 h-5',
+  },
+  standard: {
+    text: 'text-[15px] leading-[1.42]',
+    emote: 'h-6',
+    badge: 'w-[18px] h-[18px]',
+  },
+  compact: {
+    text: 'text-[13px] leading-[1.35]',
+    emote: 'h-5',
+    badge: 'w-4 h-4',
+  },
+} as const;
+
+const BADGE_STYLE: Record<string, { label: string; bg: string }> = {
+  broadcaster: { label: 'LIVE', bg: 'bg-rose-600/90 text-white' },
+  moderator: { label: 'MOD', bg: 'bg-emerald-600/90 text-white' },
+  vip: { label: 'VIP', bg: 'bg-fuchsia-600/90 text-white' },
+  subscriber: { label: 'SUB', bg: 'bg-violet-600/90 text-white' },
+  founder: { label: 'FND', bg: 'bg-amber-600/90 text-white' },
+  staff: { label: 'STF', bg: 'bg-sky-600/90 text-white' },
+};
+
+function ChatBadgeToken({
+  setId,
+  version,
+  badgeLookup,
+  sizeClass,
+}: {
+  setId: string;
+  version: string;
+  badgeLookup?: TwitchBadgeLookup;
+  sizeClass: string;
+}) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const resolved = badgeLookup ? resolveChatBadge(setId, version, badgeLookup) : null;
+  const resolvedUrl = resolved?.imageUrl ?? null;
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [resolvedUrl]);
+
+  if (resolved && !imgFailed) {
+    return (
+      <img
+        src={resolved.imageUrl}
+        alt={resolved.title}
+        title={resolved.title}
+        loading="lazy"
+        decoding="async"
+        onError={() => setImgFailed(true)}
+        data-testid="chat-badge-img"
+        data-badge-set={setId}
+        data-badge-version={version}
+        className={`inline-block align-middle mr-1 rounded-[2px] select-none object-contain ${sizeClass}`}
+      />
+    );
+  }
+
+  const style = BADGE_STYLE[setId];
+  if (!style) return null;
+  return (
+    <span
+      data-testid="chat-badge-fallback"
+      data-badge-set={setId}
+      className={`inline-block align-middle mr-1 px-1 py-0.5 rounded text-[10px] font-mono font-bold tracking-wider ${style.bg}`}
+    >
+      {style.label}
+    </span>
+  );
+}
+
+export function ChatOverlay({
+  channelName,
+  channelDisplayName,
+  messages,
+  settings,
+  bttvCount,
+  quickEmotes,
+  badgeLookup,
+  ircState,
+  ircAuthMode = 'anonymous',
+  osdVisible = true,
+  onSendLocalMessage,
+  onUpdateSettings,
+  onRegisterControls,
+  onLayoutEditChange,
+}: ChatOverlayProps) {
+  const panelRef = useRef<HTMLElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const scrollPausedBtnRef = useRef<HTMLButtonElement>(null);
+  const [draft, setDraft] = useState('');
+  const [showEmotePicker, setShowEmotePicker] = useState(false);
+  const [isScrollPaused, setIsScrollPaused] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
+
+  const [isOverlayFocused, setIsOverlayFocused] = useState(false);
+  const [isEditingLayout, setIsEditingLayout] = useState(false);
+  const [editSubMode, setEditSubMode] = useState<'move' | 'resize'>('move');
+
+  const isScrollPausedRef = useRef(false);
+  const lastMsgIdRef = useRef<string | null>(null);
+  const isProgrammaticScrollRef = useRef(false);
+  const programmaticRafRef = useRef<number | null>(null);
+  const userScrollIntentUntilRef = useRef(0);
+  const isDraggingScrollbarRef = useRef(false);
+
+  const scale = FONT_SIZE_MAP[settings.fontSize];
+  const isOverlay = settings.mode === 'overlay';
+  const alpha = Math.max(0.2, Math.min(0.95, settings.opacity / 100));
+  const resolvedBox = isOverlay ? getResolvedOverlayBox(settings) : null;
+  const effectiveBox = resolvedBox
+    ? applyOsdClearanceToOverlayBox(
+        resolvedBox,
+        osdVisible && !isEditingLayout,
+        panelRef.current?.parentElement?.clientHeight ||
+          (typeof window !== 'undefined' ? window.innerHeight : 1080),
+        96
+      )
+    : null;
+
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const isEditingRef = useRef(isEditingLayout);
+  isEditingRef.current = isEditingLayout;
+  const editSubModeRef = useRef(editSubMode);
+  editSubModeRef.current = editSubMode;
+  const showEmotePickerRef = useRef(showEmotePicker);
+  showEmotePickerRef.current = showEmotePicker;
+  const onUpdateSettingsRef = useRef(onUpdateSettings);
+  onUpdateSettingsRef.current = onUpdateSettings;
+
+  useEffect(() => {
+    if (!isOverlay && isEditingLayout) {
+      setIsEditingLayout(false);
+    }
+  }, [isOverlay, isEditingLayout]);
+
+  useEffect(() => {
+    onLayoutEditChange?.(isOverlay && isEditingLayout);
+  }, [isOverlay, isEditingLayout, onLayoutEditChange]);
+
+  const getCurrentBox = useCallback((): OverlayBoxPct => {
+    const cur = settingsRef.current;
+    const existing = getResolvedOverlayBox(cur);
+    if (existing) return existing;
+    return measureOverlayBoxFromElements(
+      panelRef.current,
+      panelRef.current?.parentElement ?? null,
+      cur.widthPercent
+    );
+  }, []);
+
+  const applyOverlayBox = useCallback((nextBox: OverlayBoxPct) => {
+    const clamped = clampOverlayBox(nextBox);
+    onUpdateSettingsRef.current?.({
+      widthPercent: clamped.widthPercent,
+      overlayXPercent: clamped.xPercent,
+      overlayYPercent: clamped.yPercent,
+      overlayHeightPercent: clamped.heightPercent,
+    });
+  }, []);
+
+  const resetOverlayBox = useCallback(() => {
+    onUpdateSettingsRef.current?.({
+      widthPercent: DEFAULT_CHAT_GEOMETRY_FALLBACK.widthPercent,
+      overlayXPercent: null,
+      overlayYPercent: null,
+      overlayHeightPercent: null,
+    });
+  }, []);
+
+  const nudgeLayout = useCallback(
+    (direction: SpatialDirection, forceResize = false): boolean => {
+      if (!isEditingRef.current || settingsRef.current.mode !== 'overlay') return false;
+      const mode = forceResize ? 'resize' : editSubModeRef.current;
+      const current = getCurrentBox();
+      const updated = stepOverlayBoxByDirection(current, direction, mode);
+      applyOverlayBox(updated);
+      return true;
+    },
+    [applyOverlayBox, getCurrentBox]
+  );
+
+  const selectOverlayContainer = useCallback((): boolean => {
+    if (settingsRef.current.mode !== 'overlay' || !panelRef.current) return false;
+    try {
+      document.documentElement.dataset.inputMode = 'remote';
+    } catch {
+      // ignore
+    }
+    panelRef.current.focus({ preventScroll: true });
+    setIsOverlayFocused(true);
+    return true;
+  }, []);
+
+  const enterLayoutEdit = useCallback(() => {
+    if (settingsRef.current.mode !== 'overlay') return;
+    // Snapshot initial bounds immediately so first move/resize starts cleanly without a jump
+    if (!getResolvedOverlayBox(settingsRef.current)) {
+      applyOverlayBox(getCurrentBox());
+    }
+    setShowEmotePicker(false);
+    setEditSubMode('move');
+    setIsEditingLayout(true);
+    window.setTimeout(() => {
+      panelRef.current?.focus({ preventScroll: true });
+    }, 10);
+  }, [applyOverlayBox, getCurrentBox]);
+
+  const exitLayoutEdit = useCallback((refocusContainer = true) => {
+    setIsEditingLayout(false);
+    if (refocusContainer) {
+      window.setTimeout(() => {
+        panelRef.current?.focus({ preventScroll: true });
+      }, 10);
+    }
+  }, []);
+
+  const toggleLayoutSubMode = useCallback(() => {
+    setEditSubMode((prev) => (prev === 'move' ? 'resize' : 'move'));
+  }, []);
+
+  const focusChatInput = useCallback((): boolean => {
+    if (!inputRef.current) return false;
+    inputRef.current.focus({ preventScroll: true });
+    setIsOverlayFocused(false);
+    return true;
+  }, []);
+
+  const focusScrollPausedBtn = useCallback((): boolean => {
+    if (!isScrollPausedRef.current || !scrollPausedBtnRef.current) return false;
+    scrollPausedBtnRef.current.focus({ preventScroll: true });
+    setIsOverlayFocused(false);
+    return true;
+  }, []);
+
+  // Register imperative overlay selection & move/resize controls for PlayerView / App.tsx
+  useEffect(() => {
+    if (!onRegisterControls) return;
+    onRegisterControls({
+      selectOverlayContainer,
+      isOverlayContainerFocused: () =>
+        settingsRef.current.mode === 'overlay' && document.activeElement === panelRef.current,
+      isInsideChatPanel: () => {
+        const active = document.activeElement as HTMLElement | null;
+        return Boolean(active && panelRef.current?.contains(active));
+      },
+      isInComposerWithoutPicker: () => {
+        if (showEmotePickerRef.current) return false;
+        const active = document.activeElement as HTMLElement | null;
+        return Boolean(
+          active &&
+            panelRef.current?.contains(active) &&
+            active.closest('[data-testid="chat-composer-bar"]')
+        );
+      },
+      isScrollPaused: () => isScrollPausedRef.current,
+      isScrollPausedBtnFocused: () =>
+        Boolean(scrollPausedBtnRef.current && document.activeElement === scrollPausedBtnRef.current),
+      focusScrollPausedBtn,
+      isEditingLayout: () => settingsRef.current.mode === 'overlay' && isEditingRef.current,
+      enterLayoutEdit,
+      exitLayoutEdit,
+      toggleLayoutSubMode,
+      nudgeLayout,
+      focusChatInput,
+    });
+    return () => onRegisterControls(null);
+  }, [
+    onRegisterControls,
+    selectOverlayContainer,
+    focusScrollPausedBtn,
+    enterLayoutEdit,
+    exitLayoutEdit,
+    toggleLayoutSubMode,
+    nudgeLayout,
+    focusChatInput,
+  ]);
+
+  const markUserScrollIntent = useCallback(() => {
+    userScrollIntentUntilRef.current = Date.now() + USER_SCROLL_INTENT_WINDOW_MS;
+  }, []);
+
+  const hasActiveUserScrollIntent = useCallback(() => {
+    if (isDraggingScrollbarRef.current) return true;
+    const now = Date.now();
+    if (now <= userScrollIntentUntilRef.current) return true;
+    const domUntil = Number(scrollRef.current?.dataset.userScrollIntentUntil || 0);
+    return Number.isFinite(domUntil) && now <= domUntil;
+  }, []);
+
+  const pinToBottomNow = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    isProgrammaticScrollRef.current = true;
+    el.scrollTop = el.scrollHeight;
+    if (programmaticRafRef.current !== null) {
+      window.cancelAnimationFrame(programmaticRafRef.current);
+    }
+    programmaticRafRef.current = window.requestAnimationFrame(() => {
+      if (scrollRef.current && !isScrollPausedRef.current) {
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      }
+      isProgrammaticScrollRef.current = false;
+      programmaticRafRef.current = null;
+    });
+  }, []);
+
+  const scrollToBottom = useCallback(() => {
+    const wasPausedBtnFocused =
+      scrollPausedBtnRef.current !== null &&
+      document.activeElement === scrollPausedBtnRef.current;
+
+    userScrollIntentUntilRef.current = 0;
+    isDraggingScrollbarRef.current = false;
+    if (scrollRef.current) {
+      delete scrollRef.current.dataset.userScrollIntentUntil;
+    }
+
+    isScrollPausedRef.current = false;
+    setIsScrollPaused(false);
+    setUnreadCount(0);
+    pinToBottomNow();
+
+    if (wasPausedBtnFocused) {
+      window.setTimeout(() => {
+        inputRef.current?.focus({ preventScroll: true });
+      }, 0);
+    }
+  }, [pinToBottomNow]);
+
+  useEffect(() => {
+    return () => {
+      isDraggingScrollbarRef.current = false;
+      if (programmaticRafRef.current !== null) {
+        window.cancelAnimationFrame(programmaticRafRef.current);
+      }
+    };
+  }, []);
+
+  // Reset scroll pause when switching channels
+  useEffect(() => {
+    lastMsgIdRef.current = null;
+    scrollToBottom();
+  }, [channelName, scrollToBottom]);
+
+  // Keep pinned to bottom when container resizes (e.g. OSD auto-hide or layout resize) or emote images load
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    const content = contentRef.current;
+    if (!scroller || typeof ResizeObserver === 'undefined') return;
+
+    const observer = new ResizeObserver(() => {
+      if (!isScrollPausedRef.current && !hasActiveUserScrollIntent()) {
+        pinToBottomNow();
+      }
+    });
+    observer.observe(scroller);
+    if (content) observer.observe(content);
+    return () => observer.disconnect();
+  }, [hasActiveUserScrollIntent, pinToBottomNow]);
+
+  // Auto-scroll on incoming messages unless user intentionally scrolled up
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const latestId = messages.length > 0 ? messages[messages.length - 1].id : null;
+
+    if (!el) return;
+
+    if (!isScrollPausedRef.current) {
+      if (!hasActiveUserScrollIntent()) {
+        pinToBottomNow();
+      }
+      lastMsgIdRef.current = latestId;
+      return;
+    }
+
+    if (latestId && latestId !== lastMsgIdRef.current) {
+      const prevIdx = lastMsgIdRef.current
+        ? messages.findIndex((m) => m.id === lastMsgIdRef.current)
+        : -1;
+      const added = prevIdx >= 0 ? messages.length - 1 - prevIdx : 1;
+      if (added > 0) {
+        setUnreadCount((count) => count + added);
+      }
+      lastMsgIdRef.current = latestId;
+    }
+  }, [messages, hasActiveUserScrollIntent, pinToBottomNow]);
+
+  const handleChatScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+
+    const hasUserIntent = hasActiveUserScrollIntent();
+
+    if (isProgrammaticScrollRef.current && !hasUserIntent) {
+      return;
+    }
+
+    if (hasUserIntent && programmaticRafRef.current !== null) {
+      window.cancelAnimationFrame(programmaticRafRef.current);
+      programmaticRafRef.current = null;
+      isProgrammaticScrollRef.current = false;
+    }
+
+    const decision = evaluateChatScroll({
+      scrollHeight: el.scrollHeight,
+      scrollTop: el.scrollTop,
+      clientHeight: el.clientHeight,
+      isCurrentlyPaused: isScrollPausedRef.current,
+      hasUserScrollIntent: hasUserIntent,
+    });
+
+    if (decision.nextPaused !== isScrollPausedRef.current) {
+      isScrollPausedRef.current = decision.nextPaused;
+      setIsScrollPaused(decision.nextPaused);
+    }
+
+    if (decision.resetUnread) {
+      setUnreadCount(0);
+    }
+
+    if (decision.shouldPinToBottom) {
+      pinToBottomNow();
+    }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!draft.trim()) return;
+    if (onSendLocalMessage(draft)) {
+      setDraft('');
+      setShowEmotePicker(false);
+      scrollToBottom();
+    }
+  };
+
+  const insertEmote = (code: string) => {
+    setDraft((prev) => (prev.trim() ? `${prev.trim()} ${code} ` : `${code} `));
+  };
+
+  // Pointer drag support when editing overlay position or dragging resize corner handles
+  const startPointerGesture = (
+    e: React.PointerEvent<HTMLElement>,
+    kind: 'move' | 'se' | 'sw' | 'ne' | 'nw'
+  ) => {
+    if (!isOverlay) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const container = panelRef.current?.parentElement;
+    if (!container) return;
+    const cRect = container.getBoundingClientRect();
+    if (cRect.width <= 0 || cRect.height <= 0) return;
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startBox = getCurrentBox();
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const dxPct = ((moveEvent.clientX - startX) / cRect.width) * 100;
+      const dyPct = ((moveEvent.clientY - startY) / cRect.height) * 100;
+
+      if (kind === 'move') {
+        applyOverlayBox(moveOverlayBox(startBox, dxPct, dyPct));
+        return;
+      }
+
+      if (kind === 'se') {
+        applyOverlayBox(resizeOverlayBox(startBox, dxPct, dyPct));
+        return;
+      }
+
+      if (kind === 'sw') {
+        const nextWidth = Math.max(18, Math.min(65, startBox.widthPercent - dxPct));
+        const widthDiff = nextWidth - startBox.widthPercent;
+        applyOverlayBox(
+          clampOverlayBox({
+            xPercent: startBox.xPercent - widthDiff,
+            yPercent: startBox.yPercent,
+            widthPercent: nextWidth,
+            heightPercent: startBox.heightPercent + dyPct,
+          })
+        );
+        return;
+      }
+
+      if (kind === 'ne') {
+        const nextHeight = Math.max(25, Math.min(96, startBox.heightPercent - dyPct));
+        const heightDiff = nextHeight - startBox.heightPercent;
+        applyOverlayBox(
+          clampOverlayBox({
+            xPercent: startBox.xPercent,
+            yPercent: startBox.yPercent - heightDiff,
+            widthPercent: startBox.widthPercent + dxPct,
+            heightPercent: nextHeight,
+          })
+        );
+        return;
+      }
+
+      // nw
+      const nextWidth = Math.max(18, Math.min(65, startBox.widthPercent - dxPct));
+      const nextHeight = Math.max(25, Math.min(96, startBox.heightPercent - dyPct));
+      applyOverlayBox(
+        clampOverlayBox({
+          xPercent: startBox.xPercent - (nextWidth - startBox.widthPercent),
+          yPercent: startBox.yPercent - (nextHeight - startBox.heightPercent),
+          widthPercent: nextWidth,
+          heightPercent: nextHeight,
+        })
+      );
+    };
+
+    const onPointerUp = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+  };
+
+  const handlePanelKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (!isOverlay) return;
+
+    if (isEditingLayout) {
+      if (
+        e.shiftKey &&
+        (e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown' ||
+          e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight')
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        nudgeLayout(e.key, true);
+        return;
+      }
+      if (e.key === '+' || e.key === '=') {
+        e.preventDefault();
+        e.stopPropagation();
+        applyOverlayBox(resizeOverlayBox(getCurrentBox(), 2.5, 2.5));
+        return;
+      }
+      if (e.key === '-' || e.key === '_') {
+        e.preventDefault();
+        e.stopPropagation();
+        applyOverlayBox(resizeOverlayBox(getCurrentBox(), -2.5, -2.5));
+        return;
+      }
+      if (e.key.toLowerCase() === 'r') {
+        e.preventDefault();
+        e.stopPropagation();
+        resetOverlayBox();
+        return;
+      }
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleLayoutSubMode();
+      }
+    }
+  };
+
+  const ircLabel =
+    ircState === 'connected'
+      ? ircAuthMode === 'authenticated'
+        ? 'Live IRC · Send Active'
+        : 'Live IRC'
+      : ircState === 'connecting'
+        ? 'Connecting...'
+        : 'IRC Reconnecting';
+
+  const displayBox = isEditingLayout ? getCurrentBox() : effectiveBox;
+
+  const overlayPositionStyle = isOverlay
+    ? effectiveBox
+      ? {
+          left: `${effectiveBox.xPercent}%`,
+          top: `${effectiveBox.yPercent}%`,
+          width: `${effectiveBox.widthPercent}%`,
+          height: `${effectiveBox.heightPercent}%`,
+          minWidth: '220px',
+          backgroundColor: `rgba(11, 14, 20, ${alpha})`,
+        }
+      : {
+          width: `${settings.widthPercent}%`,
+          minWidth: '280px',
+          maxWidth: '460px',
+          backgroundColor: `rgba(11, 14, 20, ${alpha})`,
+        }
+    : {
+        width: `${settings.widthPercent}%`,
+        minWidth: '300px',
+        maxWidth: '460px',
+        backgroundColor: '#11151E',
+      };
+
+  const overlayBorderClass = isEditingLayout
+    ? 'border-[#7C5CFF] ring-2 ring-[#7C5CFF] shadow-[0_0_0_5px_rgba(124,92,255,0.38)]'
+    : isOverlayFocused
+      ? 'border-[#7C5CFF] ring-2 ring-[#7C5CFF] shadow-[0_0_0_4px_rgba(124,92,255,0.30)]'
+      : 'border-white/10';
+
+  return (
+    <aside
+      ref={panelRef}
+      tabIndex={isOverlay ? 0 : undefined}
+      aria-label={`Chat overlay for ${channelName}`}
+      data-testid="chat-overlay-panel"
+      data-scroll-paused={isScrollPaused ? 'true' : 'false'}
+      data-overlay-selected={isOverlay && isOverlayFocused ? 'true' : 'false'}
+      data-layout-editing={isOverlay && isEditingLayout ? editSubMode : 'off'}
+      onFocus={(e) => {
+        if (e.target === e.currentTarget && isOverlay) {
+          setIsOverlayFocused(true);
+        }
+      }}
+      onBlur={(e) => {
+        if (e.target === e.currentTarget) {
+          setIsOverlayFocused(false);
+        }
+      }}
+      onKeyDown={handlePanelKeyDown}
+      className={
+        isOverlay
+          ? `absolute ${
+              effectiveBox
+                ? 'rounded-xl transition-[height] duration-200'
+                : `top-0 right-0 ${
+                    osdVisible ? 'bottom-24 rounded-tl-xl' : 'bottom-0'
+                  } rounded-l-xl border-r-0 transition-[bottom] duration-200`
+            } z-20 flex flex-col border ${overlayBorderClass} backdrop-blur-md overflow-hidden focus:outline-none`
+          : settings.mode === 'fullscreen-docked'
+            ? 'absolute top-0 right-0 bottom-0 z-20 h-full flex flex-col border-l border-white/10 bg-[#11151E] overflow-hidden'
+            : 'h-full flex flex-col border-l border-white/10 bg-[#11151E] overflow-hidden shrink-0'
+      }
+      style={overlayPositionStyle}
+    >
+      {/* Selected / Move & Resize Control Banner */}
+      {isOverlay && isEditingLayout && (
+        <div
+          data-testid="chat-layout-editor-bar"
+          className="px-3 py-2 bg-[#7C5CFF]/22 border-b border-[#7C5CFF]/50 space-y-1.5 shrink-0"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                data-testid="chat-layout-mode-move"
+                onClick={() => {
+                  setEditSubMode('move');
+                  panelRef.current?.focus({ preventScroll: true });
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold ${
+                  editSubMode === 'move'
+                    ? 'bg-[#7C5CFF] text-white'
+                    : 'bg-black/40 text-slate-200 hover:bg-black/60'
+                }`}
+              >
+                <Move className="w-3 h-3" aria-hidden="true" />
+                Move
+              </button>
+
+              <button
+                type="button"
+                data-testid="chat-layout-mode-resize"
+                onClick={() => {
+                  setEditSubMode('resize');
+                  panelRef.current?.focus({ preventScroll: true });
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold ${
+                  editSubMode === 'resize'
+                    ? 'bg-[#7C5CFF] text-white'
+                    : 'bg-black/40 text-slate-200 hover:bg-black/60'
+                }`}
+              >
+                <Maximize2 className="w-3 h-3" aria-hidden="true" />
+                Resize
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                data-testid="chat-layout-reset-btn"
+                onClick={() => {
+                  resetOverlayBox();
+                  panelRef.current?.focus({ preventScroll: true });
+                }}
+                title="Reset position & size"
+                aria-label="Reset chat overlay position and size"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-black/40 hover:bg-black/60 text-[11px] font-medium text-slate-200"
+              >
+                <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                Reset
+              </button>
+              <button
+                type="button"
+                data-testid="chat-layout-done-btn"
+                onClick={() => exitLayoutEdit(true)}
+                className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-200">
+            <span className="truncate">
+              {editSubMode === 'move'
+                ? 'Arrows / D-Pad: Move · A / Enter: Resize · B: Done'
+                : 'Arrows / D-Pad: Resize · A / Enter: Move · B: Done'}
+            </span>
+            {displayBox && (
+              <span className="font-mono tabular-nums text-[10px] text-slate-300 shrink-0">
+                {Math.round(displayBox.widthPercent)}%×{Math.round(displayBox.heightPercent)}%
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
+      {isOverlay && !isEditingLayout && isOverlayFocused && (
+        <div
+          data-testid="chat-overlay-selected-banner"
+          className="px-3 py-1.5 bg-[#7C5CFF]/22 border-b border-[#7C5CFF]/40 text-[11px] font-medium text-white flex items-center justify-between gap-2 shrink-0"
+        >
+          <span className="truncate">
+            Chat Overlay Selected · Press A / Enter to Move &amp; Resize
+          </span>
+          <span className="font-mono text-[10px] text-slate-200 shrink-0">Down: Chat</span>
+        </div>
+      )}
+
+      {/* Clean Single-Line Header (also acts as drag handle while editing layout) */}
+      <div
+        onPointerDown={(e) => {
+          if (isEditingLayout) {
+            startPointerGesture(e, 'move');
+          }
+        }}
+        className={`shrink-0 flex items-center justify-between gap-3 px-4 py-3 border-b border-white/10 ${
+          isEditingLayout ? 'cursor-move' : ''
+        }`}
+      >
+        <div className="min-w-0">
+          <div className="text-sm font-semibold text-white truncate">
+            #{channelName} Chat
+          </div>
+          <div className="flex items-center gap-1.5 text-xs text-slate-400 font-mono tabular-nums mt-0.5 whitespace-nowrap truncate">
+            <span className="shrink-0">BTTV · 7TV · FFZ ({bttvCount})</span>
+            <span aria-hidden="true">·</span>
+            <span
+              className={
+                ircState === 'connected'
+                  ? 'text-emerald-400 truncate'
+                  : 'text-slate-400 truncate'
+              }
+            >
+              {ircLabel}
+            </span>
+            {clampChatDelaySeconds(settings.chatDelaySeconds) > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span
+                  data-testid="chat-delay-indicator"
+                  className="text-amber-300 shrink-0"
+                >
+                  {formatChatDelayLabel(clampChatDelaySeconds(settings.chatDelaySeconds))} delay
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Scrollable Message Stream with Scroll-Pause Protection */}
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        <div
+          ref={scrollRef}
+          onScroll={handleChatScroll}
+          onWheel={(e) => {
+            if (e.deltaY < 0) markUserScrollIntent();
+          }}
+          onTouchMove={(e) => {
+            if (e.currentTarget.scrollHeight > e.currentTarget.clientHeight) {
+              markUserScrollIntent();
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'PageUp' || e.key === 'Home' || e.key === 'ArrowUp') {
+              markUserScrollIntent();
+            }
+          }}
+          onPointerDown={(e) => {
+            if (isEditingLayout) {
+              startPointerGesture(e, 'move');
+              return;
+            }
+            const rect = e.currentTarget.getBoundingClientRect();
+            if (
+              e.clientX >= rect.right - 28 &&
+              e.currentTarget.scrollHeight > e.currentTarget.clientHeight
+            ) {
+              isDraggingScrollbarRef.current = true;
+              markUserScrollIntent();
+              const finishDrag = () => {
+                isDraggingScrollbarRef.current = false;
+                markUserScrollIntent();
+                window.removeEventListener('pointerup', finishDrag);
+                window.removeEventListener('pointercancel', finishDrag);
+              };
+              window.addEventListener('pointerup', finishDrag);
+              window.addEventListener('pointercancel', finishDrag);
+            }
+          }}
+          data-testid="chat-message-list"
+          className={`flex-1 min-h-0 overflow-y-auto tv-scroll [overflow-anchor:none] px-4 py-3 ${
+            isEditingLayout ? 'cursor-move' : ''
+          }`}
+        >
+          <div ref={contentRef} className="space-y-2.5">
+            {messages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`break-words ${scale.text} text-[#F1F5F9] [text-shadow:0_1px_2px_rgba(0,0,0,0.85)]`}
+              >
+                {settings.showTimestamps && (
+                  <span className="font-mono text-[11px] text-slate-400 mr-1.5 tabular-nums">
+                    {msg.timestamp}
+                  </span>
+                )}
+
+                {(msg.badgeVersions && msg.badgeVersions.length > 0
+                  ? msg.badgeVersions
+                  : msg.badges.map((badge) => ({
+                      setId: badge,
+                      version: badge === 'subscriber' || badge === 'founder' ? '0' : '1',
+                    }))
+                ).map((entry, badgeIdx) => (
+                  <ChatBadgeToken
+                    key={`${entry.setId}-${entry.version}-${badgeIdx}`}
+                    setId={entry.setId}
+                    version={entry.version}
+                    badgeLookup={badgeLookup}
+                    sizeClass={scale.badge}
+                  />
+                ))}
+
+                <span className="font-semibold mr-1.5" style={{ color: msg.color }}>
+                  {msg.username}:
+                </span>
+
+                <span>
+                  {msg.tokens.map((token, idx) => {
+                    if (token.type === 'text') {
+                      return <span key={idx}>{token.value}</span>;
+                    }
+                    if (token.type === 'bttv') {
+                      return <EmoteToken key={idx} emote={token.emote} sizeClass={scale.emote} />;
+                    }
+                    return (
+                      <TwitchEmoteToken
+                        key={idx}
+                        id={token.id}
+                        code={token.code}
+                        url={token.url}
+                        previewUrl={token.previewUrl}
+                        channelName={token.channelName || channelDisplayName}
+                        sizeClass={scale.emote}
+                      />
+                    );
+                  })}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Chatterino-style Scroll Pause Banner */}
+        {isScrollPaused && (
+          <div className="absolute inset-x-3 bottom-3 z-20 flex justify-center pointer-events-none">
+            <button
+              ref={scrollPausedBtnRef}
+              type="button"
+              data-testid="chat-scroll-paused-btn"
+              onClick={scrollToBottom}
+              className="tv-focusable pointer-events-auto inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#0D1119]/95 hover:bg-[#7C5CFF] border border-white/25 text-xs font-semibold text-white shadow-xl backdrop-blur-md transition-colors"
+            >
+              <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
+              {unreadCount > 0
+                ? `Chat paused · ${unreadCount} new ${unreadCount === 1 ? 'message' : 'messages'}`
+                : 'Chat paused · Jump to bottom'}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Emote Quick Picker */}
+      {showEmotePicker && (
+        <div className="shrink-0 border-t border-white/10 bg-[#0B0E14]/95 px-3 py-2.5 max-h-44 overflow-y-auto tv-scroll">
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-[11px] font-mono text-slate-400">
+              Channel &amp; Global Emotes (BTTV · 7TV · FFZ)
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowEmotePicker(false)}
+              className="tv-focusable text-xs text-slate-400 hover:text-white rounded px-1.5 py-0.5"
+            >
+              Close
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {quickEmotes.slice(0, 48).map((emote) => (
+              <button
+                key={`${emote.provider}-${emote.id}-${emote.code}`}
+                type="button"
+                onClick={() => insertEmote(emote.code)}
+                className="tv-focusable flex items-center gap-1 px-2 py-1 rounded-md bg-white/5 hover:bg-white/15 border border-white/10 text-xs text-slate-200"
+              >
+                <EmoteToken emote={emote} sizeClass="h-5" />
+                <span className="font-mono text-[11px]">{emote.code}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Local Chat & Emote Composer */}
+      <form
+        data-testid="chat-composer-bar"
+        onSubmit={handleSubmit}
+        className="shrink-0 flex items-center gap-2 px-3 py-2.5 border-t border-white/10 bg-[#0B0E14]/80"
+      >
+        <button
+          type="button"
+          data-testid="chat-emoji-toggle-btn"
+          onClick={() => setShowEmotePicker((prev) => !prev)}
+          aria-label="Toggle emote picker"
+          aria-expanded={showEmotePicker}
+          className={`tv-focusable p-2 rounded-lg border shrink-0 ${
+            showEmotePicker
+              ? 'bg-[#7C5CFF] border-[#7C5CFF] text-white'
+              : 'bg-white/5 border-white/10 text-slate-300 hover:text-white'
+          }`}
+        >
+          <Smile className="w-4 h-4" aria-hidden="true" />
+        </button>
+
+        <label htmlFor="chat-emote-input" className="sr-only">
+          Send a chat message with BTTV, 7TV, or FFZ emotes
+        </label>
+        <input
+          ref={inputRef}
+          id="chat-emote-input"
+          type="text"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          placeholder={
+            ircAuthMode === 'authenticated'
+              ? 'Send to live Twitch chat (CatJAM PogU)...'
+              : 'Local preview: CatJAM PogU KEKW'
+          }
+          className="tv-focusable flex-1 min-w-0 bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder:text-slate-400 focus:border-[#7C5CFF]"
+        />
+
+        <button
+          type="submit"
+          aria-label="Send chat message"
+          className="tv-focusable p-2 rounded-lg bg-[#7C5CFF] hover:bg-[#6D4AEF] text-white shrink-0"
+        >
+          <Send className="w-4 h-4" aria-hidden="true" />
+        </button>
+      </form>
+
+      {/* Corner Drag-Resize Grips while in Move & Resize Mode */}
+      {isOverlay && isEditingLayout && (
+        <>
+          <div
+            onPointerDown={(e) => startPointerGesture(e, 'nw')}
+            title="Drag to resize top-left corner"
+            className="absolute top-0 left-0 w-4 h-4 cursor-nwse-resize z-30"
+          />
+          <div
+            onPointerDown={(e) => startPointerGesture(e, 'ne')}
+            title="Drag to resize top-right corner"
+            className="absolute top-0 right-0 w-4 h-4 cursor-nesw-resize z-30"
+          />
+          <div
+            onPointerDown={(e) => startPointerGesture(e, 'sw')}
+            title="Drag to resize bottom-left corner"
+            className="absolute bottom-0 left-0 w-4 h-4 cursor-nesw-resize z-30"
+          />
+          <div
+            data-testid="chat-resize-grip-se"
+            onPointerDown={(e) => startPointerGesture(e, 'se')}
+            title="Drag to resize bottom-right corner"
+            className="absolute bottom-0 right-0 w-4 h-4 cursor-nwse-resize z-30 bg-[#7C5CFF]/80 rounded-tl-md"
+          />
+        </>
+      )}
+    </aside>
+  );
+}

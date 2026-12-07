@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=CouchCast
+GenericName=10-Foot Twitch TV Player
+Comment=Watch 1080p60 Twitch streams from the couch with translucent BetterTTV emote chat overlay
+Exec=couchcast-launch %u
+Icon=org.couchcast.TwitchTV
+Terminal=false
+Categories=AudioVideo;Video;TV;Network;
+Keywords=Twitch;Stream;TV;BTTV;1080p;HTPC;Gamepad;
+StartupNotify=true
+StartupWMClass=couchcast
+X-KDE-FormFactor=tv;desktop;
+X-GNOME-UsesNotifications=false

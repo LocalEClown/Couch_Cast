@@ -1,0 +1,74 @@
+app-id: org.couchcast.TwitchTV
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.node22
+base: org.electronjs.Electron2.BaseApp
+base-version: '24.08'
+command: couchcast-launch
+
+finish-args:
+  # Wayland native rendering with X11 fallback on Fedora Workstation / Kinoite
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --share=network
+  # PipeWire / PulseAudio living-room audio output
+  - --socket=pulseaudio
+  # Hardware GPU & VA-API 1080p60 video decoding
+  - --device=dri
+  # Gamepad / HTPC remote input devices (/dev/input)
+  - --device=all
+  # Prevent TV screen blanking during fullscreen 1080p playback
+  - --talk-name=org.freedesktop.ScreenSaver
+  - --talk-name=org.gnome.SessionManager
+  # Hardware acceleration & Ozone Wayland defaults
+  - --env=ELECTRON_OZONE_PLATFORM_HINT=auto
+  - --env=LIBVA_DRIVER_NAME=radeonsi
+
+modules:
+  - name: couchcast-app
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/node22/bin
+      build-args:
+        - --share=network
+    build-commands:
+      # Install JS dependencies inside Flatpak sandbox (skip Electron binary since BaseApp provides /app/main/electron)
+      - |
+        if [ ! -x node_modules/.bin/vite ] || [ ! -x node_modules/.bin/esbuild ]; then
+          ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm install --no-audit --no-fund
+        fi
+      # Build the Vite frontend and bundle the Electron Express Twitch/BTTV API server
+      - npm run build:vite
+      - npx esbuild src/server/electronServer.ts --bundle --platform=node --target=node20 --format=cjs --outfile=build/api-server.cjs
+      # Install runtime files into /app/couchcast
+      - mkdir -p /app/couchcast /app/bin /app/share/applications /app/share/metainfo /app/share/icons/hicolor/scalable/apps
+      - cp -r dist /app/couchcast/dist
+      - cp -r flatpak /app/couchcast/flatpak
+      - install -Dm644 build/api-server.cjs /app/couchcast/api-server.cjs
+      - install -Dm644 flatpak/electron-main.mjs /app/couchcast/electron-main.mjs
+      - |
+        if [ -n "${TWITCH_CLIENT_ID:-}" ]; then
+          printf 'TWITCH_CLIENT_ID=%s\n' "${TWITCH_CLIENT_ID}" > /app/couchcast/.env
+          chmod 644 /app/couchcast/.env
+        elif [ -f .env ] && grep -Eq '^TWITCH_CLIENT_ID=[A-Za-z0-9]{15,40}$' .env; then
+          grep -E '^TWITCH_CLIENT_ID=[A-Za-z0-9]{15,40}$' .env | head -n 1 > /app/couchcast/.env
+          chmod 644 /app/couchcast/.env
+        fi
+      - printf '{"name":"couchcast","productName":"CouchCast","version":"1.0.0","type":"module","main":"electron-main.mjs"}\n' > /app/couchcast/package.json
+      - install -Dm755 flatpak/couchcast-launch.sh /app/bin/couchcast-launch
+      - install -Dm644 flatpak/org.couchcast.TwitchTV.desktop /app/share/applications/org.couchcast.TwitchTV.desktop
+      - install -Dm644 flatpak/org.couchcast.TwitchTV.metainfo.xml /app/share/metainfo/org.couchcast.TwitchTV.metainfo.xml
+      - install -Dm644 flatpak/org.couchcast.TwitchTV.svg /app/share/icons/hicolor/scalable/apps/org.couchcast.TwitchTV.svg
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - node_modules
+          - dist
+          - build
+          - .git
+          - "*.tar"
+          - "*.AppImage"

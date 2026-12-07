@@ -1,0 +1,2218 @@
+import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import express from 'express';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import QRCode from 'qrcode';
+import { DEFAULT_BTTV_EMOTES } from '../data/bttvCatalog.ts';
+import { buildBttvCdnUrl } from '../utils/bttvParser.ts';
+import { logOperationError } from '../utils/errorLogger.ts';
+import { createTarArchive } from '../utils/tarBuilder.ts';
+import {
+  buildPopupCallbackHtml,
+  generatePkcePair,
+  generateRandomToken,
+  parseCookieHeader,
+  resolveTwitchRedirectUri,
+  TWITCH_OAUTH_SCOPES,
+  validateTwitchClientId,
+} from '../utils/twitchAuth.ts';
+import type { AuthSession, BttvEmote, FlatpakManifestFile } from '../types/twitch.ts';
+import type { TwitchBadgeDef } from '../utils/twitchBadges.ts';
+import { createUpdateManager, UpdateManagerError } from './updateManager.ts';
+
+const CHANNEL_LOGIN_RE = /^[a-zA-Z0-9_]{2,25}$/;
+const TWITCH_PUBLIC_WEB_CLIENT_ID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
+const TWITCH_PLAYBACK_TOKEN_HASH =
+  '0828119ded1c13477966434e15800ff57ddacf13ba1911c129dc2200705b0712';
+
+interface CachedEntry<T> {
+  data: T;
+  expiresAt: number;
+}
+
+const bttvGlobalCache: { entry: CachedEntry<BttvEmote[]> | null } = { entry: null };
+const bttvChannelCache = new Map<string, CachedEntry<BttvEmote[]>>();
+const liveDirectoryCache: { entry: CachedEntry<unknown[]> | null } = { entry: null };
+const globalBadgesCache: { entry: CachedEntry<TwitchBadgeDef[]> | null } = { entry: null };
+const channelBadgesCache = new Map<string, CachedEntry<TwitchBadgeDef[]>>();
+const CACHE_TTL_MS = 10 * 60 * 1000;
+const LIVE_DIR_TTL_MS = 60 * 1000;
+const GLOBAL_BADGES_TTL_MS = 60 * 60 * 1000;
+const CHANNEL_BADGES_TTL_MS = 15 * 60 * 1000;
+
+export const FLATPAK_FILE_SPECS: Array<{
+  filename: string;
+  language: FlatpakManifestFile['language'];
+  description: string;
+  mode: number;
+}> = [
+  {
+    filename: 'org.couchcast.TwitchTV.yml',
+    language: 'yaml',
+    description:
+      'Flatpak builder manifest targeting Freedesktop 24.08 (Node 22 + Electron BaseApp) that builds dist/ and api-server.cjs cleanly.',
+    mode: 0o644,
+  },
+  {
+    filename: 'couchcast-launch.sh',
+    language: 'bash',
+    description:
+      'Wayland-first launch wrapper enabling VA-API 1080p60 hardware video decode and fullscreen 10-foot kiosk mode.',
+    mode: 0o755,
+  },
+  {
+    filename: 'build-fedora-flatpak.sh',
+    language: 'bash',
+    description:
+      'Turnkey Fedora Workstation / Silverblue / Kinoite build and user-scope Flatpak install script.',
+    mode: 0o755,
+  },
+  {
+    filename: 'org.couchcast.TwitchTV.desktop',
+    language: 'ini',
+    description: 'Freedesktop launcher with KDE Plasma Bigscreen / GNOME TV categories.',
+    mode: 0o644,
+  },
+  {
+    filename: 'org.couchcast.TwitchTV.metainfo.xml',
+    language: 'xml',
+    description: 'AppStream 1.0 software center metadata for GNOME Software and KDE Discover.',
+    mode: 0o644,
+  },
+  {
+    filename: 'org.couchcast.TwitchTV.svg',
+    language: 'xml',
+    description: 'Scalable CouchCast TV icon for GNOME, KDE Discover, and desktop shortcuts.',
+    mode: 0o644,
+  },
+  {
+    filename: 'electron-main.mjs',
+    language: 'bash',
+    description:
+      'Sandboxed Electron shell with bundled Express Twitch/BTTV API server and display-sleep inhibition.',
+    mode: 0o644,
+  },
+];
+
+function readConfinedFlatpakFile(flatpakDir: string, filename: string): string | null {
+  try {
+    const baseDir = path.resolve(flatpakDir);
+    const safeName = path.basename(filename);
+    const resolved = path.resolve(baseDir, safeName);
+    if (!resolved.startsWith(baseDir + path.sep)) {
+      logOperationError('flatpak.readFile', new Error('Blocked path outside flatpak directory'), {
+        filename,
+      });
+      return null;
+    }
+    if (!fs.existsSync(resolved)) {
+      return null;
+    }
+    return fs.readFileSync(resolved, 'utf8');
+  } catch (error: unknown) {
+    logOperationError('flatpak.readFile', error, { filename });
+    return null;
+  }
+}
+
+function normalizeRemoteBttvEmotes(
+  rawList: unknown,
+  source: 'bttv-global' | 'bttv-channel',
+  channelDisplayName?: string
+): BttvEmote[] {
+  if (!Array.isArray(rawList)) return [];
+  const emotes: BttvEmote[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === 'string' ? rec.id.replace(/[^a-zA-Z0-9_-]/g, '') : '';
+    const code = typeof rec.code === 'string' ? rec.code.trim() : '';
+    const imageType =
+      rec.imageType === 'gif' || rec.imageType === 'webp' || rec.imageType === 'png'
+        ? rec.imageType
+        : 'png';
+    if (!id || !code || code.length > 48) continue;
+
+    const userObj =
+      rec.user && typeof rec.user === 'object' ? (rec.user as Record<string, unknown>) : null;
+    const author =
+      typeof userObj?.displayName === 'string'
+        ? userObj.displayName
+        : typeof userObj?.name === 'string'
+          ? userObj.name
+          : undefined;
+
+    emotes.push({
+      id,
+      code,
+      imageType,
+      animated: imageType === 'gif' || Boolean(rec.animated),
+      provider: 'bttv',
+      source,
+      channelName: source === 'bttv-global' ? 'Global' : channelDisplayName,
+      author,
+      url: buildBttvCdnUrl(id, '2x'),
+      previewUrl: buildBttvCdnUrl(id, '3x'),
+      fallbackColor: source === 'bttv-global' ? '#7C5CFF' : '#10B981',
+      fallbackLabel: code.slice(0, 6),
+    });
+  }
+  return emotes;
+}
+
+function normalizeRemote7tvEmotes(
+  rawList: unknown,
+  source: 'bttv-global' | 'bttv-channel',
+  channelDisplayName?: string
+): BttvEmote[] {
+  if (!Array.isArray(rawList)) return [];
+  const emotes: BttvEmote[] = [];
+
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === 'string' ? rec.id.replace(/[^a-zA-Z0-9_-]/g, '') : '';
+    const code = typeof rec.name === 'string' ? rec.name.trim() : '';
+    if (!id || !code || code.length > 48) continue;
+
+    const dataObj =
+      rec.data && typeof rec.data === 'object' ? (rec.data as Record<string, unknown>) : null;
+    const hostObj =
+      dataObj?.host && typeof dataObj.host === 'object'
+        ? (dataObj.host as Record<string, unknown>)
+        : null;
+    const rawHostUrl = typeof hostObj?.url === 'string' ? hostObj.url : `//cdn.7tv.app/emote/${id}`;
+    const safeHostUrl = rawHostUrl.startsWith('//cdn.7tv.app/')
+      ? `https:${rawHostUrl}`
+      : `https://cdn.7tv.app/emote/${id}`;
+
+    const ownerObj =
+      dataObj?.owner && typeof dataObj.owner === 'object'
+        ? (dataObj.owner as Record<string, unknown>)
+        : null;
+    const author =
+      typeof ownerObj?.display_name === 'string'
+        ? ownerObj.display_name
+        : typeof ownerObj?.username === 'string'
+          ? ownerObj.username
+          : undefined;
+
+    const animated = Boolean(dataObj?.animated);
+    emotes.push({
+      id: `7tv-${id}`,
+      code,
+      imageType: 'webp',
+      animated,
+      provider: '7tv',
+      source,
+      channelName: source === 'bttv-global' ? 'Global' : channelDisplayName,
+      author,
+      url: `${safeHostUrl}/2x.webp`,
+      previewUrl: `${safeHostUrl}/4x.webp`,
+      fallbackColor: '#38BDF8',
+      fallbackLabel: code.slice(0, 6),
+    });
+  }
+
+  return emotes;
+}
+
+function normalizeRemoteFfzEmotes(
+  rawSets: unknown,
+  source: 'bttv-global' | 'bttv-channel',
+  channelDisplayName?: string,
+  allowedSetIds?: number[]
+): BttvEmote[] {
+  if (!rawSets || typeof rawSets !== 'object') return [];
+  const setsRecord = rawSets as Record<string, unknown>;
+  const emotes: BttvEmote[] = [];
+
+  for (const [setKey, setVal] of Object.entries(setsRecord)) {
+    if (allowedSetIds && allowedSetIds.length > 0 && !allowedSetIds.includes(Number(setKey))) {
+      continue;
+    }
+    if (!setVal || typeof setVal !== 'object') continue;
+    const emoticons = (setVal as Record<string, unknown>).emoticons;
+    if (!Array.isArray(emoticons)) continue;
+
+    for (const item of emoticons) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const rawId = rec.id;
+      const id =
+        typeof rawId === 'number' || typeof rawId === 'string'
+          ? String(rawId).replace(/[^0-9]/g, '')
+          : '';
+      const code = typeof rec.name === 'string' ? rec.name.trim() : '';
+      if (!id || !code || code.length > 48) continue;
+
+      const urls =
+        rec.urls && typeof rec.urls === 'object' ? (rec.urls as Record<string, unknown>) : {};
+      const pickUrl = (val: unknown) =>
+        typeof val === 'string' && val.startsWith('https://cdn.frankerfacez.com/')
+          ? val
+          : typeof val === 'string' && val.startsWith('//cdn.frankerfacez.com/')
+            ? `https:${val}`
+            : null;
+
+      const url2x =
+        pickUrl(urls['2']) || pickUrl(urls['1']) || `https://cdn.frankerfacez.com/emote/${id}/2`;
+      const url4x = pickUrl(urls['4']) || url2x;
+
+      const ownerObj =
+        rec.owner && typeof rec.owner === 'object' ? (rec.owner as Record<string, unknown>) : null;
+      const author =
+        typeof ownerObj?.display_name === 'string'
+          ? ownerObj.display_name
+          : typeof ownerObj?.name === 'string'
+            ? ownerObj.name
+            : undefined;
+
+      emotes.push({
+        id: `ffz-${id}`,
+        code,
+        imageType: 'png',
+        animated: false,
+        provider: 'ffz',
+        source,
+        channelName: source === 'bttv-global' ? 'Global' : channelDisplayName,
+        author,
+        url: url2x,
+        previewUrl: url4x,
+        fallbackColor: '#A855F7',
+        fallbackLabel: code.slice(0, 6),
+      });
+    }
+  }
+
+  return emotes;
+}
+
+async function fetchJsonWithTimeout(url: string, timeoutMs = 4000): Promise<unknown> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json', 'User-Agent': 'CouchCast-Fedora-Flatpak/1.0' },
+    });
+    if (!resp.ok) {
+      if (resp.status !== 404) {
+        logOperationError(
+          'server.fetchJson',
+          new Error(`Upstream HTTP ${resp.status} ${resp.statusText}`),
+          { url, status: resp.status }
+        );
+      }
+      return null;
+    }
+    return await resp.json();
+  } catch (error: unknown) {
+    logOperationError('server.fetchJson', error, { url, timeoutMs });
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function resolveTwitchUser(
+  login: string
+): Promise<{ id: string; displayName: string } | null> {
+  const cleanLogin = login.toLowerCase();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const res = await fetch('https://gql.twitch.tv/gql', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Client-ID': TWITCH_PUBLIC_WEB_CLIENT_ID,
+        'Content-Type': 'application/json',
+        'User-Agent': 'CouchCast-Fedora-Flatpak/1.0',
+      },
+      body: JSON.stringify({
+        query: 'query($login: String!) { user(login: $login) { id login displayName } }',
+        variables: { login: cleanLogin },
+      }),
+    });
+    if (res.ok) {
+      const json = (await res.json()) as {
+        data?: { user?: { id?: string; displayName?: string } };
+      };
+      const id = json?.data?.user?.id;
+      if (typeof id === 'string' && /^\d+$/.test(id)) {
+        return {
+          id,
+          displayName: json.data?.user?.displayName || cleanLogin,
+        };
+      }
+    }
+  } catch (error: unknown) {
+    logOperationError('twitch.resolveUserGql', error, { login: cleanLogin });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const ivrResp = await fetchJsonWithTimeout(
+    `https://api.ivr.fi/v2/twitch/user?login=${encodeURIComponent(cleanLogin)}`,
+    3500
+  );
+  if (Array.isArray(ivrResp) && ivrResp[0] && typeof ivrResp[0] === 'object') {
+    const rec = ivrResp[0] as Record<string, unknown>;
+    if (typeof rec.id === 'string' && /^\d+$/.test(rec.id)) {
+      return {
+        id: rec.id,
+        displayName: typeof rec.displayName === 'string' ? rec.displayName : cleanLogin,
+      };
+    }
+  }
+
+  return null;
+}
+
+async function getGlobalBttvEmotes(): Promise<{ emotes: BttvEmote[]; live: boolean }> {
+  const now = Date.now();
+  if (bttvGlobalCache.entry && bttvGlobalCache.entry.expiresAt > now) {
+    return { emotes: bttvGlobalCache.entry.data, live: true };
+  }
+
+  const [bttvRaw, stvRaw, ffzRaw] = await Promise.all([
+    fetchJsonWithTimeout('https://api.betterttv.net/3/cached/emotes/global', 4000),
+    fetchJsonWithTimeout('https://7tv.io/v3/emote-sets/global', 4000),
+    fetchJsonWithTimeout('https://api.frankerfacez.com/v1/set/global', 4000),
+  ]);
+
+  const bttvParsed = normalizeRemoteBttvEmotes(bttvRaw, 'bttv-global', 'Global');
+  const stvParsed = normalizeRemote7tvEmotes(
+    stvRaw && typeof stvRaw === 'object' ? (stvRaw as Record<string, unknown>).emotes : null,
+    'bttv-global',
+    'Global'
+  );
+  const ffzObj = ffzRaw && typeof ffzRaw === 'object' ? (ffzRaw as Record<string, unknown>) : null;
+  const ffzDefaultSets = Array.isArray(ffzObj?.default_sets)
+    ? ffzObj.default_sets.filter((n): n is number => typeof n === 'number')
+    : undefined;
+  const ffzParsed = normalizeRemoteFfzEmotes(
+    ffzObj?.sets,
+    'bttv-global',
+    'Global',
+    ffzDefaultSets
+  );
+
+  const liveTotal = bttvParsed.length + stvParsed.length + ffzParsed.length;
+
+  if (liveTotal > 0) {
+    const mergedMap = new Map<string, BttvEmote>();
+    for (const fallback of DEFAULT_BTTV_EMOTES) {
+      mergedMap.set(fallback.code, fallback);
+    }
+    for (const e of ffzParsed) mergedMap.set(e.code, e);
+    for (const e of bttvParsed) mergedMap.set(e.code, e);
+    for (const e of stvParsed) mergedMap.set(e.code, e);
+
+    const merged = Array.from(mergedMap.values());
+    bttvGlobalCache.entry = { data: merged, expiresAt: now + CACHE_TTL_MS };
+    return { emotes: merged, live: true };
+  }
+
+  return { emotes: DEFAULT_BTTV_EMOTES, live: false };
+}
+
+async function getChannelBttvEmotes(
+  login: string
+): Promise<{ emotes: BttvEmote[]; live: boolean }> {
+  const cleanLogin = login.toLowerCase();
+  const now = Date.now();
+  const cached = bttvChannelCache.get(cleanLogin);
+  if (cached && cached.expiresAt > now) {
+    return { emotes: cached.data, live: true };
+  }
+
+  const user = await resolveTwitchUser(cleanLogin);
+  if (!user) {
+    return { emotes: [], live: false };
+  }
+
+  const [bttvResp, stvResp, ffzResp] = await Promise.all([
+    fetchJsonWithTimeout(`https://api.betterttv.net/3/cached/users/twitch/${user.id}`, 4000),
+    fetchJsonWithTimeout(`https://7tv.io/v3/users/twitch/${user.id}`, 4000),
+    fetchJsonWithTimeout(`https://api.frankerfacez.com/v1/room/id/${user.id}`, 4000),
+  ]);
+
+  const bttvObj =
+    bttvResp && typeof bttvResp === 'object' ? (bttvResp as Record<string, unknown>) : null;
+  const bttvChannel = normalizeRemoteBttvEmotes(
+    bttvObj?.channelEmotes,
+    'bttv-channel',
+    user.displayName
+  );
+  const bttvShared = normalizeRemoteBttvEmotes(
+    bttvObj?.sharedEmotes,
+    'bttv-channel',
+    user.displayName
+  );
+
+  const stvObj =
+    stvResp && typeof stvResp === 'object' ? (stvResp as Record<string, unknown>) : null;
+  const stvSet =
+    stvObj?.emote_set && typeof stvObj.emote_set === 'object'
+      ? (stvObj.emote_set as Record<string, unknown>)
+      : null;
+  const stvChannel = normalizeRemote7tvEmotes(stvSet?.emotes, 'bttv-channel', user.displayName);
+
+  const ffzObj =
+    ffzResp && typeof ffzResp === 'object' ? (ffzResp as Record<string, unknown>) : null;
+  const ffzChannel = normalizeRemoteFfzEmotes(ffzObj?.sets, 'bttv-channel', user.displayName);
+
+  const mergedMap = new Map<string, BttvEmote>();
+  for (const e of ffzChannel) mergedMap.set(e.code, e);
+  for (const e of bttvShared) mergedMap.set(e.code, e);
+  for (const e of bttvChannel) mergedMap.set(e.code, e);
+  for (const e of stvChannel) mergedMap.set(e.code, e);
+
+  const combined = Array.from(mergedMap.values());
+  bttvChannelCache.set(cleanLogin, { data: combined, expiresAt: now + CACHE_TTL_MS });
+  return { emotes: combined, live: true };
+}
+
+interface TwitchHlsResult {
+  status: 'ok' | 'offline' | 'error';
+  playlist?: string;
+  error?: string;
+}
+
+async function fetchTwitchHlsPlaylist(login: string): Promise<TwitchHlsResult> {
+  const cleanLogin = login.toLowerCase();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+
+  try {
+    const gqlRes = await fetch('https://gql.twitch.tv/gql', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Client-ID': TWITCH_PUBLIC_WEB_CLIENT_ID,
+        'Content-Type': 'application/json',
+        'User-Agent': 'CouchCast-Fedora-Flatpak/1.0',
+      },
+      body: JSON.stringify({
+        operationName: 'PlaybackAccessToken',
+        variables: {
+          isLive: true,
+          login: cleanLogin,
+          isVod: false,
+          vodID: '',
+          playerType: 'embed',
+        },
+        extensions: {
+          persistedQuery: {
+            version: 1,
+            sha256Hash: TWITCH_PLAYBACK_TOKEN_HASH,
+          },
+        },
+      }),
+    });
+
+    if (!gqlRes.ok) {
+      logOperationError('twitch.hls.gqlToken', new Error(`GQL HTTP ${gqlRes.status}`), {
+        login: cleanLogin,
+      });
+      return { status: 'error', error: 'Unable to obtain Twitch playback token.' };
+    }
+
+    const gqlJson = (await gqlRes.json()) as {
+      data?: { streamPlaybackAccessToken?: { value?: string; signature?: string } };
+    };
+    const token = gqlJson?.data?.streamPlaybackAccessToken;
+    if (!token?.value || !token?.signature) {
+      return { status: 'offline', error: 'Channel playback token unavailable.' };
+    }
+
+    const randomP = Math.floor(100000 + Math.random() * 899999);
+    const usherUrl =
+      `https://usher.ttvnw.net/api/channel/hls/${encodeURIComponent(cleanLogin)}.m3u8` +
+      `?allow_source=true&allow_audio_only=true&fast_bread=true&p=${randomP}` +
+      `&player_backend=mediaplayer&playlist_include_framerate=true` +
+      `&sig=${encodeURIComponent(token.signature)}&token=${encodeURIComponent(token.value)}`;
+
+    const usherRes = await fetch(usherUrl, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'CouchCast-Fedora-Flatpak/1.0' },
+    });
+
+    if (usherRes.status === 404) {
+      return { status: 'offline', error: `#${cleanLogin} is currently offline on Twitch.` };
+    }
+
+    if (!usherRes.ok) {
+      logOperationError('twitch.hls.usher', new Error(`Usher HTTP ${usherRes.status}`), {
+        login: cleanLogin,
+      });
+      return { status: 'error', error: `Twitch HLS server returned HTTP ${usherRes.status}.` };
+    }
+
+    const rawPlaylist = await usherRes.text();
+    if (!rawPlaylist.includes('#EXTM3U')) {
+      return { status: 'offline', error: `#${cleanLogin} did not return a live HLS manifest.` };
+    }
+
+    const playlist = rawPlaylist.replace(
+      /https:\/\/[a-z0-9-]+\.playlist\.ttvnw\.net\/[^\s"']+/gi,
+      (variantUrl) => `/api/twitch/variant?u=${encodeURIComponent(variantUrl)}`
+    );
+
+    return { status: 'ok', playlist };
+  } catch (error: unknown) {
+    logOperationError('twitch.hls.fetchPlaylist', error, { login: cleanLogin });
+    return { status: 'error', error: 'Network error fetching live Twitch HLS stream.' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchLiveTwitchDirectory(): Promise<unknown[]> {
+  const now = Date.now();
+  if (liveDirectoryCache.entry && liveDirectoryCache.entry.expiresAt > now) {
+    return liveDirectoryCache.entry.data;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+
+  try {
+    const res = await fetch('https://gql.twitch.tv/gql', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Client-ID': TWITCH_PUBLIC_WEB_CLIENT_ID,
+        'Content-Type': 'application/json',
+        'User-Agent': 'CouchCast-Fedora-Flatpak/1.0',
+      },
+      body: JSON.stringify({
+        query:
+          'query { streams(first: 9, options: { sort: VIEWER_COUNT }) { edges { node { id title viewersCount broadcaster { login displayName profileImageURL(width: 70) } game { name } previewImageURL(width: 1280, height: 720) } } } }',
+      }),
+    });
+
+    if (!res.ok) {
+      logOperationError('twitch.liveDirectory', new Error(`GQL HTTP ${res.status}`));
+      return [];
+    }
+
+    const payload = (await res.json()) as {
+      data?: {
+        streams?: {
+          edges?: Array<{
+            node?: {
+              id?: string;
+              title?: string;
+              viewersCount?: number;
+              broadcaster?: { login?: string; displayName?: string; profileImageURL?: string };
+              game?: { name?: string };
+              previewImageURL?: string;
+            };
+          }>;
+        };
+      };
+    };
+
+    const edges = payload?.data?.streams?.edges ?? [];
+    const streams = edges
+      .map((edge, idx) => {
+        const node = edge?.node;
+        const login = node?.broadcaster?.login?.toLowerCase() ?? '';
+        if (!CHANNEL_LOGIN_RE.test(login)) return null;
+        const rawThumb = node?.previewImageURL ?? '';
+        const safeThumb = rawThumb.startsWith('https://static-cdn.jtvnw.net/')
+          ? rawThumb
+          : '/src/assets/images/stream_esports_arena_1796277875117.jpg';
+        const rawAvatar = node?.broadcaster?.profileImageURL ?? '';
+        const avatarUrl = rawAvatar.startsWith('https://static-cdn.jtvnw.net/')
+          ? rawAvatar
+          : undefined;
+
+        return {
+          id: node?.id || `live-${login}`,
+          login,
+          displayName: node?.broadcaster?.displayName || login,
+          title: node?.title || `Live Broadcast — twitch.tv/${login}`,
+          category: node?.game?.name || 'Live',
+          viewers: typeof node?.viewersCount === 'number' ? node.viewersCount : 0,
+          resolution: '1080p60',
+          fps: 60,
+          bitrateKbps: 8000,
+          thumbnail: safeThumb,
+          ...(avatarUrl ? { avatarUrl } : {}),
+          uptime: 'LIVE',
+          accentColor: '#7C5CFF',
+          isFeatured: idx === 0,
+          isLiveDirectory: true,
+          bttvCount: 78,
+          sampleChat: [
+            {
+              user: 'CouchCast',
+              color: '#93C5FD',
+              text: `Connected to #${login} live stream with BetterTTV emotes PogU`,
+            },
+          ],
+        };
+      })
+      .filter(Boolean);
+
+    liveDirectoryCache.entry = { data: streams, expiresAt: now + LIVE_DIR_TTL_MS };
+    return streams;
+  } catch (error: unknown) {
+    logOperationError('twitch.liveDirectory', error);
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function normalizeGqlBadges(rawList: unknown): TwitchBadgeDef[] {
+  if (!Array.isArray(rawList)) return [];
+  const badges: TwitchBadgeDef[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const setId = typeof rec.setID === 'string' ? rec.setID.trim() : '';
+    const version = typeof rec.version === 'string' ? rec.version.trim() : '';
+    const title = typeof rec.title === 'string' ? rec.title.trim() : setId;
+    const imageUrl = typeof rec.imageURL === 'string' ? rec.imageURL.trim() : '';
+    if (
+      !setId ||
+      !version ||
+      !imageUrl.startsWith('https://static-cdn.jtvnw.net/badges/')
+    ) {
+      continue;
+    }
+    badges.push({ setId, version, title: title || setId, imageUrl });
+  }
+  return badges;
+}
+
+async function fetchTwitchChannelBadges(
+  login: string
+): Promise<{ global: TwitchBadgeDef[]; channelBadges: TwitchBadgeDef[] }> {
+  const cleanLogin = login.toLowerCase();
+  const now = Date.now();
+  const cachedGlobal =
+    globalBadgesCache.entry && globalBadgesCache.entry.expiresAt > now
+      ? globalBadgesCache.entry.data
+      : null;
+  const cachedChannel = channelBadgesCache.get(cleanLogin);
+  const validChannel = cachedChannel && cachedChannel.expiresAt > now ? cachedChannel.data : null;
+
+  if (cachedGlobal && validChannel) {
+    return { global: cachedGlobal, channelBadges: validChannel };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const query = cachedGlobal
+      ? 'query($login: String!) { user(login: $login) { id broadcastBadges { setID version title imageURL(size: DOUBLE) } } }'
+      : 'query($login: String!) { globalBadges: badges { setID version title imageURL(size: DOUBLE) } user(login: $login) { id broadcastBadges { setID version title imageURL(size: DOUBLE) } } }';
+
+    const res = await fetch('https://gql.twitch.tv/gql', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Client-ID': TWITCH_PUBLIC_WEB_CLIENT_ID,
+        'Content-Type': 'application/json',
+        'User-Agent': 'CouchCast-Fedora-Flatpak/1.0',
+      },
+      body: JSON.stringify({ query, variables: { login: cleanLogin } }),
+    });
+
+    if (!res.ok) {
+      logOperationError('twitch.badges', new Error(`GQL HTTP ${res.status}`), { login: cleanLogin });
+      return {
+        global: globalBadgesCache.entry?.data ?? [],
+        channelBadges: cachedChannel?.data ?? [],
+      };
+    }
+
+    const payload = (await res.json()) as {
+      data?: {
+        globalBadges?: unknown;
+        user?: { broadcastBadges?: unknown } | null;
+      };
+    };
+
+    let global = cachedGlobal ?? [];
+    if (!cachedGlobal) {
+      const parsedGlobal = normalizeGqlBadges(payload?.data?.globalBadges);
+      if (parsedGlobal.length > 0) {
+        global = parsedGlobal;
+        globalBadgesCache.entry = { data: parsedGlobal, expiresAt: now + GLOBAL_BADGES_TTL_MS };
+      }
+    }
+
+    const channelBadges = normalizeGqlBadges(payload?.data?.user?.broadcastBadges);
+    channelBadgesCache.set(cleanLogin, {
+      data: channelBadges,
+      expiresAt: now + CHANNEL_BADGES_TTL_MS,
+    });
+
+    return { global, channelBadges };
+  } catch (error: unknown) {
+    logOperationError('twitch.badges', error, { login: cleanLogin });
+    return {
+      global: globalBadgesCache.entry?.data ?? [],
+      channelBadges: cachedChannel?.data ?? [],
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+interface OAuthSessionRecord {
+  sessionId: string;
+  clientId: string;
+  accessToken: string;
+  refreshToken: string | null;
+  expiresAt: number;
+  scopes: string[];
+  userId: string;
+  login: string;
+  displayName: string;
+  avatarUrl: string | null;
+}
+
+interface PendingDeviceFlow {
+  flowId: string;
+  deviceCode: string;
+  clientId: string;
+  expiresAt: number;
+  intervalSec: number;
+}
+
+interface PendingPkceFlow {
+  state: string;
+  codeVerifier: string;
+  clientId: string;
+  redirectUri: string;
+  expiresAt: number;
+}
+
+const SESSION_COOKIE_NAME = 'couchcast_sid';
+const oauthSessions = new Map<string, OAuthSessionRecord>();
+const pendingDeviceFlows = new Map<string, PendingDeviceFlow>();
+const pendingPkceFlows = new Map<string, PendingPkceFlow>();
+
+function getConfiguredServerClientId(): string {
+  const raw = (process.env.TWITCH_CLIENT_ID || '').trim();
+  const check = validateTwitchClientId(raw);
+  return check.valid ? check.clientId : '';
+}
+
+function resolveEffectiveClientId(): {
+  valid: boolean;
+  clientId: string;
+  error?: string;
+} {
+  const serverId = getConfiguredServerClientId();
+  if (serverId) return { valid: true, clientId: serverId };
+  return {
+    valid: false,
+    clientId: '',
+    error:
+      'TWITCH_CLIENT_ID is not configured in server secrets. Add it in AI Studio Secrets and restart the server.',
+  };
+}
+
+function purgeExpiredAuthState() {
+  const now = Date.now();
+  for (const [id, flow] of pendingDeviceFlows) {
+    if (flow.expiresAt <= now) pendingDeviceFlows.delete(id);
+  }
+  for (const [state, flow] of pendingPkceFlows) {
+    if (flow.expiresAt <= now) pendingPkceFlows.delete(state);
+  }
+}
+
+function getSessionFromRequest(req: express.Request): OAuthSessionRecord | null {
+  try {
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice(7).trim();
+      const hit = oauthSessions.get(token);
+      if (hit) return hit;
+    }
+    const cookies = parseCookieHeader(req.headers.cookie);
+    const sid = cookies[SESSION_COOKIE_NAME];
+    if (sid) {
+      return oauthSessions.get(sid) ?? null;
+    }
+  } catch (error: unknown) {
+    logOperationError('auth.getSession', error);
+  }
+  return null;
+}
+
+function setSessionCookie(req: express.Request, res: express.Response, sessionId: string) {
+  const isHttps =
+    req.secure ||
+    req.headers['x-forwarded-proto'] === 'https' ||
+    String(process.env.APP_URL || '').startsWith('https://');
+  const attrs = isHttps
+    ? `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionId)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=86400`
+    : `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionId)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400`;
+  res.setHeader('Set-Cookie', attrs);
+}
+
+function clearSessionCookie(req: express.Request, res: express.Response) {
+  const isHttps =
+    req.secure ||
+    req.headers['x-forwarded-proto'] === 'https' ||
+    String(process.env.APP_URL || '').startsWith('https://');
+  const attrs = isHttps
+    ? `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`
+    : `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
+  res.setHeader('Set-Cookie', attrs);
+}
+
+function toPublicAuthSession(rec: OAuthSessionRecord | null): AuthSession {
+  if (!rec) {
+    return {
+      mode: 'anonymous',
+      login: null,
+      displayName: null,
+      userId: null,
+      avatarUrl: null,
+      scopes: [],
+      canSendIrc: false,
+    };
+  }
+  return {
+    mode: 'oauth',
+    login: rec.login,
+    displayName: rec.displayName,
+    userId: rec.userId,
+    avatarUrl: rec.avatarUrl,
+    scopes: rec.scopes,
+    canSendIrc: rec.scopes.includes('chat:edit'),
+  };
+}
+
+async function fetchTwitchUserProfile(
+  accessToken: string,
+  clientId: string
+): Promise<{ userId: string; login: string; displayName: string; avatarUrl: string | null } | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch('https://api.twitch.tv/helix/users', {
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Client-Id': clientId,
+      },
+    });
+    if (!res.ok) {
+      logOperationError('auth.helixUsers', new Error(`Helix users HTTP ${res.status}`));
+      return null;
+    }
+    const payload = (await res.json()) as {
+      data?: Array<{
+        id?: string;
+        login?: string;
+        display_name?: string;
+        profile_image_url?: string;
+      }>;
+    };
+    const user = payload.data?.[0];
+    if (!user?.id || !user?.login) return null;
+    return {
+      userId: user.id,
+      login: user.login.toLowerCase(),
+      displayName: user.display_name || user.login,
+      avatarUrl:
+        typeof user.profile_image_url === 'string' &&
+        user.profile_image_url.startsWith('https://static-cdn.jtvnw.net/')
+          ? user.profile_image_url
+          : null,
+    };
+  } catch (error: unknown) {
+    logOperationError('auth.helixUsers', error);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function ensureFreshSessionToken(session: OAuthSessionRecord): Promise<boolean> {
+  if (session.expiresAt - Date.now() > 120_000) return true;
+  if (!session.refreshToken) return false;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const body = new URLSearchParams({
+      grant_type: 'refresh_token',
+      refresh_token: session.refreshToken,
+      client_id: session.clientId,
+    });
+    const res = await fetch('https://id.twitch.tv/oauth2/token', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString(),
+    });
+    if (!res.ok) return false;
+    const data = (await res.json()) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+      scope?: string[];
+    };
+    if (!data.access_token) return false;
+    session.accessToken = data.access_token;
+    if (data.refresh_token) session.refreshToken = data.refresh_token;
+    session.expiresAt = Date.now() + Math.max(300, Number(data.expires_in) || 3600) * 1000;
+    if (Array.isArray(data.scope)) session.scopes = data.scope;
+    return true;
+  } catch (error: unknown) {
+    logOperationError('auth.refreshToken', error);
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchChannelStatusesByLogins(logins: string[]): Promise<unknown[]> {
+  const cleanLogins = Array.from(
+    new Set(
+      logins
+        .map((item) => String(item || '').trim().toLowerCase())
+        .filter((item) => CHANNEL_LOGIN_RE.test(item))
+    )
+  ).slice(0, 30);
+
+  if (cleanLogins.length === 0) return [];
+
+  const fields = cleanLogins
+    .map(
+      (login, idx) =>
+        `u${idx}: user(login: "${login}") { id login displayName profileImageURL(width: 70) stream { id title viewersCount game { name } previewImageURL(width: 1280, height: 720) } }`
+    )
+    .join('\n');
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5500);
+
+  try {
+    const res = await fetch('https://gql.twitch.tv/gql', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Client-ID': TWITCH_PUBLIC_WEB_CLIENT_ID,
+        'Content-Type': 'application/json',
+        'User-Agent': 'CouchCast-Fedora-Flatpak/1.0',
+      },
+      body: JSON.stringify({ query: `query {\n${fields}\n}` }),
+    });
+
+    if (!res.ok) {
+      logOperationError('twitch.channelStatuses', new Error(`GQL HTTP ${res.status}`));
+      return [];
+    }
+
+    const payload = (await res.json()) as {
+      data?: Record<
+        string,
+        {
+          id?: string;
+          login?: string;
+          displayName?: string;
+          profileImageURL?: string;
+          stream?: {
+            id?: string;
+            title?: string;
+            viewersCount?: number;
+            game?: { name?: string };
+            previewImageURL?: string;
+          } | null;
+        } | null
+      >;
+    };
+
+    const data = payload.data ?? {};
+    return cleanLogins.map((login, idx) => {
+      const user = data[`u${idx}`];
+      const stream = user?.stream ?? null;
+      const isLive = Boolean(stream?.id);
+      const rawThumb = stream?.previewImageURL ?? '';
+      const safeThumb = rawThumb.startsWith('https://static-cdn.jtvnw.net/')
+        ? rawThumb
+        : '/src/assets/images/stream_esports_arena_1796277875117.jpg';
+      const rawAvatar = user?.profileImageURL ?? '';
+      const avatarUrl = rawAvatar.startsWith('https://static-cdn.jtvnw.net/')
+        ? rawAvatar
+        : undefined;
+
+      return {
+        id: stream?.id || `ch-${login}`,
+        login,
+        displayName: user?.displayName || login,
+        title: isLive
+          ? stream?.title || `Live Broadcast — twitch.tv/${login}`
+          : `Offline · twitch.tv/${login}`,
+        category: stream?.game?.name || (isLive ? 'Live' : 'Offline'),
+        viewers: typeof stream?.viewersCount === 'number' ? stream.viewersCount : 0,
+        resolution: '1080p60',
+        fps: 60,
+        bitrateKbps: 8000,
+        thumbnail: safeThumb,
+        ...(avatarUrl ? { avatarUrl } : {}),
+        uptime: isLive ? 'LIVE' : 'OFFLINE',
+        accentColor: '#7C5CFF',
+        isLive,
+        bttvCount: 78,
+        sampleChat: [
+          {
+            user: 'CouchCast',
+            color: '#93C5FD',
+            text: `Joined #${login} live chat`,
+          },
+        ],
+      };
+    });
+  } catch (error: unknown) {
+    logOperationError('twitch.channelStatuses', error, { count: cleanLogins.length });
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchHelixFollowedStreams(session: OAuthSessionRecord): Promise<unknown[]> {
+  const valid = await ensureFreshSessionToken(session);
+  if (!valid) return [];
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5500);
+  try {
+    const url = new URL('https://api.twitch.tv/helix/streams/followed');
+    url.searchParams.set('user_id', session.userId);
+    url.searchParams.set('first', '30');
+
+    const res = await fetch(url.toString(), {
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${session.accessToken}`,
+        'Client-Id': session.clientId,
+      },
+    });
+    if (!res.ok) {
+      logOperationError('twitch.helixFollowed', new Error(`Helix followed HTTP ${res.status}`));
+      return [];
+    }
+
+    const payload = (await res.json()) as {
+      data?: Array<{
+        id?: string;
+        user_login?: string;
+        user_name?: string;
+        title?: string;
+        game_name?: string;
+        viewer_count?: number;
+        thumbnail_url?: string;
+      }>;
+    };
+
+    const rawItems = (payload.data ?? []).filter((item) =>
+      CHANNEL_LOGIN_RE.test((item.user_login || '').toLowerCase())
+    );
+
+    const avatarMap = new Map<string, string>();
+    if (rawItems.length > 0) {
+      try {
+        const usersUrl = new URL('https://api.twitch.tv/helix/users');
+        for (const item of rawItems.slice(0, 30)) {
+          if (item.user_login) {
+            usersUrl.searchParams.append('login', item.user_login.toLowerCase());
+          }
+        }
+        const usersRes = await fetch(usersUrl.toString(), {
+          signal: controller.signal,
+          headers: {
+            Authorization: `Bearer ${session.accessToken}`,
+            'Client-Id': session.clientId,
+          },
+        });
+        if (usersRes.ok) {
+          const usersJson = (await usersRes.json()) as {
+            data?: Array<{ login?: string; profile_image_url?: string }>;
+          };
+          for (const u of usersJson.data ?? []) {
+            if (
+              u.login &&
+              typeof u.profile_image_url === 'string' &&
+              u.profile_image_url.startsWith('https://static-cdn.jtvnw.net/')
+            ) {
+              avatarMap.set(u.login.toLowerCase(), u.profile_image_url);
+            }
+          }
+        }
+      } catch {
+        // ignore secondary avatar lookup failures
+      }
+    }
+
+    return rawItems.map((item) => {
+      const login = (item.user_login || '').toLowerCase();
+      const thumbUrl = (item.thumbnail_url || '')
+        .replace('{width}', '1280')
+        .replace('{height}', '720');
+      const safeThumb = thumbUrl.startsWith('https://static-cdn.jtvnw.net/')
+        ? thumbUrl
+        : '/src/assets/images/stream_esports_arena_1796277875117.jpg';
+      const avatarUrl = avatarMap.get(login);
+      return {
+        id: item.id || `followed-${login}`,
+        login,
+        displayName: item.user_name || login,
+        title: item.title || `Live Broadcast — twitch.tv/${login}`,
+        category: item.game_name || 'Live',
+        viewers: typeof item.viewer_count === 'number' ? item.viewer_count : 0,
+        resolution: '1080p60',
+        fps: 60,
+        bitrateKbps: 8000,
+        thumbnail: safeThumb,
+        ...(avatarUrl ? { avatarUrl } : {}),
+        uptime: 'LIVE',
+        accentColor: '#7C5CFF',
+        isLive: true,
+        isAccountFollow: true,
+        bttvCount: 78,
+        sampleChat: [
+          {
+            user: 'CouchCast',
+            color: '#93C5FD',
+            text: `Joined #${login} live chat`,
+          },
+        ],
+      };
+    });
+  } catch (error: unknown) {
+    logOperationError('twitch.helixFollowed', error);
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export interface CreateApiAppOptions {
+  flatpakDir: string;
+  linuxAppImagePath?: string;
+  runtimeMode?: 'electron' | 'web';
+  currentVersion?: string;
+  nativeVersion?: string;
+  activeOverrideVersion?: string | null;
+  builtinRepo?: string;
+  onRequestRelaunch?: () => void;
+}
+
+const execFileAsync = promisify(execFile);
+const configuredAppImageBuilds = new Map<string, Promise<string>>();
+
+function resolveFallbackRequestOrigin(req: express.Request): string | undefined {
+  if (typeof req.headers.origin === 'string' && req.headers.origin.trim()) {
+    return req.headers.origin.trim();
+  }
+  const forwardedProto =
+    typeof req.headers['x-forwarded-proto'] === 'string'
+      ? req.headers['x-forwarded-proto'].split(',')[0].trim()
+      : req.protocol;
+  const hostHeader = typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
+  if (
+    (forwardedProto === 'http' || forwardedProto === 'https') &&
+    hostHeader &&
+    !hostHeader.includes('/') &&
+    !hostHeader.includes('@')
+  ) {
+    return `${forwardedProto}://${hostHeader}`;
+  }
+  return undefined;
+}
+
+export function createApiApp(options: CreateApiAppOptions): express.Express {
+  const {
+    flatpakDir,
+    linuxAppImagePath,
+    runtimeMode = 'web',
+    currentVersion,
+    nativeVersion,
+    activeOverrideVersion,
+    builtinRepo,
+    onRequestRelaunch,
+  } = options;
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '64kb' }));
+
+  const updateManager = createUpdateManager({
+    runtimeMode,
+    currentVersion,
+    nativeVersion,
+    activeOverrideVersion,
+    builtinRepo,
+    onRequestRelaunch,
+  });
+
+  const resolveConfiguredAppImagePath = async (): Promise<string> => {
+    const fallbackPath = linuxAppImagePath ? path.resolve(linuxAppImagePath) : '';
+    const clientId = getConfiguredServerClientId();
+    if (!linuxAppImagePath || !clientId) {
+      return fallbackPath;
+    }
+
+    const repoRoot = path.dirname(path.resolve(linuxAppImagePath));
+    const buildScriptPath = path.join(repoRoot, 'scripts', 'build-appimage.mjs');
+    const electronBinPath = path.join(repoRoot, 'node_modules', 'electron', 'dist', 'electron');
+    const appImageToolPath = path.join(
+      repoRoot,
+      'build',
+      'tools',
+      'appimagetool-root',
+      'AppRun'
+    );
+
+    if (
+      !fs.existsSync(buildScriptPath) ||
+      !fs.existsSync(electronBinPath) ||
+      !fs.existsSync(appImageToolPath)
+    ) {
+      return fallbackPath;
+    }
+
+    const distIndexPath = path.join(repoRoot, 'dist', 'index.html');
+    const electronServerPath = path.join(repoRoot, 'src', 'server', 'electronServer.ts');
+    const electronMainPath = path.join(repoRoot, 'flatpak', 'electron-main.mjs');
+
+    const statStamp = (target: string) => {
+      try {
+        const s = fs.statSync(target);
+        return `${s.size}:${Math.trunc(s.mtimeMs)}`;
+      } catch {
+        return 'missing';
+      }
+    };
+
+    const fingerprint = [
+      clientId,
+      statStamp(distIndexPath),
+      statStamp(electronServerPath),
+      statStamp(electronMainPath),
+      statStamp(buildScriptPath),
+    ].join('|');
+
+    const cacheHash = crypto.createHash('sha256').update(fingerprint).digest('hex').slice(0, 16);
+    const cacheDir = path.join(os.tmpdir(), 'couchcast-appimage-cache');
+    const cachedAppImagePath = path.join(cacheDir, `CouchCast-x86_64-${cacheHash}.AppImage`);
+
+    if (fs.existsSync(cachedAppImagePath)) {
+      return cachedAppImagePath;
+    }
+
+    const inFlight = configuredAppImageBuilds.get(cacheHash);
+    if (inFlight) {
+      return inFlight;
+    }
+
+    const buildPromise = (async () => {
+      const stagingDir = path.join(
+        os.tmpdir(),
+        `couchcast-appimage-stage-${cacheHash}-${process.pid}`
+      );
+      try {
+        fs.mkdirSync(cacheDir, { recursive: true });
+        const args = [buildScriptPath];
+        if (fs.existsSync(distIndexPath)) {
+          args.push('--skip-vite');
+        }
+        await execFileAsync(process.execPath, args, {
+          cwd: repoRoot,
+          env: {
+            ...process.env,
+            COUCHCAST_APPIMAGE_OUT: cachedAppImagePath,
+            COUCHCAST_STAGING_DIR: stagingDir,
+            TWITCH_CLIENT_ID: clientId,
+          },
+          maxBuffer: 8 * 1024 * 1024,
+        });
+
+        // Prune older cached AppImage builds in os.tmpdir()
+        try {
+          for (const entry of fs.readdirSync(cacheDir)) {
+            if (
+              entry.startsWith('CouchCast-x86_64-') &&
+              entry.endsWith('.AppImage') &&
+              entry !== path.basename(cachedAppImagePath)
+            ) {
+              fs.rmSync(path.join(cacheDir, entry), { force: true });
+            }
+          }
+        } catch {
+          // ignore cache cleanup failures
+        }
+
+        return fs.existsSync(cachedAppImagePath) ? cachedAppImagePath : fallbackPath;
+      } catch (error: unknown) {
+        logOperationError('linux.configuredAppImageBuild', error);
+        return fallbackPath;
+      } finally {
+        fs.rmSync(stagingDir, { recursive: true, force: true });
+        configuredAppImageBuilds.delete(cacheHash);
+      }
+    })();
+
+    configuredAppImageBuilds.set(cacheHash, buildPromise);
+    return buildPromise;
+  };
+
+  if (linuxAppImagePath && getConfiguredServerClientId()) {
+    void resolveConfiguredAppImagePath();
+  }
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ status: 'ok', app: 'org.couchcast.TwitchTV' });
+  });
+
+  app.get('/api/auth/session', (req, res) => {
+    try {
+      purgeExpiredAuthState();
+      const session = getSessionFromRequest(req);
+      const clientOrigin = resolveFallbackRequestOrigin(req);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        capabilities: {
+          hasServerClientId: Boolean(getConfiguredServerClientId()),
+          redirectUri: resolveTwitchRedirectUri(process.env.APP_URL, clientOrigin),
+        },
+        authenticated: Boolean(session),
+        session: toPublicAuthSession(session),
+      });
+    } catch (error: unknown) {
+      logOperationError('api.auth.session', error);
+      res.status(500).json({ error: 'Unable to check authentication session.' });
+    }
+  });
+
+  app.post('/api/auth/twitch/device/start', async (_req, res) => {
+    purgeExpiredAuthState();
+    const resolved = resolveEffectiveClientId();
+    if (!resolved.valid) {
+      res.status(400).json({ error: resolved.error });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const form = new URLSearchParams({
+        client_id: resolved.clientId,
+        scopes: TWITCH_OAUTH_SCOPES.join(' '),
+      });
+
+      const upstream = await fetch('https://id.twitch.tv/oauth2/device', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form.toString(),
+      });
+
+      const rawBody = (await upstream.json().catch(() => ({}))) as {
+        device_code?: string;
+        user_code?: string;
+        verification_uri?: string;
+        expires_in?: number;
+        interval?: number;
+        message?: string;
+      };
+
+      if (!upstream.ok || !rawBody.device_code || !rawBody.user_code) {
+        const msg =
+          rawBody.message ||
+          `Twitch rejected the device activation request (HTTP ${upstream.status}). Ensure TWITCH_CLIENT_ID is a Public client on dev.twitch.tv.`;
+        logOperationError('api.auth.deviceStart', new Error(msg), { status: upstream.status });
+        res
+          .status(upstream.status >= 400 && upstream.status < 500 ? 400 : 502)
+          .json({ error: msg });
+        return;
+      }
+
+      const flowId = generateRandomToken(24);
+      const expiresIn = Math.max(120, Number(rawBody.expires_in) || 1800);
+      const intervalSec = Math.max(5, Number(rawBody.interval) || 5);
+      const verificationUri = 'https://www.twitch.tv/activate';
+      const verificationUriComplete =
+        rawBody.verification_uri && rawBody.verification_uri.includes('device-code=')
+          ? rawBody.verification_uri
+          : `https://www.twitch.tv/activate?public=true&device-code=${encodeURIComponent(rawBody.user_code)}`;
+
+      pendingDeviceFlows.set(flowId, {
+        flowId,
+        deviceCode: rawBody.device_code,
+        clientId: resolved.clientId,
+        expiresAt: Date.now() + expiresIn * 1000,
+        intervalSec,
+      });
+
+      const qrDataUrl = await QRCode.toDataURL(verificationUriComplete, {
+        width: 220,
+        margin: 1,
+        color: { dark: '#0B0E14', light: '#FFFFFF' },
+      });
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        flowId,
+        userCode: rawBody.user_code,
+        verificationUri,
+        verificationUriComplete,
+        qrDataUrl,
+        expiresIn,
+        intervalSec,
+      });
+    } catch (error: unknown) {
+      logOperationError('api.auth.deviceStart', error);
+      res.status(502).json({ error: 'Network error contacting Twitch device activation endpoint.' });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  app.post('/api/auth/twitch/device/poll', async (req, res) => {
+    purgeExpiredAuthState();
+    const flowId = typeof req.body?.flowId === 'string' ? req.body.flowId.trim() : '';
+    const pending = flowId ? pendingDeviceFlows.get(flowId) : undefined;
+    if (!pending) {
+      res.json({ status: 'expired', error: 'Activation code expired. Generate a new code.' });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const form = new URLSearchParams({
+        client_id: pending.clientId,
+        device_code: pending.deviceCode,
+        grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+      });
+
+      const upstream = await fetch('https://id.twitch.tv/oauth2/token', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form.toString(),
+      });
+
+      const data = (await upstream.json().catch(() => ({}))) as {
+        access_token?: string;
+        refresh_token?: string;
+        expires_in?: number;
+        scope?: string[];
+        message?: string;
+        error?: string;
+      };
+
+      if (!upstream.ok) {
+        const msg = String(data.message || data.error || '').toLowerCase();
+        if (msg.includes('authorization_pending')) {
+          res.json({ status: 'pending', intervalSec: pending.intervalSec });
+          return;
+        }
+        if (msg.includes('slow_down')) {
+          pending.intervalSec = Math.min(30, pending.intervalSec + 5);
+          res.json({ status: 'slow_down', intervalSec: pending.intervalSec });
+          return;
+        }
+        if (msg.includes('access_denied')) {
+          pendingDeviceFlows.delete(flowId);
+          res.json({ status: 'denied', error: 'Authorization was declined on Twitch.' });
+          return;
+        }
+        if (msg.includes('expired') || msg.includes('invalid device code')) {
+          pendingDeviceFlows.delete(flowId);
+          res.json({ status: 'expired', error: 'Activation code expired. Generate a new code.' });
+          return;
+        }
+        res.status(400).json({
+          status: 'error',
+          error: data.message || `Twitch polling returned HTTP ${upstream.status}.`,
+        });
+        return;
+      }
+
+      if (!data.access_token) {
+        res.status(502).json({ status: 'error', error: 'Twitch did not return an access token.' });
+        return;
+      }
+
+      const profile = await fetchTwitchUserProfile(data.access_token, pending.clientId);
+      if (!profile) {
+        res.status(502).json({
+          status: 'error',
+          error: 'Authorized on Twitch, but could not load your Twitch user profile.',
+        });
+        return;
+      }
+
+      const sessionId = generateRandomToken(32);
+      const record: OAuthSessionRecord = {
+        sessionId,
+        clientId: pending.clientId,
+        accessToken: data.access_token,
+        refreshToken: data.refresh_token || null,
+        expiresAt: Date.now() + Math.max(300, Number(data.expires_in) || 14400) * 1000,
+        scopes: Array.isArray(data.scope) ? data.scope : [...TWITCH_OAUTH_SCOPES],
+        userId: profile.userId,
+        login: profile.login,
+        displayName: profile.displayName,
+        avatarUrl: profile.avatarUrl,
+      };
+      oauthSessions.set(sessionId, record);
+      pendingDeviceFlows.delete(flowId);
+      setSessionCookie(req, res, sessionId);
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        status: 'authorized',
+        sessionToken: sessionId,
+        session: toPublicAuthSession(record),
+      });
+    } catch (error: unknown) {
+      logOperationError('api.auth.devicePoll', error);
+      res
+        .status(502)
+        .json({ status: 'error', error: 'Network error polling Twitch activation status.' });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  app.post('/api/auth/twitch/popup/url', (req, res) => {
+    try {
+      purgeExpiredAuthState();
+      const resolved = resolveEffectiveClientId();
+      if (!resolved.valid) {
+        res.status(400).json({ error: resolved.error });
+        return;
+      }
+
+      const clientOrigin =
+        typeof req.body?.clientOrigin === 'string'
+          ? req.body.clientOrigin
+          : resolveFallbackRequestOrigin(req);
+      const redirectUri = resolveTwitchRedirectUri(process.env.APP_URL, clientOrigin);
+      const { codeVerifier, codeChallenge } = generatePkcePair();
+      const state = generateRandomToken(24);
+
+      pendingPkceFlows.set(state, {
+        state,
+        codeVerifier,
+        clientId: resolved.clientId,
+        redirectUri,
+        expiresAt: Date.now() + 10 * 60 * 1000,
+      });
+
+      const params = new URLSearchParams({
+        response_type: 'code',
+        client_id: resolved.clientId,
+        redirect_uri: redirectUri,
+        scope: TWITCH_OAUTH_SCOPES.join(' '),
+        state,
+        code_challenge: codeChallenge,
+        code_challenge_method: 'S256',
+        force_verify: 'true',
+      });
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        url: `https://id.twitch.tv/oauth2/authorize?${params.toString()}`,
+        redirectUri,
+      });
+    } catch (error: unknown) {
+      logOperationError('api.auth.popupUrl', error);
+      res.status(500).json({ error: 'Unable to construct Twitch authorization URL.' });
+    }
+  });
+
+  const handleTwitchCallback = async (req: express.Request, res: express.Response) => {
+    purgeExpiredAuthState();
+    const errorParam = typeof req.query.error === 'string' ? req.query.error : '';
+    const errorDesc =
+      typeof req.query.error_description === 'string' ? req.query.error_description : '';
+    const code = typeof req.query.code === 'string' ? req.query.code : '';
+    const state = typeof req.query.state === 'string' ? req.query.state : '';
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+
+    if (errorParam) {
+      res.status(400).send(
+        buildPopupCallbackHtml({
+          type: 'COUCHCAST_TWITCH_AUTH_ERROR',
+          error: errorDesc || `Twitch returned error: ${errorParam}`,
+        })
+      );
+      return;
+    }
+
+    const pending = state ? pendingPkceFlows.get(state) : undefined;
+    if (!code || !pending) {
+      res.status(400).send(
+        buildPopupCallbackHtml({
+          type: 'COUCHCAST_TWITCH_AUTH_ERROR',
+          error: 'Invalid or expired sign-in session. Please retry from CouchCast.',
+        })
+      );
+      return;
+    }
+
+    pendingPkceFlows.delete(state);
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const form = new URLSearchParams({
+        client_id: pending.clientId,
+        code,
+        code_verifier: pending.codeVerifier,
+        grant_type: 'authorization_code',
+        redirect_uri: pending.redirectUri,
+      });
+
+      const tokenRes = await fetch('https://id.twitch.tv/oauth2/token', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form.toString(),
+      });
+
+      const tokenData = (await tokenRes.json().catch(() => ({}))) as {
+        access_token?: string;
+        refresh_token?: string;
+        expires_in?: number;
+        scope?: string[];
+        message?: string;
+      };
+
+      if (!tokenRes.ok || !tokenData.access_token) {
+        logOperationError(
+          'api.auth.popupCallback',
+          new Error(tokenData.message || `Token exchange HTTP ${tokenRes.status}`)
+        );
+        res.status(400).send(
+          buildPopupCallbackHtml({
+            type: 'COUCHCAST_TWITCH_AUTH_ERROR',
+            error:
+              tokenData.message ||
+              'Token exchange failed. Ensure the Client ID is a Public client with this callback URL registered.',
+          })
+        );
+        return;
+      }
+
+      const profile = await fetchTwitchUserProfile(tokenData.access_token, pending.clientId);
+      if (!profile) {
+        res.status(502).send(
+          buildPopupCallbackHtml({
+            type: 'COUCHCAST_TWITCH_AUTH_ERROR',
+            error: 'Signed into Twitch, but failed to load your Twitch profile.',
+          })
+        );
+        return;
+      }
+
+      const sessionId = generateRandomToken(32);
+      const record: OAuthSessionRecord = {
+        sessionId,
+        clientId: pending.clientId,
+        accessToken: tokenData.access_token,
+        refreshToken: tokenData.refresh_token || null,
+        expiresAt: Date.now() + Math.max(300, Number(tokenData.expires_in) || 14400) * 1000,
+        scopes: Array.isArray(tokenData.scope) ? tokenData.scope : [...TWITCH_OAUTH_SCOPES],
+        userId: profile.userId,
+        login: profile.login,
+        displayName: profile.displayName,
+        avatarUrl: profile.avatarUrl,
+      };
+      oauthSessions.set(sessionId, record);
+      setSessionCookie(req, res, sessionId);
+
+      res.send(
+        buildPopupCallbackHtml({
+          type: 'COUCHCAST_TWITCH_AUTH_SUCCESS',
+          sessionToken: sessionId,
+        })
+      );
+    } catch (error: unknown) {
+      logOperationError('api.auth.popupCallback', error);
+      res.status(502).send(
+        buildPopupCallbackHtml({
+          type: 'COUCHCAST_TWITCH_AUTH_ERROR',
+          error: 'Network error completing Twitch OAuth callback.',
+        })
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  app.get(['/auth/twitch/callback', '/auth/twitch/callback/'], handleTwitchCallback);
+
+  app.post('/api/auth/logout', async (req, res) => {
+    try {
+      const session = getSessionFromRequest(req);
+      if (session) {
+        oauthSessions.delete(session.sessionId);
+        void fetch('https://id.twitch.tv/oauth2/revoke', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            client_id: session.clientId,
+            token: session.accessToken,
+          }).toString(),
+        }).catch(() => {
+          // ignore best-effort revoke failures
+        });
+      }
+      clearSessionCookie(req, res);
+      res.json({ ok: true });
+    } catch (error: unknown) {
+      logOperationError('api.auth.logout', error);
+      res.status(500).json({ error: 'Unable to sign out cleanly.' });
+    }
+  });
+
+  app.get('/api/auth/irc-credentials', async (req, res) => {
+    try {
+      const session = getSessionFromRequest(req);
+      if (!session || !session.scopes.includes('chat:edit')) {
+        res.status(401).json({ error: 'Authenticated Twitch chat session required.' });
+        return;
+      }
+      const fresh = await ensureFreshSessionToken(session);
+      if (!fresh) {
+        res.status(401).json({ error: 'Twitch session expired. Please sign in again.' });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        login: session.login,
+        displayName: session.displayName,
+        oauthToken: session.accessToken,
+      });
+    } catch (error: unknown) {
+      logOperationError('api.auth.ircCredentials', error);
+      res.status(500).json({ error: 'Unable to fetch IRC credentials.' });
+    }
+  });
+
+  app.post('/api/twitch/channels/status', async (req, res) => {
+    try {
+      const logins = Array.isArray(req.body?.logins) ? (req.body.logins as string[]) : [];
+      const channels = await fetchChannelStatusesByLogins(logins);
+      res.json({ count: channels.length, channels });
+    } catch (error: unknown) {
+      logOperationError('api.twitch.channelStatuses', error);
+      res.status(500).json({ error: 'Failed to check channel live status.', channels: [] });
+    }
+  });
+
+  app.get('/api/twitch/followed', async (req, res) => {
+    try {
+      const session = getSessionFromRequest(req);
+      if (!session) {
+        res
+          .status(401)
+          .json({ error: 'Twitch OAuth sign-in required for account follows.', channels: [] });
+        return;
+      }
+      const channels = await fetchHelixFollowedStreams(session);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ count: channels.length, channels });
+    } catch (error: unknown) {
+      logOperationError('api.twitch.followed', error);
+      res.status(500).json({ error: 'Failed to fetch followed live streams.', channels: [] });
+    }
+  });
+
+  app.get('/api/twitch/live', async (_req, res) => {
+    try {
+      const channels = await fetchLiveTwitchDirectory();
+      res.json({ count: channels.length, channels });
+    } catch (error: unknown) {
+      logOperationError('api.twitch.live', error);
+      res.status(500).json({ error: 'Failed to fetch live Twitch streams.', channels: [] });
+    }
+  });
+
+  app.get('/api/twitch/hls/:login.m3u8', async (req, res) => {
+    const login = String(req.params.login || '').trim();
+    if (!CHANNEL_LOGIN_RE.test(login)) {
+      res.status(400).json({ error: 'Invalid Twitch channel login.' });
+      return;
+    }
+
+    try {
+      const result = await fetchTwitchHlsPlaylist(login);
+      if (result.status === 'offline') {
+        res.status(404).json({ error: result.error, offline: true });
+        return;
+      }
+      if (result.status !== 'ok' || !result.playlist) {
+        res.status(502).json({ error: result.error || 'Unable to fetch Twitch HLS playlist.' });
+        return;
+      }
+      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(result.playlist);
+    } catch (error: unknown) {
+      logOperationError('api.twitch.hls', error, { login });
+      res.status(500).json({ error: 'Unexpected error loading Twitch HLS stream.' });
+    }
+  });
+
+  app.get('/api/twitch/variant', async (req, res) => {
+    const rawUrl = typeof req.query.u === 'string' ? req.query.u.trim() : '';
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).json({ error: 'Invalid playlist URL.' });
+      return;
+    }
+
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.username !== '' ||
+      parsed.password !== '' ||
+      parsed.port !== '' ||
+      !/^[a-z0-9-]+\.playlist\.ttvnw\.net$/i.test(parsed.hostname) ||
+      !parsed.pathname.startsWith('/v1/playlist/')
+    ) {
+      res.status(400).json({ error: 'Disallowed upstream playlist host.' });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const upstream = await fetch(parsed.toString(), {
+        signal: controller.signal,
+        redirect: 'error',
+        headers: { 'User-Agent': 'CouchCast-Fedora-Flatpak/1.0' },
+      });
+
+      if (!upstream.ok) {
+        logOperationError('api.twitch.variant', new Error(`Variant HTTP ${upstream.status}`), {
+          host: parsed.hostname,
+        });
+        res
+          .status(upstream.status)
+          .json({ error: `Twitch variant playlist returned HTTP ${upstream.status}.` });
+        return;
+      }
+
+      const body = await upstream.text();
+      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(body);
+    } catch (error: unknown) {
+      logOperationError('api.twitch.variant', error, { host: parsed.hostname });
+      res.status(502).json({ error: 'Failed to fetch Twitch variant playlist.' });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  app.get('/api/bttv/global', async (_req, res) => {
+    try {
+      const result = await getGlobalBttvEmotes();
+      res.json({
+        source: result.live ? 'betterttv-v3' : 'bundled-fallback',
+        count: result.emotes.length,
+        emotes: result.emotes,
+      });
+    } catch (error: unknown) {
+      logOperationError('api.bttv.global', error);
+      res.status(500).json({ error: 'Failed to load global BetterTTV emotes.' });
+    }
+  });
+
+  app.get('/api/twitch/badges/:login', async (req, res) => {
+    const login = String(req.params.login || '').trim();
+    if (!CHANNEL_LOGIN_RE.test(login)) {
+      res.status(400).json({ error: 'Invalid Twitch channel login.' });
+      return;
+    }
+
+    try {
+      const result = await fetchTwitchChannelBadges(login);
+      res.json({
+        channel: login.toLowerCase(),
+        global: result.global,
+        channelBadges: result.channelBadges,
+      });
+    } catch (error: unknown) {
+      logOperationError('api.twitch.badges', error, { login });
+      res.status(500).json({ error: 'Failed to load Twitch channel badges.' });
+    }
+  });
+
+  app.get('/api/bttv/channel/:login', async (req, res) => {
+    const login = String(req.params.login || '').trim();
+    if (!CHANNEL_LOGIN_RE.test(login)) {
+      res.status(400).json({ error: 'Invalid Twitch channel login.' });
+      return;
+    }
+
+    try {
+      const result = await getChannelBttvEmotes(login);
+      res.json({
+        channel: login.toLowerCase(),
+        source: result.live ? 'betterttv-v3' : 'bundled-fallback',
+        count: result.emotes.length,
+        emotes: result.emotes,
+      });
+    } catch (error: unknown) {
+      logOperationError('api.bttv.channel', error, { login });
+      res.status(500).json({ error: 'Failed to load channel BetterTTV emotes.' });
+    }
+  });
+
+  app.get('/api/flatpak/files', (_req, res) => {
+    try {
+      const files: FlatpakManifestFile[] = [];
+      for (const spec of FLATPAK_FILE_SPECS) {
+        const content = readConfinedFlatpakFile(flatpakDir, spec.filename);
+        if (content !== null) {
+          files.push({
+            filename: spec.filename,
+            path: `flatpak/${spec.filename}`,
+            language: spec.language,
+            description: spec.description,
+            content,
+          });
+        }
+      }
+      res.json({
+        appId: 'org.couchcast.TwitchTV',
+        targetOs: 'Fedora Linux 41+ (Workstation / Silverblue / Kinoite)',
+        runtime: 'org.freedesktop.Platform 24.08',
+        files,
+      });
+    } catch (error: unknown) {
+      logOperationError('api.flatpak.files', error);
+      res.status(500).json({ error: 'Failed to read Flatpak packaging files.' });
+    }
+  });
+
+  app.get('/api/flatpak/bundle.tar', (_req, res) => {
+    try {
+      const entries = FLATPAK_FILE_SPECS.flatMap((spec) => {
+        const content = readConfinedFlatpakFile(flatpakDir, spec.filename);
+        if (content === null) return [];
+        return [
+          {
+            name: `couchcast-fedora-flatpak/flatpak/${spec.filename}`,
+            content,
+            mode: spec.mode,
+          },
+        ];
+      });
+
+      const tarBytes = createTarArchive(entries);
+      res.setHeader('Content-Type', 'application/x-tar');
+      res.setHeader('Content-Disposition', 'attachment; filename="couchcast-fedora-flatpak.tar"');
+      res.setHeader('Content-Length', String(tarBytes.byteLength));
+      res.send(Buffer.from(tarBytes));
+    } catch (error: unknown) {
+      logOperationError('api.flatpak.bundle', error);
+      res.status(500).json({ error: 'Failed to generate Fedora Flatpak tar archive.' });
+    }
+  });
+
+  const APPIMAGE_CHUNK_MAX_BYTES = 8 * 1024 * 1024;
+
+  app.get('/api/linux/status', async (_req, res) => {
+    try {
+      const resolvedAppImage = await resolveConfiguredAppImagePath();
+      const exists = Boolean(resolvedAppImage && fs.existsSync(resolvedAppImage));
+      const sizeBytes = exists ? fs.statSync(resolvedAppImage).size : null;
+      res.json({
+        available: exists,
+        filename: 'CouchCast-x86_64.AppImage',
+        sizeBytes,
+        chunkSizeBytes: APPIMAGE_CHUNK_MAX_BYTES,
+        hasConfiguredClientId: Boolean(getConfiguredServerClientId()),
+      });
+    } catch (error: unknown) {
+      logOperationError('api.linux.status', error);
+      res.status(500).json({
+        available: false,
+        filename: 'CouchCast-x86_64.AppImage',
+        sizeBytes: null,
+        chunkSizeBytes: APPIMAGE_CHUNK_MAX_BYTES,
+        hasConfiguredClientId: Boolean(getConfiguredServerClientId()),
+      });
+    }
+  });
+
+  app.get('/api/linux/chunk', async (req, res) => {
+    try {
+      const resolvedAppImage = await resolveConfiguredAppImagePath();
+      if (!resolvedAppImage || !fs.existsSync(resolvedAppImage)) {
+        res.status(404).json({
+          error: 'CouchCast-x86_64.AppImage not found. Run npm run build:appimage to generate it.',
+        });
+        return;
+      }
+
+      const stat = fs.statSync(resolvedAppImage);
+      const offset = Number(req.query.offset);
+      const requestedLength = Number(req.query.length || APPIMAGE_CHUNK_MAX_BYTES);
+
+      if (
+        !Number.isSafeInteger(offset) ||
+        offset < 0 ||
+        offset >= stat.size ||
+        !Number.isSafeInteger(requestedLength) ||
+        requestedLength < 1 ||
+        requestedLength > APPIMAGE_CHUNK_MAX_BYTES
+      ) {
+        res.status(400).json({ error: 'Invalid chunk offset or length.' });
+        return;
+      }
+
+      const end = Math.min(stat.size - 1, offset + requestedLength - 1);
+      const byteLength = end - offset + 1;
+
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Length', String(byteLength));
+      res.setHeader('Cache-Control', 'no-store');
+
+      const stream = fs.createReadStream(resolvedAppImage, { start: offset, end });
+      stream.on('error', (err) => {
+        logOperationError('api.linux.chunkStream', err, { offset, byteLength });
+        if (!res.headersSent) {
+          res.status(500).json({ error: 'Failed to read AppImage chunk.' });
+        } else {
+          res.destroy();
+        }
+      });
+      stream.pipe(res);
+    } catch (error: unknown) {
+      logOperationError('api.linux.chunk', error);
+      res.status(500).json({ error: 'Failed to serve AppImage chunk.' });
+    }
+  });
+
+  app.get('/api/linux/CouchCast-x86_64.AppImage', async (req, res) => {
+    try {
+      const resolvedAppImage = await resolveConfiguredAppImagePath();
+      if (!resolvedAppImage || !fs.existsSync(resolvedAppImage)) {
+        res.status(404).json({
+          error: 'CouchCast-x86_64.AppImage not found. Run npm run build:appimage to generate it.',
+        });
+        return;
+      }
+
+      if (req.method === 'HEAD') {
+        const stat = fs.statSync(resolvedAppImage);
+        res.setHeader('Content-Type', 'application/x-executable');
+        res.setHeader(
+          'Content-Disposition',
+          'attachment; filename="CouchCast-x86_64.AppImage"'
+        );
+        res.setHeader('Content-Length', String(stat.size));
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.status(200).end();
+        return;
+      }
+
+      res.download(resolvedAppImage, 'CouchCast-x86_64.AppImage', (err) => {
+        if (err) {
+          logOperationError('api.linux.appImageStream', err);
+        }
+      });
+    } catch (error: unknown) {
+      logOperationError('api.linux.appImageDownload', error);
+      res.status(500).json({ error: 'Failed to serve CouchCast-x86_64.AppImage.' });
+    }
+  });
+
+  app.get('/api/updates/status', (_req, res) => {
+    try {
+      res.json(updateManager.getStatus());
+    } catch (error: unknown) {
+      logOperationError('api.updates.status', error);
+      res.status(500).json({ error: 'Unable to load update status.' });
+    }
+  });
+
+  app.post('/api/updates/config', (req, res) => {
+    try {
+      const status = updateManager.setGithubRepo(req.body?.githubRepo);
+      res.json(status);
+    } catch (error: unknown) {
+      const statusCode = error instanceof UpdateManagerError ? error.statusCode : 400;
+      const message =
+        error instanceof Error ? error.message : 'Unable to save update repository settings.';
+      res.status(statusCode).json({ error: message, status: updateManager.getStatus() });
+    }
+  });
+
+  app.post('/api/updates/check', async (req, res) => {
+    try {
+      const status = await updateManager.checkForUpdates(req.body?.githubRepo);
+      res.json(status);
+    } catch (error: unknown) {
+      const statusCode = error instanceof UpdateManagerError ? error.statusCode : 502;
+      const message =
+        error instanceof Error ? error.message : 'Unable to check GitHub Releases.';
+      res.status(statusCode).json({ error: message, status: updateManager.getStatus() });
+    }
+  });
+
+  app.post('/api/updates/install', async (_req, res) => {
+    try {
+      const status = await updateManager.installLatestUpdate();
+      res.json(status);
+    } catch (error: unknown) {
+      const statusCode = error instanceof UpdateManagerError ? error.statusCode : 500;
+      const message =
+        error instanceof Error ? error.message : 'Unable to download and verify update bundle.';
+      res.status(statusCode).json({ error: message, status: updateManager.getStatus() });
+    }
+  });
+
+  app.post('/api/updates/restore', (_req, res) => {
+    try {
+      const status = updateManager.restoreBuiltinVersion();
+      res.json(status);
+    } catch (error: unknown) {
+      logOperationError('api.updates.restore', error);
+      res.status(500).json({ error: 'Unable to restore built-in AppImage version.' });
+    }
+  });
+
+  app.post('/api/updates/restart', (_req, res) => {
+    try {
+      res.json(updateManager.requestRestart());
+    } catch (error: unknown) {
+      logOperationError('api.updates.restart', error);
+      res.status(500).json({ error: 'Unable to restart CouchCast.' });
+    }
+  });
+
+  return app;
+}

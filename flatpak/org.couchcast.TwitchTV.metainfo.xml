@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.couchcast.TwitchTV</id>
+  <name>CouchCast</name>
+  <summary>10-foot Twitch TV player with 1080p60 playback and BetterTTV chat overlay</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      CouchCast is a living-room 10-foot Twitch client packaged as a sandboxed Flatpak for Fedora Linux.
+      Navigate streams effortlessly using a keyboard, TV remote, or game controller while watching
+      hardware-decoded 1080p60 video with a customizable translucent BetterTTV emote chat overlay.
+    </p>
+    <ul>
+      <li>Full 1080p60 video playback with VA-API acceleration on Wayland and X11</li>
+      <li>Real-time Twitch IRC chat overlay with Global and Channel BetterTTV emotes</li>
+      <li>D-Pad, keyboard, and Gamepad API 10-foot spatial navigation</li>
+      <li>Automatic TV screensaver inhibition during active playback</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">org.couchcast.TwitchTV.desktop</launchable>
+  <categories>
+    <category>AudioVideo</category>
+    <category>TV</category>
+  </categories>
+  <requires>
+    <display_length compare="ge">1280</display_length>
+  </requires>
+  <recommends>
+    <control>gamepad</control>
+    <control>tv-remote</control>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </recommends>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="1.0.0" date="2026-12-02">
+      <description>
+        <p>Initial Fedora Flatpak release with 1080p60 player and BetterTTV overlay support.</p>
+      </description>
+    </release>
+  </releases>
+</component>

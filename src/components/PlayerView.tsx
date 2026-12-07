@@ -1,0 +1,1412 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Heart,
+  MessageSquare,
+  PanelLeft,
+  Pause,
+  Play,
+  RefreshCw,
+  SlidersHorizontal,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import type {
+  ChatFontSize,
+  ChatLayoutMode,
+  ChatOverlaySettings,
+  SidebarSettings,
+  StreamChannel,
+  VideoQuality,
+} from '../types/twitch';
+import {
+  hasCustomOverlayGeometry,
+  isTopRightOverlayCollision,
+  MAX_OVERLAY_WIDTH_PCT,
+  MIN_OVERLAY_WIDTH_PCT,
+} from '../utils/chatOverlayGeometry';
+import {
+  resolvePlayerVerticalShortcut,
+  type SpatialDirection,
+} from '../utils/spatialNav';
+import {
+  CHAT_DELAY_STEP_SEC,
+  clampChatDelaySeconds,
+  formatChatDelayLabel,
+  MAX_CHAT_DELAY_SEC,
+  MIN_CHAT_DELAY_SEC,
+} from '../utils/chatDelayQueue';
+import {
+  clampStreamOffsetPercent,
+  MAX_STREAM_OFFSET_PCT,
+  MIN_STREAM_OFFSET_PCT,
+} from '../utils/localAccountStorage';
+import { formatViewerCount } from '../utils/bttvParser';
+import { logOperationError } from '../utils/errorLogger';
+import { useTwitchChat } from '../hooks/useTwitchChat';
+import { ChannelSidebar } from './ChannelSidebar';
+import { ChatOverlay, type ChatOverlayControls } from './ChatOverlay';
+import { HlsVideoPlayer } from './HlsVideoPlayer';
+
+export interface PlayerRemoteControls {
+  handleBack: () => void;
+  togglePlay: () => void;
+  toggleMute: () => void;
+  cycleChatMode: () => void;
+  toggleOverlaySettings: () => void;
+  toggleOsd: () => void;
+  beforeSpatialMove: (direction: SpatialDirection) => boolean;
+  beforeSpatialActivate: () => boolean;
+}
+
+interface PlayerViewProps {
+  channel: StreamChannel;
+  isFollowed: boolean;
+  signedInUser: string | null;
+  oauthSessionToken: string | null;
+  canSendIrc: boolean;
+  quality: VideoQuality;
+  chatSettings: ChatOverlaySettings;
+  pinnedChannels: StreamChannel[];
+  followedLiveChannels: StreamChannel[];
+  suggestedChannels: StreamChannel[];
+  pinnedLogins: string[];
+  followedLogins: string[];
+  sidebarSettings: SidebarSettings;
+  pinLimitNotice: string | null;
+  onSelectChannel: (channel: StreamChannel) => void;
+  onTogglePin: (login: string) => void;
+  onResizeSidebar: (widthPx: number) => void;
+  onBack: () => void;
+  onToggleFollow: (channel: StreamChannel) => void;
+  onChangeQuality: (quality: VideoQuality) => void;
+  onUpdateChatSettings: (patch: Partial<ChatOverlaySettings>) => void;
+  onRegisterRemoteControls?: (controls: PlayerRemoteControls | null) => void;
+}
+
+const QUALITY_OPTIONS: Array<{ value: VideoQuality; label: string; spec: string }> = [
+  { value: '1080p60', label: '1080p60 (Source)', spec: '1920×1080 · 60fps · VA-API' },
+  { value: '1080p30', label: '1080p30', spec: '1920×1080 · 30fps' },
+  { value: '720p60', label: '720p60', spec: '1280×720 · 60fps' },
+  { value: '480p', label: '480p', spec: '854×480 · Low Bandwidth' },
+  { value: 'auto', label: 'Auto', spec: 'Adaptive Bitrate' },
+];
+
+const CHAT_MODE_OPTIONS: Array<{ value: ChatLayoutMode; label: string; desc: string }> = [
+  { value: 'overlay', label: 'Overlay', desc: 'Translucent chat over video' },
+  { value: 'docked', label: 'Docked', desc: 'Side-by-side chat column' },
+  {
+    value: 'fullscreen-docked',
+    label: 'Fullscreen Docked',
+    desc: 'Centered fullscreen video behind docked chat',
+  },
+  { value: 'hidden', label: 'Hidden', desc: 'Full video without chat' },
+];
+
+const OSD_AUTO_HIDE_MS = 4000;
+
+function HdBadgeIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className="w-5 h-5"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.85}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="2.5" y="4.5" width="19" height="15" rx="3" />
+      <path d="M7.25 9v6M10.75 9v6M7.25 12h3.5" />
+      <path d="M13.75 9h1.6a2.4 2.4 0 0 1 2.4 2.4v1.2a2.4 2.4 0 0 1-2.4 2.4h-1.6V9Z" />
+    </svg>
+  );
+}
+
+export function PlayerView({
+  channel,
+  isFollowed,
+  signedInUser,
+  oauthSessionToken,
+  canSendIrc,
+  quality,
+  chatSettings,
+  pinnedChannels,
+  followedLiveChannels,
+  suggestedChannels,
+  pinnedLogins,
+  followedLogins,
+  sidebarSettings,
+  pinLimitNotice,
+  onSelectChannel,
+  onTogglePin,
+  onResizeSidebar,
+  onBack,
+  onToggleFollow,
+  onChangeQuality,
+  onUpdateChatSettings,
+  onRegisterRemoteControls,
+}: PlayerViewProps) {
+  const stageRef = useRef<HTMLDivElement>(null);
+  const topOsdRef = useRef<HTMLDivElement>(null);
+  const bottomOsdRef = useRef<HTMLDivElement>(null);
+  const playBtnRef = useRef<HTMLButtonElement>(null);
+  const liveSyncBtnRef = useRef<HTMLButtonElement>(null);
+  const backBtnRef = useRef<HTMLButtonElement>(null);
+  const channelsTabBtnRef = useRef<HTMLButtonElement>(null);
+  const volumeBtnRef = useRef<HTMLButtonElement>(null);
+  const chatModeBtnRef = useRef<HTMLButtonElement>(null);
+  const overlayBtnRef = useRef<HTMLButtonElement>(null);
+  const qualityBtnRef = useRef<HTMLButtonElement>(null);
+  const chatOverlayControlsRef = useRef<ChatOverlayControls | null>(null);
+  const lastDrawerRef = useRef<'channelsSidebar' | 'volume' | 'chatMode' | 'overlay' | 'quality' | null>(null);
+  const lastMousePosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [isMuted, setIsMuted] = useState(false);
+  const [volume, setVolume] = useState(80);
+  const [showOsd, setShowOsd] = useState(true);
+  const [osdActivityNonce, setOsdActivityNonce] = useState(0);
+
+  // All OSD icon popovers & left channels drawer default to closed
+  const [showChannelsSidebar, setShowChannelsSidebar] = useState(false);
+  const [showVolumeSlider, setShowVolumeSlider] = useState(false);
+  const [showChatModeMenu, setShowChatModeMenu] = useState(false);
+  const [showOverlaySettings, setShowOverlaySettings] = useState(false);
+  const [showQualityMenu, setShowQualityMenu] = useState(false);
+  const [isChatLayoutEditing, setIsChatLayoutEditing] = useState(false);
+
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [detectedRes, setDetectedRes] = useState<string | null>(null);
+  const [liveSyncNonce, setLiveSyncNonce] = useState(0);
+  const [isSyncingLive, setIsSyncingLive] = useState(false);
+
+  const hasOpenMenu =
+    showChannelsSidebar ||
+    showVolumeSlider ||
+    showChatModeMenu ||
+    showOverlaySettings ||
+    showQualityMenu;
+
+  const chatDelaySeconds = clampChatDelaySeconds(chatSettings.chatDelaySeconds);
+
+  const { messages, allEmotes, bttvCount, badgeLookup, ircState, ircAuthMode, sendLocalMessage } =
+    useTwitchChat({
+      channel,
+      enableBttvGlobal: chatSettings.enableBttvGlobal,
+      enableBttvChannel: chatSettings.enableBttvChannel,
+      chatDelaySeconds,
+      signedInUser,
+      oauthSessionToken,
+      canSendIrc,
+    });
+
+  const handleSyncToLiveEdge = useCallback(() => {
+    setIsPlaying(true);
+    setLiveSyncNonce((n) => n + 1);
+    setOsdActivityNonce((n) => n + 1);
+  }, []);
+
+  const closeAllMenus = useCallback(() => {
+    setShowChannelsSidebar(false);
+    setShowVolumeSlider(false);
+    setShowChatModeMenu(false);
+    setShowOverlaySettings(false);
+    setShowQualityMenu(false);
+  }, []);
+
+  const revealOsd = useCallback((focusTrigger = false) => {
+    setShowOsd(true);
+    setOsdActivityNonce((n) => n + 1);
+    if (focusTrigger) {
+      window.setTimeout(() => {
+        playBtnRef.current?.focus({ preventScroll: true });
+      }, 20);
+    }
+  }, []);
+
+  const hideOsd = useCallback(() => {
+    closeAllMenus();
+    lastDrawerRef.current = null;
+    setShowOsd(false);
+    const active = document.activeElement as HTMLElement | null;
+    if (
+      active &&
+      (topOsdRef.current?.contains(active) || bottomOsdRef.current?.contains(active))
+    ) {
+      active.blur();
+    }
+  }, [closeAllMenus]);
+
+  useEffect(() => {
+    setElapsedSeconds(0);
+    setDetectedRes(null);
+    closeAllMenus();
+    setShowOsd(true);
+    setOsdActivityNonce((n) => n + 1);
+  }, [channel.login, closeAllMenus]);
+
+  useEffect(() => {
+    if (!isPlaying) return;
+    const timer = window.setInterval(() => {
+      setElapsedSeconds((s) => s + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isPlaying]);
+
+  // Auto-hide stream name & transport OSD after inactivity unless a menu popover or layout editor is open
+  useEffect(() => {
+    if (!showOsd || hasOpenMenu || isChatLayoutEditing) return;
+    const timer = window.setTimeout(() => {
+      hideOsd();
+    }, OSD_AUTO_HIDE_MS);
+    return () => window.clearTimeout(timer);
+  }, [showOsd, hasOpenMenu, isChatLayoutEditing, osdActivityNonce, hideOsd]);
+
+  const cycleChatMode = () => {
+    const order: ChatLayoutMode[] = ['overlay', 'docked', 'fullscreen-docked', 'hidden'];
+    const idx = order.indexOf(chatSettings.mode);
+    const next = order[(idx + 1) % order.length];
+    onUpdateChatSettings({ mode: next });
+  };
+
+  const streamOffsetPercent = clampStreamOffsetPercent(chatSettings.streamOffsetPercent);
+  const fullscreenDockedReserveRight =
+    chatSettings.mode === 'fullscreen-docked'
+      ? `clamp(300px, ${chatSettings.widthPercent}%, 460px)`
+      : null;
+
+  const remoteStateRef = useRef({
+    showOsd,
+    showChannelsSidebar,
+    showVolumeSlider,
+    showChatModeMenu,
+    showOverlaySettings,
+    showQualityMenu,
+    onBack,
+    cycleChatMode,
+  });
+  remoteStateRef.current = {
+    showOsd,
+    showChannelsSidebar,
+    showVolumeSlider,
+    showChatModeMenu,
+    showOverlaySettings,
+    showQualityMenu,
+    onBack,
+    cycleChatMode,
+  };
+
+  // Expose remote/controller actions to App.tsx
+  useEffect(() => {
+    if (!onRegisterRemoteControls) return;
+    onRegisterRemoteControls({
+      handleBack: () => {
+        if (chatOverlayControlsRef.current?.isEditingLayout()) {
+          chatOverlayControlsRef.current.exitLayoutEdit(true);
+          return;
+        }
+        const cur = remoteStateRef.current;
+        if (cur.showChannelsSidebar) {
+          setShowChannelsSidebar(false);
+        } else if (cur.showOverlaySettings) {
+          setShowOverlaySettings(false);
+        } else if (cur.showQualityMenu) {
+          setShowQualityMenu(false);
+        } else if (cur.showChatModeMenu) {
+          setShowChatModeMenu(false);
+        } else if (cur.showVolumeSlider) {
+          setShowVolumeSlider(false);
+        } else if (cur.showOsd) {
+          hideOsd();
+        } else if (chatOverlayControlsRef.current?.isOverlayContainerFocused()) {
+          (document.activeElement as HTMLElement | null)?.blur();
+        } else {
+          cur.onBack();
+        }
+      },
+      togglePlay: () => setIsPlaying((p) => !p),
+      toggleMute: () => setIsMuted((m) => !m),
+      cycleChatMode: () => remoteStateRef.current.cycleChatMode(),
+      toggleOverlaySettings: () => {
+        revealOsd(false);
+        setShowOverlaySettings((prev) => !prev);
+        setShowChannelsSidebar(false);
+        setShowVolumeSlider(false);
+        setShowChatModeMenu(false);
+        setShowQualityMenu(false);
+      },
+      toggleOsd: () => {
+        if (remoteStateRef.current.showOsd) {
+          hideOsd();
+        } else {
+          revealOsd(true);
+        }
+      },
+      beforeSpatialMove: (direction: SpatialDirection) => {
+        const chatControls = chatOverlayControlsRef.current;
+
+        // 1. Lock D-Pad/Arrow keys to moving or resizing the chat overlay while layout editor is active
+        if (chatControls?.isEditingLayout()) {
+          return chatControls.nudgeLayout(direction);
+        }
+
+        // 2. Navigating UP inside chat:
+        //    composer (no picker) -> Pause banner (if paused) -> Whole chat overlay (if overlay mode)
+        if (direction === 'ArrowUp') {
+          if (chatControls?.isInComposerWithoutPicker()) {
+            if (chatControls.isScrollPaused() && chatControls.focusScrollPausedBtn()) {
+              return true;
+            }
+            chatControls.selectOverlayContainer();
+            return true;
+          }
+          if (chatControls?.isScrollPausedBtnFocused()) {
+            chatControls.selectOverlayContainer();
+            return true;
+          }
+          if (chatControls?.isOverlayContainerFocused()) {
+            return true;
+          }
+          if (chatControls?.isInsideChatPanel()) {
+            return false;
+          }
+          const activeEl = document.activeElement as HTMLElement | null;
+          if (
+            activeEl?.closest('[data-testid="pinned-live-pill"], [data-testid="update-restart-banner"]')
+          ) {
+            if (!remoteStateRef.current.showOsd) {
+              setShowOsd(true);
+              setOsdActivityNonce((n) => n + 1);
+            }
+            return false;
+          }
+          if (!remoteStateRef.current.showOsd) {
+            revealOsd(true);
+            return true;
+          }
+        }
+
+        // 3. Navigating DOWN from selected whole chat overlay or pause banner:
+        //    Whole chat overlay -> Pause banner (if paused) -> Chat input
+        if (direction === 'ArrowDown') {
+          if (chatControls?.isOverlayContainerFocused()) {
+            if (chatControls.isScrollPaused() && chatControls.focusScrollPausedBtn()) {
+              return true;
+            }
+            return chatControls.focusChatInput();
+          }
+          if (chatControls?.isScrollPausedBtnFocused()) {
+            return chatControls.focusChatInput();
+          }
+        }
+
+        // 4. Pressing Left from emoji icon, pause banner, or selected whole chat overlay opens OSD & focuses rightmost bottom icon
+        if (direction === 'ArrowLeft') {
+          const active = document.activeElement as HTMLElement | null;
+          if (
+            active?.closest('[data-testid="chat-emoji-toggle-btn"]') ||
+            chatControls?.isScrollPausedBtnFocused() ||
+            chatControls?.isOverlayContainerFocused()
+          ) {
+            setShowOsd(true);
+            setOsdActivityNonce((n) => n + 1);
+            window.setTimeout(() => {
+              qualityBtnRef.current?.focus({ preventScroll: true });
+            }, 30);
+            return true;
+          }
+        }
+
+        // 5. Pressing Up from left lower-bar controls goes straight to top-left Back / Channels Sidebar tab (never diagonally across to chat),
+        //    and pressing Down from top-left Back / Channels Sidebar tab returns cleanly to the lower bar.
+        const curState = remoteStateRef.current;
+        const curOpenMenu =
+          curState.showChannelsSidebar ||
+          curState.showVolumeSlider ||
+          curState.showChatModeMenu ||
+          curState.showOverlaySettings ||
+          curState.showQualityMenu;
+
+        if ((direction === 'ArrowUp' || direction === 'ArrowDown') && !curOpenMenu) {
+          const active = document.activeElement as HTMLElement | null;
+          const shortcutSource =
+            active === playBtnRef.current
+              ? ({ zone: 'bottom-left', control: 'play' } as const)
+              : active === liveSyncBtnRef.current
+                ? ({ zone: 'bottom-left', control: 'live' } as const)
+                : active === volumeBtnRef.current
+                  ? ({ zone: 'bottom-left', control: 'volume' } as const)
+                  : active === backBtnRef.current
+                    ? ({ zone: 'top-header', control: 'back' } as const)
+                    : active === channelsTabBtnRef.current
+                      ? ({ zone: 'top-header', control: 'channels-tab' } as const)
+                      : null;
+
+          if (shortcutSource) {
+            if (direction === 'ArrowDown' && shortcutSource.zone === 'top-header') {
+              const livePill = document.querySelector<HTMLElement>('[data-testid="pinned-live-pill"]');
+              if (livePill) {
+                setShowOsd(true);
+                setOsdActivityNonce((n) => n + 1);
+                try {
+                  document.documentElement.dataset.inputMode = 'remote';
+                } catch {
+                  // ignore
+                }
+                livePill.focus({ preventScroll: true });
+                return true;
+              }
+            }
+            const target = resolvePlayerVerticalShortcut(direction, shortcutSource);
+            if (target) {
+              setShowOsd(true);
+              setOsdActivityNonce((n) => n + 1);
+              const nextEl =
+                target.zone === 'top-header'
+                  ? target.control === 'back'
+                    ? backBtnRef.current
+                    : channelsTabBtnRef.current
+                  : target.control === 'play'
+                    ? playBtnRef.current
+                    : target.control === 'live'
+                      ? liveSyncBtnRef.current
+                      : volumeBtnRef.current;
+              if (nextEl) {
+                try {
+                  document.documentElement.dataset.inputMode = 'remote';
+                } catch {
+                  // ignore
+                }
+                nextEl.focus({ preventScroll: true });
+                return true;
+              }
+            }
+          }
+        }
+
+        if (remoteStateRef.current.showOsd) {
+          setOsdActivityNonce((n) => n + 1);
+        }
+        return false;
+      },
+      beforeSpatialActivate: () => {
+        const chatControls = chatOverlayControlsRef.current;
+        if (chatControls?.isEditingLayout()) {
+          chatControls.toggleLayoutSubMode();
+          return true;
+        }
+        if (chatControls?.isOverlayContainerFocused()) {
+          chatControls.enterLayoutEdit();
+          return true;
+        }
+        return false;
+      },
+    });
+    return () => onRegisterRemoteControls(null);
+  }, [onRegisterRemoteControls, hideOsd, revealOsd]);
+
+  // Auto-focus open drawers/inline chat menu and restore focus cleanly to their trigger icon when closed
+  useEffect(() => {
+    const activeDrawer = showChannelsSidebar
+      ? 'channelsSidebar'
+      : showVolumeSlider
+        ? 'volume'
+        : showChatModeMenu
+          ? 'chatMode'
+          : showOverlaySettings
+            ? 'overlay'
+            : showQualityMenu
+              ? 'quality'
+              : null;
+
+    if (activeDrawer) {
+      lastDrawerRef.current = activeDrawer;
+      const timer = window.setTimeout(() => {
+        if (activeDrawer === 'chatMode') {
+          const inlineMenu = stageRef.current?.querySelector<HTMLElement>(
+            '[data-testid="chat-mode-inline-menu"]'
+          );
+          const target =
+            inlineMenu?.querySelector<HTMLElement>('[data-tv-autofocus="true"]') ??
+            inlineMenu?.querySelector<HTMLElement>('.tv-focusable');
+          target?.focus({ preventScroll: true });
+          return;
+        }
+        const dialog = stageRef.current?.querySelector<HTMLElement>('[role="dialog"]');
+        const target =
+          dialog?.querySelector<HTMLElement>('[data-tv-autofocus="true"]') ??
+          dialog?.querySelector<HTMLElement>('.tv-focusable');
+        target?.focus({ preventScroll: true });
+      }, 20);
+      return () => window.clearTimeout(timer);
+    }
+
+    if (lastDrawerRef.current && showOsd) {
+      const prev = lastDrawerRef.current;
+      lastDrawerRef.current = null;
+      const returnBtn =
+        prev === 'channelsSidebar'
+          ? channelsTabBtnRef.current
+          : prev === 'volume'
+            ? volumeBtnRef.current
+            : prev === 'chatMode'
+              ? chatModeBtnRef.current
+              : prev === 'overlay'
+                ? overlayBtnRef.current
+                : prev === 'quality'
+                  ? qualityBtnRef.current
+                  : playBtnRef.current;
+      window.setTimeout(() => {
+        returnBtn?.focus({ preventScroll: true });
+      }, 20);
+    }
+    return undefined;
+  }, [
+    showChannelsSidebar,
+    showVolumeSlider,
+    showChatModeMenu,
+    showOverlaySettings,
+    showQualityMenu,
+    showOsd,
+  ]);
+
+  // Keyboard shortcuts & OSD activity tracking inside Watch view
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      try {
+        if (e.metaKey || e.ctrlKey || e.altKey) return;
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            (target.tagName === 'INPUT' &&
+              (target as HTMLInputElement).type !== 'range' &&
+              (target as HTMLInputElement).type !== 'checkbox'))
+        ) {
+          return;
+        }
+
+        if (remoteStateRef.current.showOsd) {
+          setOsdActivityNonce((n) => n + 1);
+        }
+
+        if (e.key === ' ') {
+          if (
+            target &&
+            (target.tagName === 'BUTTON' ||
+              (target.tagName === 'INPUT' && (target as HTMLInputElement).type === 'checkbox'))
+          ) {
+            return;
+          }
+          e.preventDefault();
+          setIsPlaying((p) => !p);
+          revealOsd(false);
+        } else if (e.key.toLowerCase() === 'm') {
+          setIsMuted((m) => !m);
+        } else if (e.key.toLowerCase() === 'c') {
+          remoteStateRef.current.cycleChatMode();
+        }
+      } catch (error: unknown) {
+        logOperationError('player.keyboardShortcut', error, { key: e.key });
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [revealOsd]);
+
+  const handleVideoViewportMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const dx = Math.abs(e.clientX - lastMousePosRef.current.x);
+    const dy = Math.abs(e.clientY - lastMousePosRef.current.y);
+    if (dx > 8 || dy > 8) {
+      lastMousePosRef.current = { x: e.clientX, y: e.clientY };
+      if (!showOsd) {
+        setShowOsd(true);
+      }
+      setOsdActivityNonce((n) => n + 1);
+    }
+  };
+
+  const handleVideoViewportClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest(
+        '[data-testid="chat-overlay-panel"], [role="dialog"], [data-testid="player-osd-top"], [data-testid="player-osd-bottom"]'
+      )
+    ) {
+      setOsdActivityNonce((n) => n + 1);
+      return;
+    }
+    if (!showOsd) {
+      revealOsd(false);
+    } else if (!hasOpenMenu) {
+      hideOsd();
+    } else {
+      closeAllMenus();
+    }
+  };
+
+  return (
+    <section
+      ref={stageRef}
+      aria-label={`Watching ${channel.displayName}`}
+      data-testid="player-stage"
+      data-chat-mode={chatSettings.mode}
+      data-quality={quality}
+      data-osd-visible={showOsd ? 'true' : 'false'}
+      data-live-sync-count={String(liveSyncNonce)}
+      className="relative flex w-full h-screen bg-[#05070B] overflow-hidden select-none"
+    >
+      {/* Main 1080p Live HLS Video Viewport */}
+      <div
+        className="relative flex-1 h-full overflow-hidden bg-black"
+        onMouseMove={handleVideoViewportMouseMove}
+        onClick={handleVideoViewportClick}
+      >
+        <HlsVideoPlayer
+          channelLogin={channel.login}
+          displayName={channel.displayName}
+          poster={channel.thumbnail}
+          quality={quality}
+          isPlaying={isPlaying}
+          isMuted={isMuted}
+          volume={volume}
+          showOsd={showOsd}
+          streamOffsetPercent={streamOffsetPercent}
+          liveSyncNonce={liveSyncNonce}
+          onLiveSyncStateChange={setIsSyncingLive}
+          onMuteChange={setIsMuted}
+          onPlaybackChange={setIsPlaying}
+          onBack={onBack}
+          onResolutionDetected={setDetectedRes}
+        />
+
+        {/* Top 10-Foot OSD Header Bar (auto-hides after inactivity; Up / Start brings it back) */}
+        <div
+          ref={topOsdRef}
+          data-testid="player-osd-top"
+          aria-hidden={!showOsd}
+          className={`absolute top-0 left-0 z-10 flex items-start justify-between gap-6 p-6 transition-opacity duration-300 ${
+            showOsd ? 'opacity-100 visible' : 'opacity-0 invisible pointer-events-none'
+          }`}
+          style={{
+            right:
+              fullscreenDockedReserveRight ??
+              (isTopRightOverlayCollision(chatSettings)
+                ? `max(324px, calc(${chatSettings.widthPercent}% + 24px))`
+                : '0px'),
+          }}
+        >
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                ref={backBtnRef}
+                type="button"
+                data-testid="player-back-btn"
+                onClick={onBack}
+                aria-label="Back to Browse"
+                title="Back to Browse"
+                className="tv-focusable inline-flex items-center justify-center w-11 h-11 rounded-lg bg-black/70 hover:bg-black/90 border border-white/15 text-white shrink-0"
+              >
+                <ArrowLeft className="w-5 h-5" aria-hidden="true" />
+              </button>
+
+              <button
+                ref={channelsTabBtnRef}
+                type="button"
+                data-testid="player-channels-tab-btn"
+                onClick={() => {
+                  setShowChannelsSidebar((prev) => !prev);
+                  setShowVolumeSlider(false);
+                  setShowChatModeMenu(false);
+                  setShowOverlaySettings(false);
+                  setShowQualityMenu(false);
+                }}
+                aria-expanded={showChannelsSidebar}
+                aria-label="Open channels sidebar"
+                title="Channels"
+                className={`tv-focusable inline-flex items-center justify-center w-11 h-11 rounded-lg border text-white shrink-0 ${
+                  showChannelsSidebar
+                    ? 'bg-[#7C5CFF] border-[#7C5CFF]'
+                    : 'bg-black/70 hover:bg-black/90 border-white/15'
+                }`}
+              >
+                <PanelLeft className="w-5 h-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="min-w-0">
+              <div className="flex items-center gap-2.5 text-xs font-mono tabular-nums text-slate-300">
+                <span className="font-semibold text-rose-400">LIVE</span>
+                <span aria-hidden="true">·</span>
+                <span>{channel.category}</span>
+                {channel.viewers > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{formatViewerCount(channel.viewers)} viewers</span>
+                  </>
+                )}
+                <span aria-hidden="true">·</span>
+                <span>{detectedRes || quality}</span>
+              </div>
+              <h1 className="text-xl lg:text-2xl font-semibold text-white truncate mt-1">
+                {channel.displayName} — {channel.title}
+              </h1>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onToggleFollow(channel)}
+            aria-label={isFollowed ? `Unfollow ${channel.displayName}` : `Follow ${channel.displayName}`}
+            className={`tv-focusable inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border text-sm font-medium whitespace-nowrap shrink-0 ${
+              isFollowed
+                ? 'bg-[#7C5CFF] border-[#7C5CFF] text-white'
+                : 'bg-black/70 hover:bg-black/90 border-white/15 text-white'
+            }`}
+          >
+            <Heart
+              className={`w-4 h-4 ${isFollowed ? 'fill-current' : ''}`}
+              aria-hidden="true"
+            />
+            {isFollowed ? 'Following' : 'Follow'}
+          </button>
+        </div>
+
+        {/* Left Channels Sidebar Drawer (opened from top-left tab icon) */}
+        {showChannelsSidebar && (
+          <div
+            className="absolute inset-0 z-30 flex bg-black/45"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setShowChannelsSidebar(false);
+              }
+            }}
+          >
+            <ChannelSidebar
+              pinnedChannels={pinnedChannels}
+              followedLiveChannels={followedLiveChannels}
+              suggestedChannels={suggestedChannels}
+              pinnedLogins={pinnedLogins}
+              followedLogins={followedLogins}
+              sidebarSettings={sidebarSettings}
+              pinLimitNotice={pinLimitNotice}
+              embeddedInPlayer
+              onClose={() => setShowChannelsSidebar(false)}
+              onSelectChannel={(ch) => {
+                onSelectChannel(ch);
+                setShowChannelsSidebar(false);
+              }}
+              onTogglePin={onTogglePin}
+              onToggleFollow={onToggleFollow}
+              onResizeWidth={onResizeSidebar}
+            />
+          </div>
+        )}
+
+        {/* Translucent Overlay Chat (when mode === 'overlay') */}
+        {chatSettings.mode === 'overlay' && (
+          <ChatOverlay
+            channelName={channel.login}
+            channelDisplayName={channel.displayName}
+            messages={messages}
+            settings={chatSettings}
+            bttvCount={bttvCount}
+            quickEmotes={allEmotes}
+            badgeLookup={badgeLookup}
+            ircState={ircState}
+            ircAuthMode={ircAuthMode}
+            osdVisible={showOsd}
+            onSendLocalMessage={sendLocalMessage}
+            onUpdateSettings={onUpdateChatSettings}
+            onRegisterControls={(controls) => {
+              chatOverlayControlsRef.current = controls;
+            }}
+            onLayoutEditChange={setIsChatLayoutEditing}
+          />
+        )}
+
+        {/* Volume Slider Popover (closed by default; opened from Volume icon) */}
+        {showOsd && showVolumeSlider && (
+          <div
+            role="dialog"
+            aria-label="Volume Controls"
+            className="absolute bottom-24 left-6 z-30 w-72 rounded-xl bg-[#11151E]/95 border border-white/15 backdrop-blur-md p-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-sm font-semibold text-white">Audio Volume</span>
+              <button
+                type="button"
+                onClick={() => setShowVolumeSlider(false)}
+                aria-label="Close volume slider"
+                className="tv-focusable p-1 rounded text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setIsMuted((m) => !m)}
+                aria-label={isMuted ? 'Unmute audio' : 'Mute audio'}
+                className="tv-focusable inline-flex items-center justify-center w-9 h-9 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-white shrink-0"
+              >
+                {isMuted || volume === 0 ? (
+                  <VolumeX className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Volume2 className="w-4 h-4" aria-hidden="true" />
+                )}
+              </button>
+
+              <label htmlFor="player-volume" className="sr-only">
+                Volume level
+              </label>
+              <input
+                id="player-volume"
+                data-tv-autofocus="true"
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={isMuted ? 0 : volume}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  setVolume(next);
+                  setIsMuted(next === 0);
+                }}
+                className="tv-focusable flex-1 accent-[#7C5CFF] rounded"
+              />
+
+              <span className="font-mono tabular-nums text-xs text-slate-300 w-9 text-right shrink-0">
+                {isMuted ? 0 : volume}%
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Overlay Settings Drawer (closed by default; opened from icon-only Sliders button) */}
+        {showOsd && showOverlaySettings && (
+          <div
+            role="dialog"
+            aria-label="Chat Overlay Settings"
+            className="absolute bottom-24 right-6 z-30 w-96 rounded-xl bg-[#11151E]/95 border border-white/15 backdrop-blur-md p-5 shadow-2xl"
+            style={
+              fullscreenDockedReserveRight
+                ? { right: `calc(${fullscreenDockedReserveRight} + 24px)` }
+                : undefined
+            }
+          >
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-base font-semibold text-white">Chat Overlay Settings</h2>
+              <button
+                type="button"
+                onClick={() => setShowOverlaySettings(false)}
+                aria-label="Close overlay settings"
+                className="tv-focusable p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="space-y-4 text-sm">
+              <div>
+                <div className="flex items-center justify-between text-slate-300 mb-1.5">
+                  <label htmlFor="chat-opacity-slider">Backdrop Opacity</label>
+                  <span className="font-mono tabular-nums text-xs text-slate-400">
+                    {chatSettings.opacity}%
+                  </span>
+                </div>
+                <input
+                  id="chat-opacity-slider"
+                  data-tv-autofocus="true"
+                  type="range"
+                  min={20}
+                  max={95}
+                  step={5}
+                  value={chatSettings.opacity}
+                  onChange={(e) => onUpdateChatSettings({ opacity: Number(e.target.value) })}
+                  className="tv-focusable w-full accent-[#7C5CFF] rounded"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between text-slate-300 mb-1.5">
+                  <label htmlFor="chat-width-slider">Overlay Width</label>
+                  <span className="font-mono tabular-nums text-xs text-slate-400">
+                    {Math.round(chatSettings.widthPercent)}%
+                  </span>
+                </div>
+                <input
+                  id="chat-width-slider"
+                  type="range"
+                  min={MIN_OVERLAY_WIDTH_PCT}
+                  max={MAX_OVERLAY_WIDTH_PCT}
+                  step={1}
+                  value={chatSettings.widthPercent}
+                  onChange={(e) => onUpdateChatSettings({ widthPercent: Number(e.target.value) })}
+                  className="tv-focusable w-full accent-[#7C5CFF] rounded"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between text-slate-300 mb-1.5">
+                  <label htmlFor="player-stream-offset-slider">Stream Position (Left / Right)</label>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono tabular-nums text-xs text-slate-400">
+                      {streamOffsetPercent === 0
+                        ? 'Centered'
+                        : streamOffsetPercent < 0
+                          ? `${Math.abs(streamOffsetPercent)}% Left`
+                          : `${streamOffsetPercent}% Right`}
+                    </span>
+                    {streamOffsetPercent !== 0 && (
+                      <button
+                        type="button"
+                        data-testid="player-stream-offset-center-btn"
+                        onClick={() => onUpdateChatSettings({ streamOffsetPercent: 0 })}
+                        className="tv-focusable px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] font-medium text-slate-200"
+                      >
+                        Center
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <input
+                  id="player-stream-offset-slider"
+                  data-testid="player-stream-offset-slider"
+                  type="range"
+                  min={MIN_STREAM_OFFSET_PCT}
+                  max={MAX_STREAM_OFFSET_PCT}
+                  step={1}
+                  value={streamOffsetPercent}
+                  onChange={(e) =>
+                    onUpdateChatSettings({
+                      streamOffsetPercent: clampStreamOffsetPercent(Number(e.target.value)),
+                    })
+                  }
+                  className="tv-focusable w-full accent-[#7C5CFF] rounded"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between text-slate-300 mb-1.5">
+                  <label htmlFor="player-chat-delay-slider">Chat Sync Delay</label>
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      data-testid="player-chat-delay-value"
+                      className="font-mono tabular-nums text-xs text-slate-300"
+                    >
+                      {formatChatDelayLabel(chatDelaySeconds)}
+                    </span>
+                    {chatDelaySeconds > 0 && (
+                      <button
+                        type="button"
+                        data-testid="player-chat-delay-reset-btn"
+                        onClick={() => onUpdateChatSettings({ chatDelaySeconds: 0 })}
+                        className="tv-focusable px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] font-medium text-slate-200"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="player-chat-delay-dec-btn"
+                    aria-label="Decrease chat delay by 1 second"
+                    onClick={() =>
+                      onUpdateChatSettings({
+                        chatDelaySeconds: clampChatDelaySeconds(chatDelaySeconds - 1),
+                      })
+                    }
+                    className="tv-focusable px-2 py-1 rounded bg-white/10 hover:bg-white/20 border border-white/10 text-xs font-mono text-slate-200 shrink-0"
+                  >
+                    -1s
+                  </button>
+                  <input
+                    id="player-chat-delay-slider"
+                    data-testid="player-chat-delay-slider"
+                    type="range"
+                    min={MIN_CHAT_DELAY_SEC}
+                    max={MAX_CHAT_DELAY_SEC}
+                    step={CHAT_DELAY_STEP_SEC}
+                    value={chatDelaySeconds}
+                    onChange={(e) =>
+                      onUpdateChatSettings({
+                        chatDelaySeconds: clampChatDelaySeconds(Number(e.target.value)),
+                      })
+                    }
+                    className="tv-focusable flex-1 accent-[#7C5CFF] rounded"
+                  />
+                  <button
+                    type="button"
+                    data-testid="player-chat-delay-inc-btn"
+                    aria-label="Increase chat delay by 1 second"
+                    onClick={() =>
+                      onUpdateChatSettings({
+                        chatDelaySeconds: clampChatDelaySeconds(chatDelaySeconds + 1),
+                      })
+                    }
+                    className="tv-focusable px-2 py-1 rounded bg-white/10 hover:bg-white/20 border border-white/10 text-xs font-mono text-slate-200 shrink-0"
+                  >
+                    +1s
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <span className="block text-slate-300 mb-1.5">10-Foot Text Scale</span>
+                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-lg bg-white/5 border border-white/10">
+                  {(['large', 'standard', 'compact'] as ChatFontSize[]).map((size) => (
+                    <button
+                      key={size}
+                      type="button"
+                      onClick={() => onUpdateChatSettings({ fontSize: size })}
+                      className={`tv-focusable py-1.5 text-xs font-medium rounded-md capitalize ${
+                        chatSettings.fontSize === size
+                          ? 'bg-[#7C5CFF] text-white'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {size}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2.5 pt-2 border-t border-white/10">
+                <label className="flex items-center justify-between cursor-pointer text-slate-200">
+                  <span>Global Emotes (BTTV · 7TV · FFZ)</span>
+                  <input
+                    type="checkbox"
+                    checked={chatSettings.enableBttvGlobal}
+                    onChange={(e) =>
+                      onUpdateChatSettings({ enableBttvGlobal: e.target.checked })
+                    }
+                    className="tv-focusable w-4 h-4 accent-[#7C5CFF] rounded"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between cursor-pointer text-slate-200">
+                  <span>Channel Emotes (BTTV · 7TV · FFZ)</span>
+                  <input
+                    type="checkbox"
+                    checked={chatSettings.enableBttvChannel}
+                    onChange={(e) =>
+                      onUpdateChatSettings({ enableBttvChannel: e.target.checked })
+                    }
+                    className="tv-focusable w-4 h-4 accent-[#7C5CFF] rounded"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between cursor-pointer text-slate-200">
+                  <span>Show Timestamps</span>
+                  <input
+                    type="checkbox"
+                    checked={chatSettings.showTimestamps}
+                    onChange={(e) =>
+                      onUpdateChatSettings({ showTimestamps: e.target.checked })
+                    }
+                    className="tv-focusable w-4 h-4 accent-[#7C5CFF] rounded"
+                  />
+                </label>
+
+                {chatSettings.mode === 'overlay' && (
+                  <div className="flex items-center gap-2 pt-2">
+                    <button
+                      type="button"
+                      data-testid="open-overlay-layout-editor-btn"
+                      onClick={() => {
+                        setShowOverlaySettings(false);
+                        chatOverlayControlsRef.current?.enterLayoutEdit();
+                      }}
+                      className="tv-focusable flex-1 px-3 py-2 rounded-lg bg-[#7C5CFF]/20 hover:bg-[#7C5CFF]/35 border border-[#7C5CFF]/40 text-xs font-medium text-white"
+                    >
+                      Move &amp; Resize Overlay
+                    </button>
+                    {hasCustomOverlayGeometry(chatSettings) && (
+                      <button
+                        type="button"
+                        data-testid="reset-overlay-geometry-btn"
+                        onClick={() =>
+                          onUpdateChatSettings({
+                            widthPercent: 28,
+                            overlayXPercent: null,
+                            overlayYPercent: null,
+                            overlayHeightPercent: null,
+                          })
+                        }
+                        className="tv-focusable px-3 py-2 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-medium text-slate-200"
+                      >
+                        Reset Box
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Quality Selector Popover (closed by default; opened from HD icon) */}
+        {showOsd && showQualityMenu && (
+          <div
+            role="dialog"
+            aria-label="Video Quality Selection"
+            className="absolute bottom-24 right-6 z-30 w-72 rounded-xl bg-[#11151E]/95 border border-white/15 backdrop-blur-md p-3 shadow-2xl"
+            style={
+              fullscreenDockedReserveRight
+                ? { right: `calc(${fullscreenDockedReserveRight} + 24px)` }
+                : undefined
+            }
+          >
+            <div className="flex items-center justify-between px-2 py-1.5 mb-1">
+              <span className="text-xs font-semibold text-slate-300">Video Resolution</span>
+              <button
+                type="button"
+                onClick={() => setShowQualityMenu(false)}
+                aria-label="Close quality selector"
+                className="tv-focusable p-1 rounded text-slate-400 hover:text-white"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="space-y-1">
+              {QUALITY_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  data-tv-autofocus={quality === opt.value ? 'true' : undefined}
+                  onClick={() => {
+                    onChangeQuality(opt.value);
+                    setShowQualityMenu(false);
+                  }}
+                  className={`tv-focusable w-full flex flex-col items-start px-3 py-2 rounded-lg text-left ${
+                    quality === opt.value
+                      ? 'bg-[#7C5CFF] text-white'
+                      : 'text-slate-200 hover:bg-white/10'
+                  }`}
+                >
+                  <span className="text-sm font-medium">{opt.label}</span>
+                  <span
+                    className={`text-[11px] font-mono ${
+                      quality === opt.value ? 'text-white/85' : 'text-slate-400'
+                    }`}
+                  >
+                    {opt.spec}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Bottom 10-Foot TV Transport Bar (icon-driven, auto-hides after inactivity) */}
+        <div
+          ref={bottomOsdRef}
+          data-testid="player-osd-bottom"
+          aria-hidden={!showOsd}
+          className={`absolute left-0 right-0 bottom-0 z-20 flex items-center justify-between gap-4 px-6 py-4 bg-gradient-to-t from-black/95 via-black/80 to-transparent transition-opacity duration-300 ${
+            showOsd ? 'opacity-100 visible' : 'opacity-0 invisible pointer-events-none'
+          }`}
+          style={fullscreenDockedReserveRight ? { right: fullscreenDockedReserveRight } : undefined}
+        >
+          {/* Left: Play/Pause + Live Low-Latency Refresh + Volume Icon + Timer */}
+          <div className="flex items-center gap-2.5">
+            <button
+              ref={playBtnRef}
+              type="button"
+              data-testid="player-play-btn"
+              data-tv-autofocus="true"
+              onClick={() => setIsPlaying((p) => !p)}
+              aria-label={isPlaying ? 'Pause stream' : 'Play stream'}
+              className="tv-focusable inline-flex items-center justify-center w-11 h-11 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-white"
+            >
+              {isPlaying ? (
+                <Pause className="w-5 h-5" aria-hidden="true" />
+              ) : (
+                <Play className="w-5 h-5 fill-current" aria-hidden="true" />
+              )}
+            </button>
+
+            <button
+              ref={liveSyncBtnRef}
+              type="button"
+              data-testid="player-live-sync-btn"
+              onClick={handleSyncToLiveEdge}
+              aria-label="Refresh stream to lowest-latency live edge"
+              title="Refresh to lowest-latency live edge"
+              className={`tv-focusable inline-flex items-center gap-2 h-11 px-3.5 rounded-lg border text-sm font-semibold whitespace-nowrap ${
+                isSyncingLive
+                  ? 'bg-rose-600/35 border-rose-400/60 text-white'
+                  : 'bg-white/10 hover:bg-white/20 border-white/15 text-white'
+              }`}
+            >
+              {isSyncingLive ? (
+                <RefreshCw className="w-3.5 h-3.5 text-rose-400 animate-spin" aria-hidden="true" />
+              ) : (
+                <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0" aria-hidden="true" />
+              )}
+              <span>Live</span>
+            </button>
+
+            <button
+              ref={volumeBtnRef}
+              type="button"
+              data-testid="volume-popover-btn"
+              onClick={() => {
+                setShowVolumeSlider((prev) => !prev);
+                setShowChatModeMenu(false);
+                setShowOverlaySettings(false);
+                setShowQualityMenu(false);
+              }}
+              aria-expanded={showVolumeSlider}
+              aria-label={`Volume (${isMuted ? 0 : volume}%)`}
+              title="Volume"
+              className={`tv-focusable inline-flex items-center justify-center w-11 h-11 rounded-lg border text-white ${
+                showVolumeSlider
+                  ? 'bg-[#7C5CFF] border-[#7C5CFF]'
+                  : 'bg-white/10 hover:bg-white/20 border-white/15'
+              }`}
+            >
+              {isMuted || volume === 0 ? (
+                <VolumeX className="w-5 h-5" aria-hidden="true" />
+              ) : (
+                <Volume2 className="w-5 h-5" aria-hidden="true" />
+              )}
+            </button>
+
+            <span className="hidden sm:inline-block font-mono tabular-nums text-xs text-slate-300 pl-2">
+              {`${String(Math.floor(elapsedSeconds / 60)).padStart(2, '0')}:${String(elapsedSeconds % 60).padStart(2, '0')}`}
+            </span>
+          </div>
+
+          {/* Right: Inline Chat Mode Menu (closed by default, opens inline in lower bar), Overlay Settings Icon, HD Quality Icon */}
+          <div className="flex items-center gap-2.5 flex-wrap justify-end">
+            <div className="flex items-center gap-1.5">
+              <button
+                ref={chatModeBtnRef}
+                type="button"
+                data-testid="chat-mode-popover-btn"
+                onClick={() => {
+                  setShowChatModeMenu((prev) => !prev);
+                  setShowVolumeSlider(false);
+                  setShowOverlaySettings(false);
+                  setShowQualityMenu(false);
+                }}
+                aria-expanded={showChatModeMenu}
+                aria-label={`Chat layout (${chatSettings.mode})`}
+                title="Chat Layout"
+                className={`tv-focusable inline-flex items-center justify-center w-11 h-11 rounded-lg border text-white ${
+                  showChatModeMenu
+                    ? 'bg-[#7C5CFF] border-[#7C5CFF]'
+                    : 'bg-white/10 hover:bg-white/20 border-white/15'
+                }`}
+              >
+                <MessageSquare className="w-5 h-5" aria-hidden="true" />
+              </button>
+
+              {showChatModeMenu && (
+                <div
+                  role="group"
+                  aria-label="Chat Layout Options"
+                  data-testid="chat-mode-inline-menu"
+                  className="flex items-center gap-1 rounded-lg bg-white/10 border border-white/15 p-1"
+                >
+                  {CHAT_MODE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      data-testid={`chat-mode-option-${opt.value}`}
+                      data-tv-autofocus={chatSettings.mode === opt.value ? 'true' : undefined}
+                      onClick={() => {
+                        onUpdateChatSettings({ mode: opt.value });
+                        setShowChatModeMenu(false);
+                      }}
+                      className={`tv-focusable px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap ${
+                        chatSettings.mode === opt.value
+                          ? 'bg-[#7C5CFF] text-white'
+                          : 'text-slate-200 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <button
+              ref={overlayBtnRef}
+              type="button"
+              data-testid="overlay-settings-btn"
+              onClick={() => {
+                setShowOverlaySettings((prev) => !prev);
+                setShowVolumeSlider(false);
+                setShowChatModeMenu(false);
+                setShowQualityMenu(false);
+              }}
+              aria-expanded={showOverlaySettings}
+              aria-label="Chat overlay settings"
+              title="Overlay Settings"
+              className={`tv-focusable inline-flex items-center justify-center w-11 h-11 rounded-lg border text-white ${
+                showOverlaySettings
+                  ? 'bg-[#7C5CFF] border-[#7C5CFF]'
+                  : 'bg-white/10 hover:bg-white/20 border-white/15'
+              }`}
+            >
+              <SlidersHorizontal className="w-5 h-5" aria-hidden="true" />
+            </button>
+
+            <button
+              ref={qualityBtnRef}
+              type="button"
+              data-testid="quality-menu-btn"
+              onClick={() => {
+                setShowQualityMenu((prev) => !prev);
+                setShowVolumeSlider(false);
+                setShowChatModeMenu(false);
+                setShowOverlaySettings(false);
+              }}
+              aria-expanded={showQualityMenu}
+              aria-label={`Video quality (${quality})`}
+              title="Video Quality"
+              className={`tv-focusable inline-flex items-center justify-center w-11 h-11 rounded-lg border text-white ${
+                showQualityMenu
+                  ? 'bg-[#7C5CFF] border-[#7C5CFF]'
+                  : 'bg-white/10 hover:bg-white/20 border-white/15'
+              }`}
+            >
+              <HdBadgeIcon />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Docked / Fullscreen Docked Side Chat Panel */}
+      {(chatSettings.mode === 'docked' || chatSettings.mode === 'fullscreen-docked') && (
+        <ChatOverlay
+          channelName={channel.login}
+          channelDisplayName={channel.displayName}
+          messages={messages}
+          settings={chatSettings}
+          bttvCount={bttvCount}
+          quickEmotes={allEmotes}
+          badgeLookup={badgeLookup}
+          ircState={ircState}
+          ircAuthMode={ircAuthMode}
+          osdVisible={showOsd}
+          onSendLocalMessage={sendLocalMessage}
+          onRegisterControls={(controls) => {
+            chatOverlayControlsRef.current = controls;
+          }}
+        />
+      )}
+    </section>
+  );
+}

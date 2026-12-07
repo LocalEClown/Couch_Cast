@@ -1,0 +1,110 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Outfit", system-ui, -apple-system, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  :root,
+  html {
+    color-scheme: dark;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  html::-webkit-scrollbar,
+  body::-webkit-scrollbar {
+    width: 0;
+    height: 0;
+    display: none;
+  }
+
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: #0b0e14;
+    color: #f1f5f9;
+    letter-spacing: 0.01em;
+    overflow-x: clip;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+}
+
+/* 10-foot TV focus styling for keyboard / D-Pad / Remote / Gamepad navigation */
+.tv-focusable {
+  scroll-margin: 88px;
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.tv-focusable:focus-visible,
+html[data-input-mode='remote'] .tv-focusable:focus {
+  outline: none;
+  box-shadow: 0 0 0 3px #7c5cff, 0 0 0 7px rgba(124, 92, 255, 0.34);
+  position: relative;
+  z-index: 15;
+}
+
+html[data-input-mode='remote'] button.tv-focusable:focus,
+html[data-input-mode='remote'] a.tv-focusable:focus {
+  transform: scale(1.02);
+}
+
+/* Hide scrollbars cleanly on horizontal tab strips */
+.tv-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.tv-no-scrollbar::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+/* Clean dark scrollbar for TV chat and code inspector panes */
+.tv-scroll {
+  color-scheme: dark;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.25) #0b0e14;
+}
+
+.tv-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.tv-scroll::-webkit-scrollbar-track {
+  background: #0b0e14;
+}
+
+.tv-scroll::-webkit-scrollbar-corner {
+  background: #0b0e14;
+}
+
+.tv-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 3px;
+}
+
+.tv-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.45);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tv-focusable {
+    transition: none;
+  }
+}

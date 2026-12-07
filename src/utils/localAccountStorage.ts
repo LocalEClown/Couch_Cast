@@ -1,0 +1,353 @@
+import { CURATED_CHANNELS, createCustomChannel } from '../data/channels';
+import type {
+  ChatOverlaySettings,
+  SidebarSettings,
+  StreamChannel,
+  VideoPreviewSettings,
+  VideoQuality,
+} from '../types/twitch';
+import { clampChatDelaySeconds } from './chatDelayQueue';
+import { logOperationError } from './errorLogger';
+
+export const MAX_PINNED_CHANNELS = 3;
+
+export const LOCAL_STORAGE_KEYS = {
+  user: 'couchcast.user.v1',
+  followed: 'couchcast.followed.v1',
+  pinned: 'couchcast.pinned.v1',
+  chatSettings: 'couchcast.chatSettings.v1',
+  quality: 'couchcast.quality.v1',
+  videoPreview: 'couchcast.videoPreview.v1',
+  sidebar: 'couchcast.sidebar.v1',
+} as const;
+
+export const MIN_STREAM_OFFSET_PCT = -35;
+export const MAX_STREAM_OFFSET_PCT = 35;
+
+export function clampStreamOffsetPercent(value: unknown): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return 0;
+  return Math.max(MIN_STREAM_OFFSET_PCT, Math.min(MAX_STREAM_OFFSET_PCT, Math.round(num)));
+}
+
+export const DEFAULT_CHAT_SETTINGS: ChatOverlaySettings = {
+  mode: 'overlay',
+  opacity: 65,
+  fontSize: 'large',
+  showTimestamps: false,
+  enableBttvGlobal: true,
+  enableBttvChannel: true,
+  widthPercent: 28,
+  overlayXPercent: null,
+  overlayYPercent: null,
+  overlayHeightPercent: null,
+  streamOffsetPercent: 0,
+  chatDelaySeconds: 0,
+};
+
+export const DEFAULT_VIDEO_PREVIEW: VideoPreviewSettings = {
+  enabled: true,
+  quality: '360p',
+};
+
+export const MIN_SIDEBAR_WIDTH = 220;
+export const MAX_SIDEBAR_WIDTH = 420;
+export const DEFAULT_SIDEBAR_WIDTH = 280;
+
+export function clampSidebarWidth(value: unknown): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return DEFAULT_SIDEBAR_WIDTH;
+  return Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, Math.round(num)));
+}
+
+export const DEFAULT_SIDEBAR_SETTINGS: SidebarSettings = {
+  showSidebar: true,
+  showPinned: true,
+  showSuggestions: true,
+  widthPx: DEFAULT_SIDEBAR_WIDTH,
+};
+
+export const DEFAULT_FOLLOWED_LOGINS = ['esl_cs', 'monstercat'];
+
+export interface LocalAccountSnapshot {
+  user: string | null;
+  followedLogins: string[];
+  pinnedLogins: string[];
+  chatSettings: ChatOverlaySettings;
+  quality: VideoQuality;
+  videoPreview: VideoPreviewSettings;
+  sidebarSettings: SidebarSettings;
+}
+
+export function getDefaultLocalSnapshot(): LocalAccountSnapshot {
+  return {
+    user: null,
+    followedLogins: [...DEFAULT_FOLLOWED_LOGINS],
+    pinnedLogins: [],
+    chatSettings: { ...DEFAULT_CHAT_SETTINGS },
+    quality: '1080p60',
+    videoPreview: { ...DEFAULT_VIDEO_PREVIEW },
+    sidebarSettings: { ...DEFAULT_SIDEBAR_SETTINGS },
+  };
+}
+
+export function togglePinnedLogin(
+  currentPinned: ReadonlyArray<string>,
+  rawLogin: string
+): { pinned: string[]; limitReached: boolean; added: boolean } {
+  const login = rawLogin.trim().toLowerCase();
+  if (!login) {
+    return { pinned: [...currentPinned], limitReached: false, added: false };
+  }
+  if (currentPinned.includes(login)) {
+    return {
+      pinned: currentPinned.filter((item) => item !== login),
+      limitReached: false,
+      added: false,
+    };
+  }
+  if (currentPinned.length >= MAX_PINNED_CHANNELS) {
+    return {
+      pinned: [...currentPinned],
+      limitReached: true,
+      added: false,
+    };
+  }
+  return {
+    pinned: [...currentPinned, login],
+    limitReached: false,
+    added: true,
+  };
+}
+
+export function partitionSidebarChannels(params: {
+  pinnedLogins: ReadonlyArray<string>;
+  followedChannels: ReadonlyArray<StreamChannel>;
+  directoryChannels: ReadonlyArray<StreamChannel>;
+  followedStatusMap: Record<string, StreamChannel>;
+  showPinned: boolean;
+}): {
+  pinned: StreamChannel[];
+  followedLive: StreamChannel[];
+  suggestions: StreamChannel[];
+} {
+  const { pinnedLogins, followedChannels, directoryChannels, followedStatusMap, showPinned } = params;
+
+  const resolveChannel = (login: string): StreamChannel => {
+    const clean = login.toLowerCase();
+    const inFollowed = followedChannels.find((c) => c.login === clean);
+    if (inFollowed) return inFollowed;
+    if (followedStatusMap[clean]) return followedStatusMap[clean];
+    const inDir = directoryChannels.find((c) => c.login === clean);
+    if (inDir) return { ...inDir, isLive: true };
+    const inCurated = CURATED_CHANNELS.find((c) => c.login === clean);
+    if (inCurated) return inCurated;
+    return createCustomChannel(clean);
+  };
+
+  const pinned = showPinned
+    ? pinnedLogins.slice(0, MAX_PINNED_CHANNELS).map(resolveChannel)
+    : [];
+  const pinnedSet = new Set(pinned.map((c) => c.login));
+
+  const followedLive = followedChannels.filter(
+    (c) => c.isLive !== false && !pinnedSet.has(c.login)
+  );
+  const followedSet = new Set(followedChannels.map((c) => c.login));
+
+  const suggestions = directoryChannels
+    .filter((c) => !followedSet.has(c.login) && !pinnedSet.has(c.login))
+    .slice(0, 6);
+
+  return { pinned, followedLive, suggestions };
+}
+
+function getSafeStorage(explicit?: Storage | null): Storage | null {
+  if (explicit) return explicit;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage;
+    }
+  } catch {
+    // ignore storage access errors
+  }
+  return null;
+}
+
+/**
+ * Loads saved CouchCast state ONLY when a Local Only account is active in storage.
+ * When no Local Only account exists, returns clean transient defaults without reading stale keys.
+ */
+export function loadLocalAccountSnapshot(explicitStorage?: Storage | null): LocalAccountSnapshot {
+  const defaults = getDefaultLocalSnapshot();
+  const storage = getSafeStorage(explicitStorage);
+  if (!storage) return defaults;
+
+  try {
+    const rawUser = storage.getItem(LOCAL_STORAGE_KEYS.user);
+    const validUser =
+      rawUser && /^[a-z0-9_]{2,25}$/i.test(rawUser.trim()) ? rawUser.trim().toLowerCase() : null;
+
+    if (!validUser) {
+      return defaults;
+    }
+
+    let followedLogins = [...DEFAULT_FOLLOWED_LOGINS];
+    const rawFollowed = storage.getItem(LOCAL_STORAGE_KEYS.followed);
+    if (rawFollowed) {
+      const parsed = JSON.parse(rawFollowed);
+      if (Array.isArray(parsed)) {
+        followedLogins = parsed.filter((item): item is string => typeof item === 'string');
+      }
+    }
+
+    let pinnedLogins: string[] = [];
+    const rawPinned = storage.getItem(LOCAL_STORAGE_KEYS.pinned);
+    if (rawPinned) {
+      const parsed = JSON.parse(rawPinned);
+      if (Array.isArray(parsed)) {
+        pinnedLogins = parsed
+          .filter((item): item is string => typeof item === 'string')
+          .slice(0, MAX_PINNED_CHANNELS);
+      }
+    }
+
+    let chatSettings = { ...DEFAULT_CHAT_SETTINGS };
+    const rawChat = storage.getItem(LOCAL_STORAGE_KEYS.chatSettings);
+    if (rawChat) {
+      const parsed = JSON.parse(rawChat) as Partial<ChatOverlaySettings>;
+      const validMode =
+        parsed.mode === 'overlay' ||
+        parsed.mode === 'docked' ||
+        parsed.mode === 'fullscreen-docked' ||
+        parsed.mode === 'hidden'
+          ? parsed.mode
+          : DEFAULT_CHAT_SETTINGS.mode;
+      chatSettings = {
+        ...DEFAULT_CHAT_SETTINGS,
+        ...parsed,
+        mode: validMode,
+        widthPercent:
+          typeof parsed.widthPercent === 'number' && Number.isFinite(parsed.widthPercent)
+            ? Math.max(18, Math.min(65, parsed.widthPercent))
+            : DEFAULT_CHAT_SETTINGS.widthPercent,
+        overlayXPercent:
+          typeof parsed.overlayXPercent === 'number' && Number.isFinite(parsed.overlayXPercent)
+            ? parsed.overlayXPercent
+            : null,
+        overlayYPercent:
+          typeof parsed.overlayYPercent === 'number' && Number.isFinite(parsed.overlayYPercent)
+            ? parsed.overlayYPercent
+            : null,
+        overlayHeightPercent:
+          typeof parsed.overlayHeightPercent === 'number' &&
+          Number.isFinite(parsed.overlayHeightPercent)
+            ? parsed.overlayHeightPercent
+            : null,
+        streamOffsetPercent: clampStreamOffsetPercent(parsed.streamOffsetPercent),
+        chatDelaySeconds: clampChatDelaySeconds(parsed.chatDelaySeconds),
+      };
+    }
+
+    let quality: VideoQuality = '1080p60';
+    const rawQuality = storage.getItem(LOCAL_STORAGE_KEYS.quality);
+    if (
+      rawQuality === '1080p60' ||
+      rawQuality === '1080p30' ||
+      rawQuality === '720p60' ||
+      rawQuality === '480p' ||
+      rawQuality === '360p' ||
+      rawQuality === 'auto'
+    ) {
+      quality = rawQuality;
+    }
+
+    let videoPreview = { ...DEFAULT_VIDEO_PREVIEW };
+    const rawPreview = storage.getItem(LOCAL_STORAGE_KEYS.videoPreview);
+    if (rawPreview) {
+      const parsed = JSON.parse(rawPreview) as Partial<VideoPreviewSettings>;
+      videoPreview = {
+        enabled:
+          typeof parsed.enabled === 'boolean' ? parsed.enabled : DEFAULT_VIDEO_PREVIEW.enabled,
+        quality: parsed.quality === '480p' ? '480p' : '360p',
+      };
+    }
+
+    let sidebarSettings = { ...DEFAULT_SIDEBAR_SETTINGS };
+    const rawSidebar = storage.getItem(LOCAL_STORAGE_KEYS.sidebar);
+    if (rawSidebar) {
+      const parsed = JSON.parse(rawSidebar) as Partial<SidebarSettings>;
+      sidebarSettings = {
+        showSidebar:
+          typeof parsed.showSidebar === 'boolean'
+            ? parsed.showSidebar
+            : DEFAULT_SIDEBAR_SETTINGS.showSidebar,
+        showPinned:
+          typeof parsed.showPinned === 'boolean'
+            ? parsed.showPinned
+            : DEFAULT_SIDEBAR_SETTINGS.showPinned,
+        showSuggestions:
+          typeof parsed.showSuggestions === 'boolean'
+            ? parsed.showSuggestions
+            : DEFAULT_SIDEBAR_SETTINGS.showSuggestions,
+        widthPx: clampSidebarWidth(parsed.widthPx),
+      };
+    }
+
+    return {
+      user: validUser,
+      followedLogins,
+      pinnedLogins,
+      chatSettings,
+      quality,
+      videoPreview,
+      sidebarSettings,
+    };
+  } catch (error: unknown) {
+    logOperationError('storage.loadLocalAccountSnapshot', error);
+    return defaults;
+  }
+}
+
+/**
+ * Saves local account preferences strictly when a Local Only account is active.
+ * If no Local Only account is active, ensures nothing is persisted locally.
+ */
+export function saveLocalAccountSnapshot(
+  snapshot: LocalAccountSnapshot,
+  explicitStorage?: Storage | null
+): void {
+  const storage = getSafeStorage(explicitStorage);
+  if (!storage) return;
+
+  try {
+    if (!snapshot.user) {
+      clearAllCouchCastStorage(storage);
+      return;
+    }
+    storage.setItem(LOCAL_STORAGE_KEYS.user, snapshot.user);
+    storage.setItem(LOCAL_STORAGE_KEYS.followed, JSON.stringify(snapshot.followedLogins));
+    storage.setItem(
+      LOCAL_STORAGE_KEYS.pinned,
+      JSON.stringify(snapshot.pinnedLogins.slice(0, MAX_PINNED_CHANNELS))
+    );
+    storage.setItem(LOCAL_STORAGE_KEYS.chatSettings, JSON.stringify(snapshot.chatSettings));
+    storage.setItem(LOCAL_STORAGE_KEYS.quality, snapshot.quality);
+    storage.setItem(LOCAL_STORAGE_KEYS.videoPreview, JSON.stringify(snapshot.videoPreview));
+    storage.setItem(LOCAL_STORAGE_KEYS.sidebar, JSON.stringify(snapshot.sidebarSettings));
+  } catch (error: unknown) {
+    logOperationError('storage.saveLocalAccountSnapshot', error);
+  }
+}
+
+export function clearAllCouchCastStorage(explicitStorage?: Storage | null): void {
+  const storage = getSafeStorage(explicitStorage);
+  if (!storage) return;
+  try {
+    for (const key of Object.values(LOCAL_STORAGE_KEYS)) {
+      storage.removeItem(key);
+    }
+  } catch (error: unknown) {
+    logOperationError('storage.clearAllCouchCastStorage', error);
+  }
+}

@@ -1,0 +1,411 @@
+import { app, BrowserWindow, powerSaveBlocker, session, shell } from 'electron';
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+app.setName('couchcast');
+const IS_CLEANUP_MODE =
+  process.argv.includes('--reset-data') || process.argv.includes('--uninstall-cleanup');
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const BUILTIN_DIST_DIR = path.resolve(__dirname, 'dist');
+const FLATPAK_DIR = fs.existsSync(path.resolve(__dirname, 'flatpak'))
+  ? path.resolve(__dirname, 'flatpak')
+  : BUILTIN_DIST_DIR;
+const BUILTIN_API_SERVER_PATH = path.resolve(__dirname, 'api-server.cjs');
+const require = createRequire(import.meta.url);
+
+function readBuiltinMeta() {
+  try {
+    const pkgPath = path.resolve(__dirname, 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      return {
+        appVersion: typeof pkg.version === 'string' ? pkg.version : '1.0.0',
+        nativeVersion: typeof pkg.nativeVersion === 'string' ? pkg.nativeVersion : '1.0.0',
+        builtinRepo:
+          typeof pkg.githubRepo === 'string' && pkg.githubRepo.trim()
+            ? pkg.githubRepo.trim()
+            : 'LocalEClown/CouchCast',
+      };
+    }
+  } catch {
+    // ignore package metadata errors
+  }
+  return { appVersion: '1.0.0', nativeVersion: '1.0.0', builtinRepo: 'LocalEClown/CouchCast' };
+}
+
+const BUILTIN_META = readBuiltinMeta();
+
+function getUpdatesPaths() {
+  const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+  const root = path.join(xdgConfig, 'couchcast', 'updates');
+  return {
+    root,
+    pointerFile: path.join(root, 'active.json'),
+    versionsDir: path.join(root, 'versions'),
+  };
+}
+
+function readUpdatePointer(pointerFile) {
+  try {
+    if (!fs.existsSync(pointerFile)) return null;
+    const raw = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+    if (!raw || typeof raw !== 'object') return null;
+    return {
+      activeVersion: typeof raw.activeVersion === 'string' ? raw.activeVersion : null,
+      pendingVersion: typeof raw.pendingVersion === 'string' ? raw.pendingVersion : null,
+      previousVersion: typeof raw.previousVersion === 'string' ? raw.previousVersion : null,
+      bootAttempts: typeof raw.bootAttempts === 'number' ? raw.bootAttempts : 0,
+      repo: typeof raw.repo === 'string' ? raw.repo : '',
+      lastRollbackReason: typeof raw.lastRollbackReason === 'string' ? raw.lastRollbackReason : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeUpdatePointer(pointerFile, root, state) {
+  try {
+    fs.mkdirSync(root, { recursive: true });
+    const tmp = `${pointerFile}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n', 'utf8');
+    fs.renameSync(tmp, pointerFile);
+  } catch (err) {
+    logElectronError('updates.writePointer', err);
+  }
+}
+
+function versionBundleIsValid(versionsDir, version) {
+  if (!version) return false;
+  const dir = path.join(versionsDir, version);
+  return (
+    fs.existsSync(path.join(dir, 'dist', 'index.html')) &&
+    fs.existsSync(path.join(dir, 'api-server.cjs'))
+  );
+}
+
+function resolveActiveBootPayload() {
+  const { root, pointerFile, versionsDir } = getUpdatesPaths();
+  const pointer = readUpdatePointer(pointerFile);
+  if (!pointer) {
+    return {
+      distDir: BUILTIN_DIST_DIR,
+      apiServerPath: BUILTIN_API_SERVER_PATH,
+      activeOverrideVersion: null,
+      pointerState: null,
+    };
+  }
+
+  let next = { ...pointer };
+
+  if (next.pendingVersion && versionBundleIsValid(versionsDir, next.pendingVersion)) {
+    next.previousVersion =
+      next.activeVersion && next.activeVersion !== next.pendingVersion
+        ? next.activeVersion
+        : next.previousVersion;
+    next.activeVersion = next.pendingVersion;
+    next.pendingVersion = null;
+    next.bootAttempts = 0;
+    next.lastRollbackReason = null;
+  }
+
+  if (next.activeVersion) {
+    if (!versionBundleIsValid(versionsDir, next.activeVersion) || next.bootAttempts >= 2) {
+      const broken = next.activeVersion;
+      const fallback =
+        next.previousVersion &&
+        next.previousVersion !== broken &&
+        versionBundleIsValid(versionsDir, next.previousVersion)
+          ? next.previousVersion
+          : null;
+      next.activeVersion = fallback;
+      next.previousVersion = null;
+      next.pendingVersion = null;
+      next.bootAttempts = 0;
+      next.lastRollbackReason = `Rolled back broken bundle v${broken}`;
+    }
+  }
+
+  if (next.activeVersion) {
+    next.bootAttempts = (next.bootAttempts || 0) + 1;
+    writeUpdatePointer(pointerFile, root, next);
+    const activeDir = path.join(versionsDir, next.activeVersion);
+    return {
+      distDir: path.join(activeDir, 'dist'),
+      apiServerPath: path.join(activeDir, 'api-server.cjs'),
+      activeOverrideVersion: next.activeVersion,
+      pointerState: next,
+    };
+  }
+
+  writeUpdatePointer(pointerFile, root, next);
+  return {
+    distDir: BUILTIN_DIST_DIR,
+    apiServerPath: BUILTIN_API_SERVER_PATH,
+    activeOverrideVersion: null,
+    pointerState: next,
+  };
+}
+
+function markBootHealthy(activeOverrideVersion) {
+  if (!activeOverrideVersion) return;
+  const { root, pointerFile } = getUpdatesPaths();
+  const pointer = readUpdatePointer(pointerFile);
+  if (!pointer) return;
+  if (pointer.activeVersion === activeOverrideVersion && pointer.bootAttempts !== 0) {
+    writeUpdatePointer(pointerFile, root, { ...pointer, bootAttempts: 0 });
+  }
+}
+
+function rollbackOverrideOnFailure(brokenVersion, err) {
+  logElectronError('updates.overrideBootFailed', err, { brokenVersion });
+  const { root, pointerFile, versionsDir } = getUpdatesPaths();
+  const pointer = readUpdatePointer(pointerFile);
+  if (!pointer) return;
+  const fallback =
+    pointer.previousVersion &&
+    pointer.previousVersion !== brokenVersion &&
+    versionBundleIsValid(versionsDir, pointer.previousVersion)
+      ? pointer.previousVersion
+      : null;
+  writeUpdatePointer(pointerFile, root, {
+    ...pointer,
+    activeVersion: fallback,
+    previousVersion: null,
+    pendingVersion: null,
+    bootAttempts: 0,
+    lastRollbackReason: `Auto-restored after bundle v${brokenVersion} failed to start`,
+  });
+}
+
+// Enable Fedora Wayland Ozone, VA-API 1080p60 hardware decode, GPU rasterization,
+// and autoplay automatically even when launched directly by double-clicking.
+app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
+app.commandLine.appendSwitch(
+  'enable-features',
+  'UseOzonePlatform,VaapiVideoDecodeLinuxGL,VaapiIgnoreDriverChecks,CanvasOopRasterization'
+);
+app.commandLine.appendSwitch('disable-features', 'UseChromeOSDirectVideoDecoder');
+app.commandLine.appendSwitch('enable-gpu-rasterization');
+app.commandLine.appendSwitch('enable-zero-copy');
+app.commandLine.appendSwitch('ignore-gpu-blocklist');
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.jpg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.json': 'application/json',
+};
+
+function logElectronError(operation, error, context) {
+  console.error(
+    `[CouchCast:Electron:${operation}]`,
+    error instanceof Error ? error.message : String(error),
+    {
+      timestamp: new Date().toISOString(),
+      ...(context ? { context } : {}),
+      ...(error instanceof Error && error.stack ? { stack: error.stack } : {}),
+    }
+  );
+}
+
+function startStaticFallbackServer(distDir) {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      try {
+        const reqPath = (req.url || '/').split('?')[0];
+        const normalized = path.normalize(reqPath === '/' ? '/index.html' : reqPath);
+        let filePath = path.resolve(distDir, `.${normalized}`);
+
+        if (!filePath.startsWith(distDir + path.sep) || !fs.existsSync(filePath)) {
+          filePath = path.join(distDir, 'index.html');
+        }
+
+        const ext = path.extname(filePath).toLowerCase();
+        const stream = fs.createReadStream(filePath);
+        stream.on('error', (err) => {
+          logElectronError('staticServer.readStream', err, { filePath });
+          if (!res.headersSent) {
+            res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+          }
+          res.end('Internal server error');
+        });
+        res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
+        stream.pipe(res);
+      } catch (error) {
+        logElectronError('staticServer.request', error, { url: req.url });
+        if (!res.headersSent) {
+          res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+        }
+        res.end('Internal server error');
+      }
+    });
+
+    server.on('error', (error) => {
+      logElectronError('staticServer.listen', error);
+      reject(error);
+    });
+
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolve({ server, port: typeof addr === 'object' && addr ? addr.port : 3000 });
+    });
+  });
+}
+
+async function startBackend(payload) {
+  const onRequestRelaunch = () => {
+    try {
+      if (localServer) {
+        localServer.close();
+        localServer = null;
+      }
+    } catch {
+      // ignore close errors
+    }
+    app.relaunch();
+    app.exit(0);
+  };
+
+  if (fs.existsSync(payload.apiServerPath)) {
+    try {
+      const mod = require(payload.apiServerPath);
+      if (typeof mod?.startElectronBackend === 'function') {
+        return await mod.startElectronBackend({
+          distDir: payload.distDir,
+          flatpakDir: FLATPAK_DIR,
+          host: '127.0.0.1',
+          port: 0,
+          currentVersion: payload.activeOverrideVersion || BUILTIN_META.appVersion,
+          nativeVersion: BUILTIN_META.nativeVersion,
+          activeOverrideVersion: payload.activeOverrideVersion,
+          builtinRepo: BUILTIN_META.builtinRepo,
+          onRequestRelaunch,
+        });
+      }
+    } catch (error) {
+      logElectronError('backend.loadApiServer', error, {
+        activeOverrideVersion: payload.activeOverrideVersion,
+      });
+      if (payload.activeOverrideVersion) {
+        rollbackOverrideOnFailure(payload.activeOverrideVersion, error);
+        return startBackend({
+          distDir: BUILTIN_DIST_DIR,
+          apiServerPath: BUILTIN_API_SERVER_PATH,
+          activeOverrideVersion: null,
+        });
+      }
+    }
+  }
+  return startStaticFallbackServer(payload.distDir);
+}
+
+let blockerId = null;
+let localServer = null;
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});
+
+app.on('will-quit', () => {
+  try {
+    if (blockerId !== null && powerSaveBlocker.isStarted(blockerId)) {
+      powerSaveBlocker.stop(blockerId);
+    }
+    if (localServer) {
+      localServer.close();
+      localServer = null;
+    }
+  } catch (error) {
+    logElectronError('app.willQuit', error);
+  }
+});
+
+app
+  .whenReady()
+  .then(async () => {
+    try {
+      if (IS_CLEANUP_MODE) {
+        await session.defaultSession.clearStorageData().catch(() => undefined);
+        await session.defaultSession.clearCache().catch(() => undefined);
+        const userDataDir = app.getPath('userData');
+        if (userDataDir && fs.existsSync(userDataDir)) {
+          fs.rmSync(userDataDir, { recursive: true, force: true });
+        }
+        console.log('[CouchCast:Electron] Cleared all saved local data and cache.');
+        app.exit(0);
+        return;
+      }
+
+      blockerId = powerSaveBlocker.start('prevent-display-sleep');
+      const bootPayload = resolveActiveBootPayload();
+      const { server, port } = await startBackend(bootPayload);
+      localServer = server;
+
+      const appOrigin = `http://127.0.0.1:${port}`;
+      const mainWindow = new BrowserWindow({
+        width: 1920,
+        height: 1080,
+        fullscreen: true,
+        autoHideMenuBar: true,
+        backgroundColor: '#0B0E14',
+        title: 'CouchCast — 10-Foot Twitch TV',
+        webPreferences: {
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+        },
+      });
+
+      mainWindow.webContents.on('before-input-event', (event, input) => {
+        if (input.type === 'keyDown' && input.key === 'F11') {
+          event.preventDefault();
+          mainWindow.setFullScreen(!mainWindow.isFullScreen());
+        }
+      });
+
+      mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+        if (url.startsWith(appOrigin) || url.startsWith('https://id.twitch.tv/')) {
+          return {
+            action: 'allow',
+            overrideBrowserWindowOptions: {
+              width: 560,
+              height: 760,
+              autoHideMenuBar: true,
+              backgroundColor: '#0B0E14',
+              webPreferences: {
+                contextIsolation: true,
+                nodeIntegration: false,
+                sandbox: true,
+              },
+            },
+          };
+        }
+        if (url.startsWith('https://')) {
+          void shell.openExternal(url).catch((err) => logElectronError('shell.openExternal', err));
+        }
+        return { action: 'deny' };
+      });
+
+      await mainWindow.loadURL(`${appOrigin}/`);
+      markBootHealthy(bootPayload.activeOverrideVersion);
+    } catch (error) {
+      logElectronError('app.startup', error);
+      app.quit();
+    }
+  })
+  .catch((error) => {
+    logElectronError('app.whenReady', error);
+    app.quit();
+  });

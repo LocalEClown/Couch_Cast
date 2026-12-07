@@ -1,0 +1,170 @@
+export type AppView = 'browse' | 'followed' | 'search' | 'login' | 'settings' | 'watch';
+
+export interface SidebarSettings {
+  showSidebar: boolean;
+  showPinned: boolean;
+  showSuggestions: boolean;
+  widthPx: number;
+}
+
+export type VideoQuality = '1080p60' | '1080p30' | '720p60' | '480p' | '360p' | 'auto';
+
+export type PreviewQuality = '360p' | '480p';
+
+export interface VideoPreviewSettings {
+  enabled: boolean;
+  quality: PreviewQuality;
+}
+
+export type ChatLayoutMode = 'overlay' | 'docked' | 'fullscreen-docked' | 'hidden';
+
+export type ChatFontSize = 'large' | 'standard' | 'compact';
+
+export type EmoteProvider = 'bttv' | '7tv' | 'ffz';
+
+export interface BttvEmote {
+  id: string;
+  code: string;
+  imageType: 'png' | 'gif' | 'webp';
+  animated?: boolean;
+  provider: EmoteProvider;
+  source: 'bttv-global' | 'bttv-channel';
+  channelName?: string;
+  author?: string;
+  url: string;
+  previewUrl?: string;
+  /** Built-in visual glyph fallback if CDN is blocked or offline */
+  fallbackColor: string;
+  fallbackLabel: string;
+}
+
+export interface StreamChannel {
+  id: string;
+  login: string;
+  displayName: string;
+  title: string;
+  category: string;
+  viewers: number;
+  resolution: VideoQuality;
+  fps: number;
+  bitrateKbps: number;
+  thumbnail: string;
+  avatarUrl?: string;
+  uptime: string;
+  accentColor: string;
+  isFeatured?: boolean;
+  isLiveDirectory?: boolean;
+  isLive?: boolean;
+  isAccountFollow?: boolean;
+  bttvCount: number;
+  sampleChat: Array<{
+    user: string;
+    color: string;
+    badges?: string[];
+    text: string;
+  }>;
+}
+
+export interface AuthCapabilities {
+  hasServerClientId: boolean;
+  redirectUri: string;
+}
+
+export interface AuthSession {
+  mode: 'anonymous' | 'local' | 'oauth';
+  login: string | null;
+  displayName: string | null;
+  userId: string | null;
+  avatarUrl: string | null;
+  scopes: string[];
+  canSendIrc: boolean;
+}
+
+export interface DevicePairingState {
+  status: 'idle' | 'requesting' | 'pending' | 'authorized' | 'expired' | 'denied' | 'error';
+  flowId: string | null;
+  userCode: string | null;
+  verificationUri: string | null;
+  verificationUriComplete: string | null;
+  qrDataUrl: string | null;
+  expiresAt: number | null;
+  intervalSec: number;
+  errorMessage: string | null;
+}
+
+export type ChatToken =
+  | { type: 'text'; value: string }
+  | { type: 'bttv'; emote: BttvEmote }
+  | {
+      type: 'twitch-emote';
+      id: string;
+      code: string;
+      url: string;
+      previewUrl?: string;
+      channelName?: string;
+    };
+
+export interface ChatMessage {
+  id: string;
+  username: string;
+  color: string;
+  badges: string[];
+  badgeVersions?: Array<{ setId: string; version: string }>;
+  rawText: string;
+  twitchEmotesTag?: string;
+  tokens: ChatToken[];
+  timestamp: string;
+  source: 'irc' | 'local' | 'system';
+}
+
+export interface ChatOverlaySettings {
+  mode: ChatLayoutMode;
+  opacity: number; // 20 - 95
+  fontSize: ChatFontSize;
+  showTimestamps: boolean;
+  enableBttvGlobal: boolean;
+  enableBttvChannel: boolean;
+  widthPercent: number; // 18 - 65
+  overlayXPercent?: number | null;
+  overlayYPercent?: number | null;
+  overlayHeightPercent?: number | null;
+  streamOffsetPercent?: number; // -35 to +35 horizontal stream shift
+  chatDelaySeconds?: number; // 0 to 30s chat delay to sync with video latency
+}
+
+export interface FlatpakManifestFile {
+  filename: string;
+  path: string;
+  language: 'yaml' | 'xml' | 'bash' | 'ini';
+  description: string;
+  content: string;
+}
+
+export interface AppUpdateStatus {
+  currentVersion: string;
+  nativeVersion: string;
+  runtimeMode: 'electron' | 'web';
+  canSelfPatch: boolean;
+  patchSource: 'builtin' | 'local-override';
+  activeOverrideVersion: string | null;
+  pendingRestartVersion: string | null;
+  previousVersion: string | null;
+  githubRepo: string;
+  envDefaultRepo: string;
+  lastCheckedAt: string | null;
+  updateAvailable: boolean;
+  latestVersion: string | null;
+  latestReleaseName: string | null;
+  releaseNotes: string | null;
+  releaseUrl: string | null;
+  bundleSizeBytes: number | null;
+  requiresNativeUpdate: boolean;
+  minNativeVersion: string | null;
+  errorMessage: string | null;
+}
+
+export interface PinnedLiveAlert {
+  channel: StreamChannel;
+  triggeredAt: number;
+}
+
