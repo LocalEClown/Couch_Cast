@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   cycleTabOrder,
+  findCrossZoneCandidate,
   findNextSpatialCandidate,
   resolvePlayerVerticalShortcut,
   type SpatialCandidate,
@@ -169,15 +170,69 @@ describe('findNextSpatialCandidate', () => {
       'side-0-pin'
     );
   });
+
+  it('stays in the aligned vertical column rather than jumping sideways to a slightly higher adjacent column', () => {
+    const colLayout: Array<SpatialCandidate<string>> = [
+      { id: 'colA-top', rect: rect(340, 100, 120, 44) },
+      { id: 'colA-below', rect: rect(340, 324, 120, 44) },
+      { id: 'colB-sideways', rect: rect(620, 204, 120, 44) },
+    ];
+    assert.equal(
+      findNextSpatialCandidate(
+        colLayout[0].rect,
+        colLayout.filter((c) => c.id !== 'colA-top'),
+        'ArrowDown'
+      ),
+      'colA-below'
+    );
+  });
+
+  it('steps across card footer buttons horizontally without letting the next tall card thumbnail hijack focus', () => {
+    const cardFooterLayout: Array<SpatialCandidate<string>> = [
+      { id: 'card0-hide', rect: rect(630, 452, 32, 32) },
+      { id: 'card1-thumb', rect: rect(690, 200, 360, 240) },
+      { id: 'card1-pin', rect: rect(860, 452, 60, 32) },
+    ];
+    assert.equal(
+      findNextSpatialCandidate(
+        cardFooterLayout[0].rect,
+        cardFooterLayout.filter((c) => c.id !== 'card0-hide'),
+        'ArrowRight'
+      ),
+      'card1-pin'
+    );
+  });
+});
+
+describe('findCrossZoneCandidate', () => {
+  it('enters Main from Sidebar smoothly even across large vertical gaps and picks the closest aligned item', () => {
+    const sidebarTop = rect(20, 140, 180, 44);
+    const mainItems: Array<SpatialCandidate<string>> = [
+      { id: 'main-watch', rect: rect(340, 480, 110, 42) },
+      { id: 'main-pin', rect: rect(520, 480, 70, 42) },
+      { id: 'main-card2', rect: rect(340, 820, 110, 42) },
+    ];
+    assert.equal(findCrossZoneCandidate(sidebarTop, mainItems, 'ArrowRight'), 'main-watch');
+  });
+
+  it('returns to the vertically closest sidebar item when pressing Left from main content', () => {
+    const mainCard = rect(340, 520, 110, 42);
+    const sidebarItems: Array<SpatialCandidate<string>> = [
+      { id: 'side-top', rect: rect(20, 140, 180, 44) },
+      { id: 'side-mid', rect: rect(20, 515, 180, 44) },
+      { id: 'side-bot', rect: rect(20, 760, 180, 44) },
+    ];
+    assert.equal(findCrossZoneCandidate(mainCard, sidebarItems, 'ArrowLeft'), 'side-mid');
+  });
 });
 
 describe('cycleTabOrder', () => {
-  it('wraps around forward and backward cleanly for LB/RB controller bumpers across 5 tabs', () => {
-    const tabs = ['browse', 'followed', 'search', 'login', 'settings'] as const;
-    assert.equal(cycleTabOrder(tabs, 'browse', 1), 'followed');
-    assert.equal(cycleTabOrder(tabs, 'followed', 1), 'search');
-    assert.equal(cycleTabOrder(tabs, 'settings', 1), 'browse');
-    assert.equal(cycleTabOrder(tabs, 'browse', -1), 'settings');
+  it('wraps around forward and backward cleanly for LB/RB controller bumpers across 5 tabs starting with Followed', () => {
+    const tabs = ['followed', 'browse', 'search', 'login', 'settings'] as const;
+    assert.equal(cycleTabOrder(tabs, 'followed', 1), 'browse');
+    assert.equal(cycleTabOrder(tabs, 'browse', 1), 'search');
+    assert.equal(cycleTabOrder(tabs, 'settings', 1), 'followed');
+    assert.equal(cycleTabOrder(tabs, 'followed', -1), 'settings');
   });
 });
 

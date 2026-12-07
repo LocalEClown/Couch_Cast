@@ -16,8 +16,13 @@ export interface SpatialCandidate<T = unknown> {
 
 /**
  * Computes the best next focusable target in a 2D living-room TV layout for D-Pad / Arrow navigation.
- * Uses strict row matching for horizontal moves (with a same-band side-column fallback for 2-column layouts),
- * and prioritizes nearby vertical rows so intervening tab bars and toolbars are never skipped.
+ *
+ * Horizontal moves strictly prioritize true same-row (Y-overlapping) neighbors first, then a tight
+ * near-row band scaled by the smaller element height (so tall cards never hijack small footer buttons),
+ * and finally an adjacent-column fallback for 2-column panels.
+ *
+ * Vertical moves prioritize same-column (X-overlapping) rows with strong perpendicular penalties so
+ * pressing Up/Down stays aligned in the current column without skipping nearby intermediate toolbars.
  */
 export function findNextSpatialCandidate<T>(
   current: RectLike,
@@ -31,8 +36,11 @@ export function findNextSpatialCandidate<T>(
   const isHorizontal = direction === 'ArrowLeft' || direction === 'ArrowRight';
 
   if (isHorizontal) {
-    let bestSameRowId: T | null = null;
-    let bestSameRowScore = Number.POSITIVE_INFINITY;
+    let bestOverlapId: T | null = null;
+    let bestOverlapScore = Number.POSITIVE_INFINITY;
+
+    let bestNearRowId: T | null = null;
+    let bestNearRowScore = Number.POSITIVE_INFINITY;
 
     let bestColumnId: T | null = null;
     let bestColumnScore = Number.POSITIVE_INFINITY;
@@ -47,41 +55,55 @@ export function findNextSpatialCandidate<T>(
       if (direction === 'ArrowRight' && cx <= curCx + EPSILON) continue;
       if (direction === 'ArrowLeft' && cx >= curCx - EPSILON) continue;
 
-      const primaryDelta =
+      const isEdgeSeparated =
         direction === 'ArrowRight'
           ? r.left >= current.right - EPSILON
-            ? r.left - current.right
-            : cx - curCx
-          : current.left >= r.right - EPSILON
-            ? current.left - r.right
-            : curCx - cx;
+          : current.left >= r.right - EPSILON;
+
+      const primaryGap = isEdgeSeparated
+        ? Math.max(0, direction === 'ArrowRight' ? r.left - current.right : current.left - r.right)
+        : Math.max(0, direction === 'ArrowRight' ? cx - curCx : curCx - cx) + 40;
 
       const yOverlap = Math.min(current.bottom, r.bottom) - Math.max(current.top, r.top);
+      const minH = Math.max(1, Math.min(current.height, r.height));
       const verticalDist = Math.abs(cy - curCy);
-      const maxRowBand = Math.max(current.height, r.height) * 0.75 + 12;
 
-      if (yOverlap > 0 || verticalDist <= maxRowBand) {
-        const secondaryPenalty = yOverlap > 0 ? verticalDist * 0.45 : verticalDist * 2.5;
+      // Tier 1: True same-row overlap on Y
+      if (yOverlap > 0) {
+        const overlapRatio = Math.min(1, yOverlap / minH);
         const score =
-          Math.max(0, primaryDelta) * 1.15 +
-          secondaryPenalty +
-          Math.hypot(cx - curCx, cy - curCy) * 0.1;
+          primaryGap * 1.0 +
+          verticalDist * 0.65 +
+          (1 - overlapRatio) * 20 +
+          Math.hypot(cx - curCx, cy - curCy) * 0.05;
 
-        if (score < bestSameRowScore) {
-          bestSameRowScore = score;
-          bestSameRowId = cand.id;
+        if (score < bestOverlapScore) {
+          bestOverlapScore = score;
+          bestOverlapId = cand.id;
         }
         continue;
       }
 
-      // Adjacent column fallback (e.g. 2-column Login or Settings panels) without jumping into unrelated headers/rows
+      // Tier 2: Tight near-row band bounded by the SMALLER item height so tall cards don't steal small row buttons
+      const verticalGap = Math.max(0, r.top > current.bottom ? r.top - current.bottom : current.top - r.bottom);
+      const tightRowBand = minH * 0.75 + 14;
+      if (verticalDist <= tightRowBand) {
+        const score = primaryGap * 1.1 + verticalGap * 2.8 + verticalDist * 0.45;
+        if (score < bestNearRowScore) {
+          bestNearRowScore = score;
+          bestNearRowId = cand.id;
+        }
+        continue;
+      }
+
+      // Tier 3: Adjacent column fallback (e.g. 2-column Login or Settings panels) without jumping into unrelated headers
       const separatedHorizontally =
         direction === 'ArrowRight'
           ? r.left >= current.right + 36
           : current.left >= r.right + 36;
 
       if (separatedHorizontally && verticalDist <= 180) {
-        const score = Math.max(0, primaryDelta) * 0.9 + verticalDist * 2.2;
+        const score = primaryGap * 0.9 + verticalDist * 2.4;
         if (score < bestColumnScore) {
           bestColumnScore = score;
           bestColumnId = cand.id;
@@ -89,10 +111,10 @@ export function findNextSpatialCandidate<T>(
       }
     }
 
-    return bestSameRowId ?? bestColumnId;
+    return bestOverlapId ?? bestNearRowId ?? bestColumnId;
   }
 
-  const pickVerticalBest = (strictVerticalEdge: boolean): T | null => {
+  const pickVerticalBest = (strictVerticalEdge: boolean, enforceCone: boolean): T | null => {
     let bestId: T | null = null;
     let bestScore = Number.POSITIVE_INFINITY;
 
@@ -120,33 +142,38 @@ export function findNextSpatialCandidate<T>(
         if (Math.abs(cy - curCy) < Math.max(10, minH * 0.55)) continue;
       }
 
-      const primaryDelta =
+      const primaryGap =
         direction === 'ArrowDown'
           ? Math.max(0, r.top >= current.bottom - EPSILON ? r.top - current.bottom : cy - curCy)
           : Math.max(0, current.top >= r.bottom - EPSILON ? current.top - r.bottom : curCy - cy);
 
       const xOverlap = Math.min(current.right, r.right) - Math.max(current.left, r.left);
-      const horizontalDist =
+      const horizontalGap =
         xOverlap > 0
           ? 0
           : cx < current.left
-            ? current.left - r.right > 0
-              ? current.left - r.right
-              : current.left - cx
-            : r.left - current.right > 0
-              ? r.left - current.right
-              : cx - current.right;
+            ? Math.max(0, current.left - r.right)
+            : Math.max(0, r.left - current.right);
+
+      if (enforceCone && xOverlap <= 0 && horizontalGap > Math.max(150, primaryGap * 2.4)) {
+        continue;
+      }
 
       const centerOffset = Math.abs(cx - curCx);
-      const hasPerpendicularOverlap = xOverlap > 0;
-      const secondaryDelta = hasPerpendicularOverlap
-        ? centerOffset * 0.28
-        : horizontalDist * 0.95 + centerOffset * 0.25;
+      const minW = Math.max(1, Math.min(current.width, r.width));
+      const overlapRatio = xOverlap > 0 ? Math.min(1, xOverlap / minW) : 0;
 
       const score =
-        primaryDelta * 1.9 +
-        secondaryDelta +
-        Math.hypot(cx - curCx, cy - curCy) * 0.08;
+        xOverlap > 0
+          ? primaryGap * 1.55 +
+            centerOffset * 0.22 +
+            (1 - overlapRatio) * 14 +
+            Math.hypot(cx - curCx, cy - curCy) * 0.05
+          : primaryGap * 1.55 +
+            horizontalGap * 2.25 +
+            centerOffset * 0.2 +
+            32 +
+            Math.hypot(cx - curCx, cy - curCy) * 0.05;
 
       if (score < bestScore) {
         bestScore = score;
@@ -157,7 +184,88 @@ export function findNextSpatialCandidate<T>(
     return bestId;
   };
 
-  return pickVerticalBest(true) ?? pickVerticalBest(false);
+  return (
+    pickVerticalBest(true, true) ??
+    pickVerticalBest(true, false) ??
+    pickVerticalBest(false, false)
+  );
+}
+
+/**
+ * Selects the best entry candidate when crossing cleanly from one landmark zone to an adjacent zone
+ * (e.g. Sidebar -> Main, Main -> Sidebar, Top of Main/Sidebar -> Header, Header -> Main).
+ */
+export function findCrossZoneCandidate<T>(
+  current: RectLike,
+  candidates: ReadonlyArray<SpatialCandidate<T>>,
+  direction: SpatialDirection
+): T | null {
+  if (candidates.length === 0) return null;
+
+  const curCx = current.left + current.width / 2;
+  const curCy = current.top + current.height / 2;
+  const isHorizontal = direction === 'ArrowLeft' || direction === 'ArrowRight';
+
+  let bestId: T | null = null;
+  let bestScore = Number.POSITIVE_INFINITY;
+
+  for (const cand of candidates) {
+    const r = cand.rect;
+    if (r.width <= 0 || r.height <= 0) continue;
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+
+    if (isHorizontal) {
+      // Entering a side zone: strongly prefer vertical alignment and the nearest entering edge
+      const yOverlap = Math.min(current.bottom, r.bottom) - Math.max(current.top, r.top);
+      const verticalGap =
+        yOverlap > 0
+          ? 0
+          : r.top > current.bottom
+            ? r.top - current.bottom
+            : current.top - r.bottom;
+      const verticalDist = Math.abs(cy - curCy);
+      const edgeDist =
+        direction === 'ArrowRight'
+          ? Math.max(0, r.left - current.right)
+          : Math.max(0, current.left - r.right);
+
+      const score =
+        (yOverlap > 0 ? 0 : verticalGap * 2.2 + 24) +
+        verticalDist * 0.85 +
+        edgeDist * 0.45;
+
+      if (score < bestScore) {
+        bestScore = score;
+        bestId = cand.id;
+      }
+    } else {
+      // Entering Header (ArrowUp) or Main/Sidebar below Header (ArrowDown): prefer nearest row + X alignment
+      const xOverlap = Math.min(current.right, r.right) - Math.max(current.left, r.left);
+      const horizontalGap =
+        xOverlap > 0
+          ? 0
+          : cx < current.left
+            ? Math.max(0, current.left - r.right)
+            : Math.max(0, r.left - current.right);
+      const centerOffset = Math.abs(cx - curCx);
+      const verticalGap =
+        direction === 'ArrowDown'
+          ? Math.max(0, r.top - current.bottom)
+          : Math.max(0, current.top - r.bottom);
+
+      const score =
+        verticalGap * 1.45 +
+        (xOverlap > 0 ? centerOffset * 0.35 : horizontalGap * 1.15 + centerOffset * 0.25 + 16);
+
+      if (score < bestScore) {
+        bestScore = score;
+        bestId = cand.id;
+      }
+    }
+  }
+
+  return bestId;
 }
 
 /**
@@ -202,4 +310,3 @@ export function resolvePlayerVerticalShortcut(
 
   return null;
 }
-

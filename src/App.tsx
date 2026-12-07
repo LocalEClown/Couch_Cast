@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Search, Settings, User } from 'lucide-react';
+import { Search, Settings } from 'lucide-react';
 import { CURATED_CHANNELS, createCustomChannel } from './data/channels';
 import type {
   AppUpdateStatus,
@@ -47,8 +47,8 @@ import { UnfollowHoldDialog } from './components/UnfollowHoldDialog';
 import { UpdateRestartBanner } from './components/UpdateRestartBanner';
 
 const BROWSE_TABS: readonly Exclude<AppView, 'watch'>[] = [
-  'browse',
   'followed',
+  'browse',
   'search',
   'login',
   'settings',
@@ -68,7 +68,7 @@ export default function App() {
     return false;
   });
 
-  const [view, setView] = useState<Exclude<AppView, 'watch'>>('browse');
+  const [view, setView] = useState<Exclude<AppView, 'watch'>>('followed');
   const [directoryChannels, setDirectoryChannels] = useState<StreamChannel[]>(CURATED_CHANNELS);
   const [playerChannel, setPlayerChannel] = useState<StreamChannel | null>(() =>
     initialAutostart ? CURATED_CHANNELS[0] : null
@@ -996,8 +996,8 @@ export default function App() {
       }
     }
 
-    if (view !== 'browse') {
-      setView('browse');
+    if (view !== 'followed') {
+      setView('followed');
     }
   }, [unfollowTarget, inspectedChannel, isFullscreenPlayer, handleLeavePlayerToPip, view]);
 
@@ -1021,7 +1021,7 @@ export default function App() {
       if (isFullscreenPlayer) {
         playerControlsRef.current?.toggleOsd();
       } else {
-        setView((prev) => (prev === 'settings' ? 'browse' : 'settings'));
+        setView((prev) => (prev === 'settings' ? 'followed' : 'settings'));
       }
     },
     onShortcutX: handleFocusSidebar,
@@ -1061,7 +1061,7 @@ export default function App() {
             if (isFullscreenPlayer) {
               playerControlsRef.current?.toggleOsd();
             } else {
-              setView((prev) => (prev === 'settings' ? 'browse' : 'settings'));
+              setView((prev) => (prev === 'settings' ? 'followed' : 'settings'));
             }
             break;
         }
@@ -1300,21 +1300,8 @@ export default function App() {
             </span>
           </div>
 
-          {/* Zone 2: Middle Tabs (Browse, Followed, Search) */}
+          {/* Zone 2: Middle Tabs (Followed, Browse, Search) */}
           <nav aria-label="Primary navigation" className="flex items-center gap-8 text-sm font-medium">
-            <button
-              type="button"
-              onClick={() => setView('browse')}
-              aria-current={view === 'browse' ? 'page' : undefined}
-              className={`tv-focusable py-1 border-b-2 whitespace-nowrap shrink-0 ${
-                view === 'browse'
-                  ? 'border-[#7C5CFF] text-white'
-                  : 'border-transparent text-slate-400 hover:text-white'
-              }`}
-            >
-              Browse
-            </button>
-
             <button
               type="button"
               onClick={() => setView('followed')}
@@ -1326,6 +1313,19 @@ export default function App() {
               }`}
             >
               Followed
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setView('browse')}
+              aria-current={view === 'browse' ? 'page' : undefined}
+              className={`tv-focusable py-1 border-b-2 whitespace-nowrap shrink-0 ${
+                view === 'browse'
+                  ? 'border-[#7C5CFF] text-white'
+                  : 'border-transparent text-slate-400 hover:text-white'
+              }`}
+            >
+              Browse
             </button>
 
             <button
@@ -1345,59 +1345,50 @@ export default function App() {
             </button>
           </nav>
 
-          {/* Zone 3: Right Utility Controls (Log In Button + Blank/Active Avatar Icon + Settings Icon) */}
+          {/* Zone 3: Right Utility Controls (Avatar when signed in, Log In button when signed out + Settings) */}
           <div className="flex items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              data-testid="nav-login-btn"
-              onClick={() => setView('login')}
-              aria-current={view === 'login' ? 'page' : undefined}
-              className={`tv-focusable px-3.5 py-2 rounded-lg text-sm font-semibold whitespace-nowrap shrink-0 max-w-[150px] truncate border ${
-                view === 'login'
-                  ? 'bg-[#7C5CFF] border-[#7C5CFF] text-white'
-                  : 'bg-white/10 hover:bg-white/16 border-white/12 text-white'
-              }`}
-            >
-              {effectiveAuthSession.login ? `@${effectiveAuthSession.login}` : 'Log In'}
-            </button>
-
-            <button
-              type="button"
-              data-testid="nav-avatar-icon"
-              onClick={() => setView('login')}
-              aria-label={
-                effectiveAuthSession.login
-                  ? `Account profile (@${effectiveAuthSession.login})`
-                  : 'User avatar (not logged in)'
-              }
-              title={
-                effectiveAuthSession.login
-                  ? `Signed in: @${effectiveAuthSession.login}`
-                  : 'Not logged in'
-              }
-              className={`tv-focusable inline-flex items-center justify-center w-10 h-10 rounded-full border shrink-0 overflow-hidden ${
-                view === 'login'
-                  ? 'border-[#7C5CFF] bg-[#7C5CFF]/20 text-white'
-                  : effectiveAuthSession.login
-                    ? 'border-[#7C5CFF]/60 bg-[#7C5CFF]/15 text-white hover:bg-[#7C5CFF]/25'
-                    : 'border-white/12 bg-white/5 text-slate-200 hover:bg-white/12 hover:text-white'
-              }`}
-            >
-              {effectiveAuthSession.avatarUrl ? (
-                <img
-                  src={effectiveAuthSession.avatarUrl}
-                  alt={`${effectiveAuthSession.displayName || effectiveAuthSession.login} avatar`}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-              ) : effectiveAuthSession.login ? (
-                <span className="w-full h-full bg-[#7C5CFF] text-white text-sm font-bold flex items-center justify-center uppercase">
-                  {effectiveAuthSession.login.slice(0, 1)}
-                </span>
-              ) : (
-                <User className="w-5 h-5" aria-hidden="true" />
-              )}
-            </button>
+            {effectiveAuthSession.login ? (
+              <button
+                type="button"
+                data-testid="nav-avatar-icon"
+                onClick={() => setView('login')}
+                aria-current={view === 'login' ? 'page' : undefined}
+                aria-label={`Account profile (@${effectiveAuthSession.login})`}
+                title={`Signed in: @${effectiveAuthSession.login}`}
+                className={`tv-focusable inline-flex items-center justify-center w-10 h-10 rounded-full border shrink-0 overflow-hidden ${
+                  view === 'login'
+                    ? 'border-[#7C5CFF] bg-[#7C5CFF]/25 text-white'
+                    : 'border-[#7C5CFF]/60 bg-[#7C5CFF]/15 text-white hover:bg-[#7C5CFF]/25'
+                }`}
+              >
+                {effectiveAuthSession.avatarUrl ? (
+                  <img
+                    src={effectiveAuthSession.avatarUrl}
+                    alt={`${effectiveAuthSession.displayName || effectiveAuthSession.login} avatar`}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <span className="w-full h-full bg-[#7C5CFF] text-white text-sm font-bold flex items-center justify-center uppercase">
+                    {effectiveAuthSession.login.slice(0, 1)}
+                  </span>
+                )}
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="nav-login-btn"
+                onClick={() => setView('login')}
+                aria-current={view === 'login' ? 'page' : undefined}
+                className={`tv-focusable px-3.5 py-2 rounded-lg text-sm font-semibold whitespace-nowrap shrink-0 border ${
+                  view === 'login'
+                    ? 'bg-[#7C5CFF] border-[#7C5CFF] text-white'
+                    : 'bg-white/10 hover:bg-white/16 border-white/12 text-white'
+                }`}
+              >
+                Log In
+              </button>
+            )}
 
             <button
               type="button"
