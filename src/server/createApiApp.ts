@@ -837,6 +837,41 @@ const oauthSessions = new Map<string, OAuthSessionRecord>();
 const pendingDeviceFlows = new Map<string, PendingDeviceFlow>();
 const pendingPkceFlows = new Map<string, PendingPkceFlow>();
 
+function getAuthSessionsFilePath(): string {
+  const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+  return path.join(xdgConfig, 'couchcast', 'auth-sessions.json');
+}
+
+function loadPersistedSessions(): void {
+  try {
+    const file = getAuthSessionsFilePath();
+    if (!fs.existsSync(file)) return;
+    const raw = fs.readFileSync(file, 'utf8');
+    const data = JSON.parse(raw);
+    if (!Array.isArray(data)) return;
+    const now = Date.now();
+    for (const item of data) {
+      if (item && item.sessionId && item.expiresAt > now) {
+        oauthSessions.set(item.sessionId, item);
+      }
+    }
+  } catch (err: unknown) {
+    logOperationError('auth.loadPersistedSessions', err);
+  }
+}
+
+function persistSessions(): void {
+  try {
+    const file = getAuthSessionsFilePath();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const now = Date.now();
+    const active = Array.from(oauthSessions.values()).filter((s) => s.expiresAt > now);
+    fs.writeFileSync(file, JSON.stringify(active, null, 2), { encoding: 'utf8', mode: 0o600 });
+  } catch (err: unknown) {
+    logOperationError('auth.persistSessions', err);
+  }
+}
+
 function getConfiguredServerClientId(): string {
   const raw = (process.env.TWITCH_CLIENT_ID || '').trim();
   const check = validateTwitchClientId(raw);
@@ -860,11 +895,21 @@ function resolveEffectiveClientId(): {
 
 function purgeExpiredAuthState() {
   const now = Date.now();
+  let changed = false;
   for (const [id, flow] of pendingDeviceFlows) {
     if (flow.expiresAt <= now) pendingDeviceFlows.delete(id);
   }
   for (const [state, flow] of pendingPkceFlows) {
     if (flow.expiresAt <= now) pendingPkceFlows.delete(state);
+  }
+  for (const [sid, session] of oauthSessions) {
+    if (session.expiresAt <= now) {
+      oauthSessions.delete(sid);
+      changed = true;
+    }
+  }
+  if (changed) {
+    persistSessions();
   }
 }
 
@@ -1285,6 +1330,7 @@ export function createApiApp(options: CreateApiAppOptions): express.Express {
     builtinRepo,
     onRequestRelaunch,
   } = options;
+  loadPersistedSessions();
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '64kb' }));
@@ -1611,6 +1657,7 @@ export function createApiApp(options: CreateApiAppOptions): express.Express {
         avatarUrl: profile.avatarUrl,
       };
       oauthSessions.set(sessionId, record);
+      persistSessions();
       pendingDeviceFlows.delete(flowId);
       setSessionCookie(req, res, sessionId);
 
@@ -1778,6 +1825,7 @@ export function createApiApp(options: CreateApiAppOptions): express.Express {
         avatarUrl: profile.avatarUrl,
       };
       oauthSessions.set(sessionId, record);
+      persistSessions();
       setSessionCookie(req, res, sessionId);
 
       res.send(
@@ -1806,6 +1854,7 @@ export function createApiApp(options: CreateApiAppOptions): express.Express {
       const session = getSessionFromRequest(req);
       if (session) {
         oauthSessions.delete(session.sessionId);
+        persistSessions();
         void fetch('https://id.twitch.tv/oauth2/revoke', {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },

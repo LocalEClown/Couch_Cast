@@ -117,6 +117,11 @@ async function fetchAllowlistedBytes(
 
       if (!res.ok) {
         if (res.status === 401) {
+          if (githubToken) {
+            // Token in environment was rejected or not authorized for this repo.
+            // Retry without token since public repositories do not require authentication:
+            return await fetchAllowlistedBytes(rawUrl, maxBytes, accept, '');
+          }
           throw new UpdateManagerError(
             'GitHub token was rejected. Check COUCHCAST_GITHUB_TOKEN permissions (Contents: Read-only).',
             401
@@ -307,13 +312,50 @@ export function createUpdateManager(options: UpdateManagerOptions) {
     const hasToken = Boolean(githubToken);
     const releaseApiUrl = `https://api.github.com/repos/${repo}/releases/latest`;
     try {
-      const rawBuf = await fetchAllowlistedBytes(
-        releaseApiUrl,
-        MAX_RELEASE_METADATA_BYTES,
-        'application/vnd.github+json',
-        githubToken
-      );
-      const release = JSON.parse(rawBuf.toString('utf8')) as GitHubReleaseLike;
+      let release: GitHubReleaseLike | null = null;
+      try {
+        const rawBuf = await fetchAllowlistedBytes(
+          releaseApiUrl,
+          MAX_RELEASE_METADATA_BYTES,
+          'application/vnd.github+json',
+          githubToken
+        );
+        release = JSON.parse(rawBuf.toString('utf8')) as GitHubReleaseLike;
+      } catch (err: unknown) {
+        if (err instanceof UpdateManagerError && err.statusCode === 404) {
+          // Check if any releases exist in the repository (e.g. pre-releases or tags without 'latest' tag)
+          const listApiUrl = `https://api.github.com/repos/${repo}/releases?per_page=5`;
+          try {
+            const listBuf = await fetchAllowlistedBytes(
+              listApiUrl,
+              MAX_RELEASE_METADATA_BYTES,
+              'application/vnd.github+json',
+              githubToken
+            );
+            const list = JSON.parse(listBuf.toString('utf8'));
+            if (Array.isArray(list) && list.length > 0) {
+              const candidate =
+                list.find((r: { draft?: boolean; tag_name?: string; name?: string }) => !r.draft) ||
+                list[0];
+              if (candidate) {
+                release = candidate as GitHubReleaseLike;
+              }
+            }
+          } catch {
+            // ignore list error and report specific 404
+          }
+
+          if (!release) {
+            throw new UpdateManagerError(
+              `No GitHub release found for "${repo}". To enable updates, create a Release on GitHub or push your code so GitHub Actions can build the release bundle.`,
+              404
+            );
+          }
+        } else {
+          throw err;
+        }
+      }
+
       const latestVersion = normalizeVersionTag(release.tag_name || release.name || '');
       if (!parseSemver(latestVersion)) {
         throw new UpdateManagerError(

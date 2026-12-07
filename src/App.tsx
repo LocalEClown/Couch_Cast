@@ -25,6 +25,7 @@ import {
   clampSidebarWidth,
   clearAllCouchCastStorage,
   getDefaultLocalSnapshot,
+  LOCAL_STORAGE_KEYS,
   loadLocalAccountSnapshot,
   partitionSidebarChannels,
   saveLocalAccountSnapshot,
@@ -82,8 +83,10 @@ export default function App() {
   );
   const [signedInUser, setSignedInUser] = useState<string | null>(initialSnapshot.user);
 
-  // Server-backed OAuth state (opaque session token kept strictly in JS memory, never localStorage)
-  const [oauthSessionToken, setOauthSessionToken] = useState<string | null>(null);
+  // Server-backed OAuth state (opaque session token restored from persistent storage)
+  const [oauthSessionToken, setOauthSessionToken] = useState<string | null>(
+    initialSnapshot.sessionToken || null
+  );
   const [oauthSession, setOauthSession] = useState<AuthSession | null>(null);
   const [authCapabilities, setAuthCapabilities] = useState<AuthCapabilities>(() => ({
     hasServerClientId: false,
@@ -150,6 +153,9 @@ export default function App() {
         }
         if (data.authenticated && data.session?.mode === 'oauth') {
           setOauthSession(data.session);
+          if (data.session.login) {
+            setSignedInUser(data.session.login);
+          }
         } else {
           setOauthSession(null);
         }
@@ -161,8 +167,8 @@ export default function App() {
   );
 
   useEffect(() => {
-    void refreshAuthSession();
-  }, [refreshAuthSession]);
+    void refreshAuthSession(initialSnapshot.sessionToken || null);
+  }, [refreshAuthSession, initialSnapshot.sessionToken]);
 
   // Load real currently-live Twitch streams for instant 1080p60 HLS playback and refresh every 60s
   useEffect(() => {
@@ -505,25 +511,24 @@ export default function App() {
     }
   }, [sidebarSettings.widthPx]);
 
-  // Persist state strictly and ONLY when using a Local Only account.
-  // Anonymous browsing and Twitch OAuth sessions never write saved info to localStorage.
+  // Persist user preferences, chat overlay customization, and account session to storage
   useEffect(() => {
-    if (signedInUser && oauthSession?.mode !== 'oauth') {
-      saveLocalAccountSnapshot({
-        user: signedInUser,
-        followedLogins,
-        pinnedLogins,
-        chatSettings,
-        quality,
-        videoPreview,
-        sidebarSettings,
-      });
-    } else {
-      clearAllCouchCastStorage();
-    }
+    saveLocalAccountSnapshot({
+      user: signedInUser || oauthSession?.login || null,
+      authMode: oauthSession?.mode === 'oauth' ? 'oauth' : signedInUser ? 'local' : 'anonymous',
+      sessionToken: oauthSessionToken,
+      followedLogins,
+      pinnedLogins,
+      chatSettings,
+      quality,
+      videoPreview,
+      sidebarSettings,
+    });
   }, [
     signedInUser,
     oauthSession?.mode,
+    oauthSession?.login,
+    oauthSessionToken,
     followedLogins,
     pinnedLogins,
     chatSettings,
@@ -799,12 +804,14 @@ export default function App() {
 
   const handleOAuthSignInSuccess = useCallback(
     async (sessionToken: string | null, session?: AuthSession) => {
-      setSignedInUser(null);
       if (sessionToken) {
         setOauthSessionToken(sessionToken);
       }
       if (session?.mode === 'oauth') {
         setOauthSession(session);
+        if (session.login) {
+          setSignedInUser(session.login);
+        }
       } else {
         await refreshAuthSession(sessionToken);
       }
@@ -828,7 +835,13 @@ export default function App() {
       setOauthSession(null);
       setAccountFollowedChannels([]);
       setSignedInUser(null);
-      clearAllCouchCastStorage();
+      try {
+        window.localStorage.removeItem(LOCAL_STORAGE_KEYS.user);
+        window.localStorage.removeItem(LOCAL_STORAGE_KEYS.authMode);
+        window.localStorage.removeItem(LOCAL_STORAGE_KEYS.sessionToken);
+      } catch {
+        // ignore storage errors
+      }
     }
   }, [oauthSession?.mode, oauthSessionToken]);
 

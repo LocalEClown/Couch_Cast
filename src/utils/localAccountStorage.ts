@@ -17,6 +17,8 @@ export const MAX_PINNED_CHANNELS = 3;
 
 export const LOCAL_STORAGE_KEYS = {
   user: 'couchcast.user.v1',
+  authMode: 'couchcast.authMode.v1',
+  sessionToken: 'couchcast.sessionToken.v1',
   followed: 'couchcast.followed.v1',
   pinned: 'couchcast.pinned.v1',
   chatSettings: 'couchcast.chatSettings.v1',
@@ -76,6 +78,8 @@ export const FEATURED_SUGGESTED_LOGINS = ['localeclown'] as const;
 
 export interface LocalAccountSnapshot {
   user: string | null;
+  authMode: 'anonymous' | 'local' | 'oauth';
+  sessionToken: string | null;
   followedLogins: string[];
   pinnedLogins: string[];
   chatSettings: ChatOverlaySettings;
@@ -87,6 +91,8 @@ export interface LocalAccountSnapshot {
 export function getDefaultLocalSnapshot(): LocalAccountSnapshot {
   return {
     user: null,
+    authMode: 'anonymous',
+    sessionToken: null,
     followedLogins: [...DEFAULT_FOLLOWED_LOGINS],
     pinnedLogins: [],
     chatSettings: { ...DEFAULT_CHAT_SETTINGS },
@@ -189,8 +195,8 @@ function getSafeStorage(explicit?: Storage | null): Storage | null {
 }
 
 /**
- * Loads saved CouchCast state ONLY when a Local Only account is active in storage.
- * When no Local Only account exists, returns clean transient defaults without reading stale keys.
+ * Loads saved CouchCast account and preferences from persistent storage.
+ * Chat overlay settings, stream offset, quality, and sidebar configurations are always preserved.
  */
 export function loadLocalAccountSnapshot(explicitStorage?: Storage | null): LocalAccountSnapshot {
   const defaults = getDefaultLocalSnapshot();
@@ -202,9 +208,16 @@ export function loadLocalAccountSnapshot(explicitStorage?: Storage | null): Loca
     const validUser =
       rawUser && /^[a-z0-9_]{2,25}$/i.test(rawUser.trim()) ? rawUser.trim().toLowerCase() : null;
 
-    if (!validUser) {
-      return defaults;
-    }
+    const rawAuthMode = storage.getItem(LOCAL_STORAGE_KEYS.authMode);
+    const authMode: 'anonymous' | 'local' | 'oauth' =
+      rawAuthMode === 'local' || rawAuthMode === 'oauth'
+        ? rawAuthMode
+        : validUser
+          ? 'local'
+          : 'anonymous';
+
+    const rawToken = storage.getItem(LOCAL_STORAGE_KEYS.sessionToken);
+    const sessionToken = rawToken && rawToken.trim().length >= 8 ? rawToken.trim() : null;
 
     let followedLogins = [...DEFAULT_FOLLOWED_LOGINS];
     const rawFollowed = storage.getItem(LOCAL_STORAGE_KEYS.followed);
@@ -310,6 +323,8 @@ export function loadLocalAccountSnapshot(explicitStorage?: Storage | null): Loca
 
     return {
       user: validUser,
+      authMode,
+      sessionToken,
       followedLogins,
       pinnedLogins,
       chatSettings,
@@ -324,8 +339,7 @@ export function loadLocalAccountSnapshot(explicitStorage?: Storage | null): Loca
 }
 
 /**
- * Saves local account preferences strictly when a Local Only account is active.
- * If no Local Only account is active, ensures nothing is persisted locally.
+ * Saves CouchCast account state, overlay layout, and playback preferences.
  */
 export function saveLocalAccountSnapshot(
   snapshot: LocalAccountSnapshot,
@@ -335,11 +349,24 @@ export function saveLocalAccountSnapshot(
   if (!storage) return;
 
   try {
-    if (!snapshot.user) {
-      clearAllCouchCastStorage(storage);
-      return;
+    if (snapshot.user) {
+      storage.setItem(LOCAL_STORAGE_KEYS.user, snapshot.user);
+    } else {
+      storage.removeItem(LOCAL_STORAGE_KEYS.user);
     }
-    storage.setItem(LOCAL_STORAGE_KEYS.user, snapshot.user);
+
+    if (snapshot.authMode) {
+      storage.setItem(LOCAL_STORAGE_KEYS.authMode, snapshot.authMode);
+    } else {
+      storage.removeItem(LOCAL_STORAGE_KEYS.authMode);
+    }
+
+    if (snapshot.sessionToken) {
+      storage.setItem(LOCAL_STORAGE_KEYS.sessionToken, snapshot.sessionToken);
+    } else {
+      storage.removeItem(LOCAL_STORAGE_KEYS.sessionToken);
+    }
+
     storage.setItem(LOCAL_STORAGE_KEYS.followed, JSON.stringify(snapshot.followedLogins));
     storage.setItem(
       LOCAL_STORAGE_KEYS.pinned,

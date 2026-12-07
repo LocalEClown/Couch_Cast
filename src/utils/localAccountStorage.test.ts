@@ -58,12 +58,14 @@ describe('togglePinnedLogin', () => {
   });
 });
 
-describe('local-only account persistence', () => {
-  it('only persists to storage when using a Local Only account', () => {
+describe('account and preferences persistence', () => {
+  it('persists overlay settings, sidebar, and playback preferences even when anonymous', () => {
     const storage = createMemoryStorage();
     saveLocalAccountSnapshot(
       {
         user: null,
+        authMode: 'anonymous',
+        sessionToken: null,
         followedLogins: ['esl_cs', 'nasa'],
         pinnedLogins: ['esl_cs'],
         chatSettings: {
@@ -73,7 +75,12 @@ describe('local-only account persistence', () => {
           showTimestamps: true,
           enableBttvGlobal: true,
           enableBttvChannel: true,
-          widthPercent: 30,
+          widthPercent: 14,
+          overlayXPercent: null,
+          overlayYPercent: null,
+          overlayHeightPercent: null,
+          streamOffsetPercent: 0,
+          chatDelaySeconds: 2,
         },
         quality: '720p60',
         videoPreview: { enabled: false, quality: '480p' },
@@ -81,11 +88,25 @@ describe('local-only account persistence', () => {
       },
       storage
     );
-    assert.equal(storage.length, 0);
 
+    const loadedAnon = loadLocalAccountSnapshot(storage);
+    assert.equal(loadedAnon.user, null);
+    assert.equal(loadedAnon.authMode, 'anonymous');
+    assert.equal(loadedAnon.chatSettings.mode, 'docked');
+    assert.equal(loadedAnon.chatSettings.widthPercent, 14);
+    assert.equal(loadedAnon.chatSettings.chatDelaySeconds, 2);
+    assert.equal(loadedAnon.quality, '720p60');
+    assert.equal(loadedAnon.sidebarSettings.showSidebar, false);
+    assert.deepEqual(loadedAnon.pinnedLogins, ['esl_cs']);
+  });
+
+  it('persists local user account and customized overlay layout across sessions', () => {
+    const storage = createMemoryStorage();
     saveLocalAccountSnapshot(
       {
         user: 'fedoragamer',
+        authMode: 'local',
+        sessionToken: null,
         followedLogins: ['esl_cs', 'nasa'],
         pinnedLogins: ['nasa'],
         chatSettings: {
@@ -95,7 +116,10 @@ describe('local-only account persistence', () => {
           showTimestamps: true,
           enableBttvGlobal: true,
           enableBttvChannel: true,
-          widthPercent: 30,
+          widthPercent: 16,
+          overlayXPercent: null,
+          overlayYPercent: null,
+          overlayHeightPercent: null,
           streamOffsetPercent: -14,
           chatDelaySeconds: 4.5,
         },
@@ -105,11 +129,13 @@ describe('local-only account persistence', () => {
       },
       storage
     );
-    assert.ok(storage.getItem(LOCAL_STORAGE_KEYS.user) === 'fedoragamer');
+    assert.equal(storage.getItem(LOCAL_STORAGE_KEYS.user), 'fedoragamer');
 
     const loaded = loadLocalAccountSnapshot(storage);
     assert.equal(loaded.user, 'fedoragamer');
+    assert.equal(loaded.authMode, 'local');
     assert.equal(loaded.chatSettings.mode, 'fullscreen-docked');
+    assert.equal(loaded.chatSettings.widthPercent, 16);
     assert.equal(loaded.chatSettings.streamOffsetPercent, -14);
     assert.equal(loaded.chatSettings.chatDelaySeconds, 4.5);
     assert.deepEqual(loaded.pinnedLogins, ['nasa']);
@@ -120,6 +146,42 @@ describe('local-only account persistence', () => {
     clearAllCouchCastStorage(storage);
     assert.equal(storage.length, 0);
     assert.equal(loadLocalAccountSnapshot(storage).user, null);
+  });
+
+  it('persists OAuth account session token and login across sessions', () => {
+    const storage = createMemoryStorage();
+    saveLocalAccountSnapshot(
+      {
+        user: 'alexliver',
+        authMode: 'oauth',
+        sessionToken: 'test-oauth-session-token-12345',
+        followedLogins: ['esl_cs'],
+        pinnedLogins: [],
+        chatSettings: {
+          mode: 'overlay',
+          opacity: 65,
+          fontSize: 'large',
+          showTimestamps: false,
+          enableBttvGlobal: true,
+          enableBttvChannel: true,
+          widthPercent: 28,
+          overlayXPercent: null,
+          overlayYPercent: null,
+          overlayHeightPercent: null,
+          streamOffsetPercent: 0,
+          chatDelaySeconds: 0,
+        },
+        quality: '1080p60',
+        videoPreview: { enabled: true, quality: '360p' },
+        sidebarSettings: { showSidebar: true, showPinned: true, showSuggestions: true, widthPx: 280 },
+      },
+      storage
+    );
+
+    const loaded = loadLocalAccountSnapshot(storage);
+    assert.equal(loaded.user, 'alexliver');
+    assert.equal(loaded.authMode, 'oauth');
+    assert.equal(loaded.sessionToken, 'test-oauth-session-token-12345');
   });
 });
 

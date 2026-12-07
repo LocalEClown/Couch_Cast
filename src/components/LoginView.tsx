@@ -462,7 +462,7 @@ export function LoginView({
           )}
 
           <p className="text-xs text-slate-400 pt-4 border-t border-white/8">
-            Without a Local Only account, nothing is saved to local storage. Read-only Twitch IRC and 1080p60 video work immediately.
+            Local Only lets you save custom followed channels and pinned streamers. Your chat overlay layout, stream position, and playback settings are saved automatically.
           </p>
         </section>
 

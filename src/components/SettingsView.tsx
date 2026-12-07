@@ -960,10 +960,18 @@ export function SettingsView({
                       Save Repo
                     </button>
                   </div>
+                  <p className="text-[11px] text-slate-400">
+                    CouchCast checks this GitHub repository for published Releases. Pushing commits to main triggers the automated GitHub Actions workflow to build release bundles.
+                  </p>
                   {updateActionError && (
-                    <p role="alert" data-testid="updates-error-msg" className="text-xs text-rose-300 pt-1">
-                      {updateActionError}
-                    </p>
+                    <div
+                      role="alert"
+                      data-testid="updates-error-msg"
+                      className="rounded-lg bg-rose-500/10 border border-rose-500/25 px-3.5 py-2.5 text-xs text-rose-200 space-y-1"
+                    >
+                      <div className="font-semibold text-rose-300">Update Check Notice</div>
+                      <p className="leading-relaxed">{updateActionError}</p>
+                    </div>
                   )}
                 </form>
 
