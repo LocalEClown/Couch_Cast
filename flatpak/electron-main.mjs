@@ -283,6 +283,7 @@ async function startBackend(payload) {
         return await mod.startElectronBackend({
           distDir: payload.distDir,
           flatpakDir: FLATPAK_DIR,
+          builtinAppDir: __dirname,
           host: '127.0.0.1',
           port: 0,
           currentVersion: payload.activeOverrideVersion || BUILTIN_META.appVersion,

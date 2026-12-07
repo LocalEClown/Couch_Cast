@@ -17,6 +17,7 @@ import { logOperationError } from '../utils/errorLogger';
 interface LoginViewProps {
   authSession: AuthSession;
   capabilities: AuthCapabilities;
+  capabilitiesLoading?: boolean;
   followedCount: number;
   onLocalSignIn: (username: string) => void;
   onOAuthSignInSuccess: (sessionToken: string | null, session?: AuthSession) => Promise<void>;
@@ -47,6 +48,7 @@ function formatCountdown(expiresAt: number | null, nowMs: number): string {
 export function LoginView({
   authSession,
   capabilities,
+  capabilitiesLoading = false,
   followedCount,
   onLocalSignIn,
   onOAuthSignInSuccess,
@@ -481,17 +483,26 @@ export function LoginView({
                 </h2>
               </div>
               <span className="text-xs font-mono text-slate-400 whitespace-nowrap">
-                {capabilities.hasServerClientId ? 'OAuth Ready' : 'Not Enabled in Build'}
+                {capabilitiesLoading && !capabilities.hasServerClientId
+                  ? 'Checking...'
+                  : capabilities.hasServerClientId
+                    ? 'OAuth Ready'
+                    : 'Not Enabled in Build'}
               </span>
             </div>
 
-            {!capabilities.hasServerClientId ? (
+            {capabilitiesLoading && !capabilities.hasServerClientId ? (
+              <div className="rounded-xl bg-[#0B0E14] border border-white/10 p-5 flex items-center gap-4 text-sm text-slate-300">
+                <RefreshCw className="w-5 h-5 text-[#7C5CFF] animate-spin shrink-0" aria-hidden="true" />
+                <span>Checking Twitch QR pairing availability...</span>
+              </div>
+            ) : !capabilities.hasServerClientId ? (
               <div className="rounded-xl bg-[#0B0E14] border border-white/10 p-5 space-y-2.5">
                 <p className="text-sm text-slate-300 leading-relaxed">
                   Direct Twitch account linking (<span className="font-mono text-slate-200">twitch.tv/activate</span> QR pairing) is not enabled in this offline build.
                 </p>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  Use <strong className="text-slate-200 font-medium">Local Only</strong> on the left to follow, pin, and watch live channels immediately with zero setup, or download the AppImage directly from CouchCast Settings to include QR Twitch pairing.
+                  Use <strong className="text-slate-200 font-medium">Local Only</strong> on the left to follow, pin, and watch live channels immediately with zero setup, or set <span className="font-mono text-slate-300">TWITCH_CLIENT_ID</span> in server Secrets or <span className="font-mono text-slate-300">~/.config/couchcast/.env</span> on Linux to enable QR pairing.
                 </p>
               </div>
             ) : (

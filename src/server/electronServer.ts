@@ -6,18 +6,24 @@ import os from 'node:os';
 import path from 'node:path';
 import { createApiApp } from './createApiApp.ts';
 import { logOperationError } from '../utils/errorLogger.ts';
+import { resolveDesktopEnvCandidates } from '../utils/twitchAuth.ts';
 
-function loadDesktopEnvFiles(extraAppDir?: string) {
-  const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
-  const candidates = [
-    path.join(process.cwd(), '.env'),
-    process.env.APPIMAGE ? path.join(path.dirname(process.env.APPIMAGE), '.env') : '',
-    path.join(xdgConfig, 'couchcast', '.env'),
-    path.join(os.homedir(), '.couchcast.env'),
-    path.join(__dirname, '.env'),
-    path.join(__dirname, '..', '.env'),
-    extraAppDir ? path.join(extraAppDir, '.env') : '',
-  ].filter(Boolean);
+function loadDesktopEnvFiles(opts?: {
+  extraAppDir?: string;
+  builtinAppDir?: string;
+  flatpakDir?: string;
+}) {
+  const candidates = resolveDesktopEnvCandidates({
+    cwd: process.cwd(),
+    appImagePath: process.env.APPIMAGE,
+    xdgConfigHome: process.env.XDG_CONFIG_HOME,
+    homeDir: os.homedir(),
+    moduleDir: typeof __dirname === 'string' ? __dirname : undefined,
+    extraAppDir: opts?.extraAppDir,
+    builtinAppDir: opts?.builtinAppDir,
+    flatpakDir: opts?.flatpakDir,
+    resourcesPath: typeof process.resourcesPath === 'string' ? process.resourcesPath : undefined,
+  });
 
   for (const envPath of candidates) {
     try {
@@ -35,6 +41,7 @@ loadDesktopEnvFiles();
 export interface StartElectronServerOptions {
   distDir: string;
   flatpakDir?: string;
+  builtinAppDir?: string;
   port?: number;
   host?: string;
   currentVersion?: string;
@@ -50,6 +57,7 @@ export function startElectronBackend(
   const {
     distDir,
     flatpakDir = distDir,
+    builtinAppDir,
     port = 0,
     host = '127.0.0.1',
     currentVersion,
@@ -58,9 +66,11 @@ export function startElectronBackend(
     builtinRepo,
     onRequestRelaunch,
   } = options;
-  if (distDir) {
-    loadDesktopEnvFiles(path.dirname(distDir));
-  }
+  loadDesktopEnvFiles({
+    extraAppDir: distDir ? path.dirname(distDir) : undefined,
+    builtinAppDir,
+    flatpakDir,
+  });
   const app = createApiApp({
     flatpakDir,
     runtimeMode: 'electron',

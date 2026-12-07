@@ -5,6 +5,7 @@ import {
   generatePkcePair,
   isAllowedAppOrigin,
   parseCookieHeader,
+  resolveDesktopEnvCandidates,
   resolveTwitchRedirectUri,
   validateTwitchClientId,
 } from './twitchAuth.ts';
@@ -72,5 +73,28 @@ describe('buildPopupCallbackHtml', () => {
     assert.equal(html.includes('</script><img'), false);
     assert.ok(html.includes('&lt;/script&gt;&lt;img'));
     assert.ok(html.includes('\\u003c/script\\u003e'));
+  });
+});
+
+describe('resolveDesktopEnvCandidates', () => {
+  it('preserves AppImage resources/app/.env and Flatpak /app/couchcast/.env even when running an updated override bundle', () => {
+    const candidates = resolveDesktopEnvCandidates({
+      cwd: '/home/user',
+      appImagePath: '/home/user/Downloads/CouchCast-x86_64.AppImage',
+      xdgConfigHome: '/home/user/.config',
+      homeDir: '/home/user',
+      moduleDir: '/home/user/.config/couchcast/updates/versions/1.0.5',
+      extraAppDir: '/home/user/.config/couchcast/updates/versions/1.0.5',
+      builtinAppDir: '/tmp/.mount_CouchCast/usr/lib/couchcast/resources/app',
+      flatpakDir: '/tmp/.mount_CouchCast/usr/lib/couchcast/resources/app/flatpak',
+      resourcesPath: '/tmp/.mount_CouchCast/usr/lib/couchcast/resources',
+    });
+
+    assert.ok(
+      candidates.includes('/tmp/.mount_CouchCast/usr/lib/couchcast/resources/app/.env')
+    );
+    assert.ok(candidates.includes('/home/user/.config/couchcast/.env'));
+    assert.ok(candidates.includes('/app/couchcast/.env'));
+    assert.equal(new Set(candidates).size, candidates.length);
   });
 });

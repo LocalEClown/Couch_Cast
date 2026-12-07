@@ -111,6 +111,7 @@ export default function App() {
         ? `${window.location.origin}/auth/twitch/callback`
         : 'http://localhost:3000/auth/twitch/callback',
   }));
+  const [authCapabilitiesLoading, setAuthCapabilitiesLoading] = useState(true);
 
   // Silent in-app GitHub Releases updater state
   const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
@@ -179,6 +180,8 @@ export default function App() {
         }
       } catch (error: unknown) {
         logOperationError('auth.refreshSession', error);
+      } finally {
+        setAuthCapabilitiesLoading(false);
       }
     },
     [oauthSessionToken]
@@ -187,6 +190,12 @@ export default function App() {
   useEffect(() => {
     void refreshAuthSession(initialSnapshot.sessionToken || null);
   }, [refreshAuthSession, initialSnapshot.sessionToken]);
+
+  useEffect(() => {
+    if (view === 'login' && !authCapabilities.hasServerClientId) {
+      void refreshAuthSession();
+    }
+  }, [view, authCapabilities.hasServerClientId, refreshAuthSession]);
 
   // Load real currently-live Twitch streams for instant 1080p60 HLS playback and refresh every 60s
   useEffect(() => {
@@ -1301,6 +1310,7 @@ export default function App() {
               <LoginView
                 authSession={effectiveAuthSession}
                 capabilities={authCapabilities}
+                capabilitiesLoading={authCapabilitiesLoading}
                 followedCount={followedChannels.length}
                 onLocalSignIn={(username) => setSignedInUser(username)}
                 onOAuthSignInSuccess={handleOAuthSignInSuccess}

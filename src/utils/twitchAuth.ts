@@ -1,9 +1,57 @@
 import crypto from 'node:crypto';
+import path from 'node:path';
 
 const TWITCH_CLIENT_ID_RE = /^[a-z0-9]{15,40}$/i;
 const TWITCH_CALLBACK_PATH = '/auth/twitch/callback';
 
 export const TWITCH_OAUTH_SCOPES = ['user:read:follows', 'chat:read', 'chat:edit'] as const;
+
+export interface DesktopEnvLookupOptions {
+  cwd?: string;
+  appImagePath?: string;
+  xdgConfigHome?: string;
+  homeDir?: string;
+  moduleDir?: string;
+  extraAppDir?: string;
+  builtinAppDir?: string;
+  flatpakDir?: string;
+  resourcesPath?: string;
+}
+
+export function resolveDesktopEnvCandidates(opts: DesktopEnvLookupOptions): string[] {
+  const xdgConfig = opts.xdgConfigHome || (opts.homeDir ? path.join(opts.homeDir, '.config') : '');
+  const dirs = [
+    opts.cwd || '',
+    opts.appImagePath ? path.dirname(opts.appImagePath) : '',
+    xdgConfig ? path.join(xdgConfig, 'couchcast') : '',
+    opts.moduleDir || '',
+    opts.moduleDir ? path.resolve(opts.moduleDir, '..') : '',
+    opts.extraAppDir || '',
+    opts.builtinAppDir || '',
+    opts.flatpakDir ? path.dirname(opts.flatpakDir) : '',
+    opts.resourcesPath ? path.join(opts.resourcesPath, 'app') : '',
+    '/app/couchcast',
+  ];
+
+  const seen = new Set<string>();
+  const results: string[] = [];
+  const pushFile = (filePath: string) => {
+    if (!filePath || seen.has(filePath)) return;
+    seen.add(filePath);
+    results.push(filePath);
+  };
+
+  for (const dir of dirs) {
+    if (dir) {
+      pushFile(path.join(dir, '.env'));
+    }
+  }
+  if (opts.homeDir) {
+    pushFile(path.join(opts.homeDir, '.couchcast.env'));
+  }
+
+  return results;
+}
 
 export function validateTwitchClientId(input: unknown): {
   valid: boolean;
