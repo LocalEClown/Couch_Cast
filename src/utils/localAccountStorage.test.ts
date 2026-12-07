@@ -142,4 +142,56 @@ describe('partitionSidebarChannels', () => {
       false
     );
   });
+
+  it('includes LocalEClown in suggestions when live even beyond top 6, and excludes when offline', () => {
+    const fillerLive = Array.from({ length: 8 }, (_, idx) => ({
+      ...CURATED_CHANNELS[0],
+      id: `live-filler-${idx}`,
+      login: `filler_${idx}`,
+      displayName: `Filler_${idx}`,
+      isLive: true,
+    }));
+
+    const liveLocaleClown = {
+      ...CURATED_CHANNELS[0],
+      id: 'live-localeclown',
+      login: 'localeclown',
+      displayName: 'LocalEClown',
+      isLive: true,
+    };
+
+    const withLive = partitionSidebarChannels({
+      pinnedLogins: [],
+      followedChannels: [],
+      directoryChannels: [...fillerLive, liveLocaleClown],
+      followedStatusMap: {},
+      showPinned: true,
+    });
+    assert.equal(withLive.suggestions.length, 6);
+    assert.equal(withLive.suggestions[0].login, 'localeclown');
+
+    const withOffline = partitionSidebarChannels({
+      pinnedLogins: [],
+      followedChannels: [],
+      directoryChannels: [...fillerLive, { ...liveLocaleClown, isLive: false }],
+      followedStatusMap: {},
+      showPinned: true,
+    });
+    assert.equal(
+      withOffline.suggestions.some((c) => c.login === 'localeclown'),
+      false
+    );
+
+    const whenFollowed = partitionSidebarChannels({
+      pinnedLogins: [],
+      followedChannels: [liveLocaleClown],
+      directoryChannels: [...fillerLive, liveLocaleClown],
+      followedStatusMap: {},
+      showPinned: true,
+    });
+    assert.equal(
+      whenFollowed.suggestions.some((c) => c.login === 'localeclown'),
+      false
+    );
+  });
 });

@@ -3,6 +3,8 @@ import {
   ArrowUpCircle,
   CheckCircle2,
   Download,
+  MessageSquare,
+  MonitorPlay,
   Package,
   PanelLeft,
   RefreshCw,
@@ -64,8 +66,22 @@ interface SettingsViewProps {
   onDeleteAllSavedInfo: () => Promise<void> | void;
 }
 
+type SettingsCategoryId = 'playback' | 'chat' | 'sidebar' | 'updates' | 'danger';
+
+const SETTINGS_NAV_ITEMS: Array<{
+  id: SettingsCategoryId;
+  label: string;
+  icon: typeof MonitorPlay;
+}> = [
+  { id: 'playback', label: 'Playback & Previews', icon: MonitorPlay },
+  { id: 'chat', label: 'Chat & Emotes', icon: MessageSquare },
+  { id: 'sidebar', label: 'Channel Sidebar', icon: PanelLeft },
+  { id: 'updates', label: 'App Updates', icon: ArrowUpCircle },
+  { id: 'danger', label: 'Saved Data', icon: Trash2 },
+];
+
 const QUALITY_OPTIONS: Array<{ value: VideoQuality; label: string }> = [
-  { value: '1080p60', label: '1080p60 (Source)' },
+  { value: '1080p60', label: '1080p60' },
   { value: '1080p30', label: '1080p30' },
   { value: '720p60', label: '720p60' },
   { value: '480p', label: '480p' },
@@ -73,8 +89,15 @@ const QUALITY_OPTIONS: Array<{ value: VideoQuality; label: string }> = [
 ];
 
 const PREVIEW_QUALITY_OPTIONS: Array<{ value: PreviewQuality; label: string; hint: string }> = [
-  { value: '360p', label: '360p', hint: 'Fastest start' },
-  { value: '480p', label: '480p', hint: 'Sharper preview' },
+  { value: '360p', label: '360p', hint: 'Fast' },
+  { value: '480p', label: '480p', hint: 'Sharp' },
+];
+
+const CHAT_MODE_OPTIONS: Array<{ value: ChatLayoutMode; label: string }> = [
+  { value: 'overlay', label: 'Overlay' },
+  { value: 'docked', label: 'Docked' },
+  { value: 'fullscreen-docked', label: 'Fullscreen' },
+  { value: 'hidden', label: 'Hidden' },
 ];
 
 export function SettingsView({
@@ -100,6 +123,7 @@ export function SettingsView({
   onDeleteAllSavedInfo,
 }: SettingsViewProps) {
   const [activeTab, setActiveTab] = useState<'playback' | 'flatpak'>('playback');
+  const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>('playback');
   const [repoInput, setRepoInput] = useState(updateStatus?.githubRepo || '');
   const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -111,6 +135,39 @@ export function SettingsView({
       setRepoInput(updateStatus.githubRepo);
     }
   }, [updateStatus?.githubRepo]);
+
+  useEffect(() => {
+    if (activeTab !== 'playback' || typeof IntersectionObserver === 'undefined') return undefined;
+    const sectionEls = SETTINGS_NAV_ITEMS.map((item) =>
+      document.getElementById(`settings-cat-${item.id}`)
+    ).filter((el): el is HTMLElement => Boolean(el));
+
+    if (sectionEls.length === 0) return undefined;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((entry) => entry.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+        if (visible.length > 0) {
+          const id = visible[0].target.id.replace('settings-cat-', '') as SettingsCategoryId;
+          setActiveCategory(id);
+        }
+      },
+      { rootMargin: '-20% 0px -65% 0px', threshold: 0 }
+    );
+
+    for (const el of sectionEls) observer.observe(el);
+    return () => observer.disconnect();
+  }, [activeTab]);
+
+  const jumpToCategory = (id: SettingsCategoryId) => {
+    setActiveCategory(id);
+    const el = document.getElementById(`settings-cat-${id}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
 
   const handleDeleteAllSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -131,21 +188,24 @@ export function SettingsView({
     }
   };
 
+  const streamOffsetPct = clampStreamOffsetPercent(chatSettings.streamOffsetPercent);
+  const chatDelaySec = clampChatDelaySeconds(chatSettings.chatDelaySeconds);
+
   return (
-    <div className="px-6 lg:px-8 py-10 space-y-8">
-      {/* Settings Header & Section Tabs */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 border-b border-white/10 pb-6">
-        <div className="space-y-1.5">
-          <h1 className="text-3xl lg:text-4xl font-semibold text-white tracking-tight">Settings</h1>
+    <div className="max-w-[1160px] mx-auto px-6 lg:px-10 py-8 lg:py-10 space-y-8">
+      {/* Header + Top View Switcher */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/8 pb-6">
+        <div className="space-y-1">
+          <h1 className="text-2xl lg:text-3xl font-semibold text-white tracking-tight">Settings</h1>
           <p className="text-sm text-slate-400">
-            Configure 1080p60 playback, live stream card video previews, BTTV / 7TV / FFZ chat defaults, and Fedora Flatpak packaging.
+            Playback, chat overlay, channel sidebar, updates, and Linux packaging.
           </p>
         </div>
 
         <div
           role="tablist"
           aria-label="Settings sections"
-          className="flex items-center gap-1.5 p-1 rounded-xl bg-[#141923] border border-white/10 shrink-0"
+          className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#111620] border border-white/10 self-start sm:self-auto shrink-0"
         >
           <button
             type="button"
@@ -153,7 +213,7 @@ export function SettingsView({
             aria-selected={activeTab === 'playback'}
             data-tv-autofocus="true"
             onClick={() => setActiveTab('playback')}
-            className={`tv-focusable inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap ${
+            className={`tv-focusable inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-sm font-medium whitespace-nowrap ${
               activeTab === 'playback'
                 ? 'bg-[#7C5CFF] text-white'
                 : 'text-slate-300 hover:text-white'
@@ -168,7 +228,7 @@ export function SettingsView({
             role="tab"
             aria-selected={activeTab === 'flatpak'}
             onClick={() => setActiveTab('flatpak')}
-            className={`tv-focusable inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap ${
+            className={`tv-focusable inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-sm font-medium whitespace-nowrap ${
               activeTab === 'flatpak'
                 ? 'bg-[#7C5CFF] text-white'
                 : 'text-slate-300 hover:text-white'
@@ -181,62 +241,145 @@ export function SettingsView({
       </div>
 
       {activeTab === 'playback' ? (
-        <main className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-          {/* Video Playback & Live Card Previews */}
-          <section
-            aria-label="Video playback defaults"
-            className="rounded-2xl bg-[#141923] border border-white/8 p-7 space-y-6"
+        <div className="lg:grid lg:grid-cols-[204px_minmax(0,1fr)] lg:gap-10 items-start space-y-6 lg:space-y-0">
+          {/* Desktop Sticky Category Rail */}
+          <nav
+            aria-label="Settings categories"
+            className="hidden lg:flex flex-col gap-1 sticky top-24"
           >
-            <div className="space-y-1">
-              <h2 className="text-xl font-semibold text-white">Video Playback &amp; Previews</h2>
-              <p className="text-sm text-slate-400">
-                Preferences save locally across restarts when using a Local Only account.
-              </p>
-            </div>
+            {SETTINGS_NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeCategory === item.id;
+              const isDanger = item.id === 'danger';
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => jumpToCategory(item.id)}
+                  className={`tv-focusable flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-left transition-colors ${
+                    isActive
+                      ? isDanger
+                        ? 'bg-rose-500/12 text-rose-200'
+                        : 'bg-white/8 text-white'
+                      : isDanger
+                        ? 'text-rose-300/80 hover:text-rose-200 hover:bg-rose-500/8'
+                        : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.04]'
+                  }`}
+                >
+                  <Icon
+                    className={`w-4 h-4 shrink-0 ${
+                      isDanger
+                        ? 'text-rose-400'
+                        : isActive
+                          ? 'text-[#A78BFA]'
+                          : 'text-slate-500'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
 
-            <div className="space-y-6 text-sm">
-              <div className="space-y-2">
-                <span className="block text-slate-200 font-medium">Default Watch Resolution</span>
-                <div className="flex flex-wrap gap-2">
-                  {QUALITY_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => onChangeQuality(opt.value)}
-                      className={`tv-focusable px-3.5 py-2 rounded-lg font-mono text-xs font-medium whitespace-nowrap ${
-                        quality === opt.value
-                          ? 'bg-[#7C5CFF] text-white'
-                          : 'bg-[#0B0E14] text-slate-300 hover:text-white border border-white/10'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
+          {/* Compact Mobile/Tablet Category Strip */}
+          <nav
+            aria-label="Settings quick jump"
+            className="flex lg:hidden items-center gap-2 overflow-x-auto pb-1 border-b border-white/8"
+          >
+            {SETTINGS_NAV_ITEMS.map((item) => {
+              const isActive = activeCategory === item.id;
+              return (
+                <button
+                  key={`m-${item.id}`}
+                  type="button"
+                  onClick={() => jumpToCategory(item.id)}
+                  className={`tv-focusable px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 ${
+                    isActive
+                      ? 'bg-[#7C5CFF] text-white'
+                      : 'text-slate-300 hover:text-white bg-white/[0.04]'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Clean Single-Column Settings Sheet */}
+          <main className="min-w-0 max-w-3xl space-y-10">
+            {/* 1. Video Playback & Previews */}
+            <section
+              id="settings-cat-playback"
+              aria-label="Video playback defaults"
+              className="scroll-mt-24 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-base font-semibold text-white">Playback &amp; Previews</h2>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Default player resolution and live hover video previews.
+                  </p>
                 </div>
+                <button
+                  type="button"
+                  onClick={onResetDefaults}
+                  className="tv-focusable inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/10 border border-white/10 text-xs font-medium text-slate-200 whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  Reset Defaults
+                </button>
               </div>
 
-              {/* Stream Card Live Video Preview Toggle */}
-              <div className="space-y-4 pt-4 border-t border-white/8">
-                <div className="flex items-start justify-between gap-4">
+              <div className="rounded-xl bg-[#111620] border border-white/8 divide-y divide-white/8">
+                {/* Watch Resolution */}
+                <div className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div className="space-y-0.5">
-                    <span className="block text-slate-200 font-medium">
-                      Live Video Previews on Stream Cards
+                    <span className="block text-sm font-medium text-slate-100">
+                      Default Watch Resolution
                     </span>
                     <p className="text-xs text-slate-400">
-                      Play a muted live HLS video preview when hovering or focusing a stream card in Browse or Followed.
+                      Preferred stream quality when opening a channel.
                     </p>
                   </div>
+                  <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-white/[0.04] border border-white/8 shrink-0">
+                    {QUALITY_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => onChangeQuality(opt.value)}
+                        className={`tv-focusable px-2.5 py-1.5 rounded-md font-mono text-xs font-medium whitespace-nowrap ${
+                          quality === opt.value
+                            ? 'bg-[#7C5CFF] text-white'
+                            : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
 
+                {/* Live Video Preview Toggle */}
+                <div className="px-5 py-4 flex items-center justify-between gap-4">
+                  <div className="space-y-0.5">
+                    <span className="block text-sm font-medium text-slate-100">
+                      Live Video Previews on Cards
+                    </span>
+                    <p className="text-xs text-slate-400">
+                      Play a muted live preview when focusing a card in Browse or Followed.
+                    </p>
+                  </div>
                   <div
                     role="group"
                     aria-label="Enable video previews"
-                    className="flex items-center gap-1 p-1 rounded-lg bg-[#0B0E14] border border-white/10 shrink-0"
+                    className="inline-flex items-center gap-1 p-1 rounded-lg bg-white/[0.04] border border-white/8 shrink-0"
                   >
                     <button
                       type="button"
                       data-testid="preview-toggle-on"
                       onClick={() => onUpdateVideoPreview({ enabled: true })}
-                      className={`tv-focusable px-3 py-1.5 text-xs font-medium rounded-md ${
+                      className={`tv-focusable px-3 py-1 text-xs font-medium rounded-md ${
                         videoPreview.enabled
                           ? 'bg-[#7C5CFF] text-white'
                           : 'text-slate-300 hover:text-white'
@@ -248,7 +391,7 @@ export function SettingsView({
                       type="button"
                       data-testid="preview-toggle-off"
                       onClick={() => onUpdateVideoPreview({ enabled: false })}
-                      className={`tv-focusable px-3 py-1.5 text-xs font-medium rounded-md ${
+                      className={`tv-focusable px-3 py-1 text-xs font-medium rounded-md ${
                         !videoPreview.enabled
                           ? 'bg-[#7C5CFF] text-white'
                           : 'text-slate-300 hover:text-white'
@@ -259,13 +402,24 @@ export function SettingsView({
                   </div>
                 </div>
 
-                {/* 360p vs 480p Preview Resolution */}
-                <div className={`space-y-2 transition-opacity ${videoPreview.enabled ? 'opacity-100' : 'opacity-50'}`}>
-                  <span className="block text-slate-200 font-medium">Video Preview Resolution</span>
+                {/* Preview Quality */}
+                <div
+                  className={`px-5 py-4 flex items-center justify-between gap-4 transition-opacity ${
+                    videoPreview.enabled ? 'opacity-100' : 'opacity-50'
+                  }`}
+                >
+                  <div className="space-y-0.5">
+                    <span className="block text-sm font-medium text-slate-100">
+                      Preview Stream Quality
+                    </span>
+                    <p className="text-xs text-slate-400">
+                      Lower quality starts faster across many cards.
+                    </p>
+                  </div>
                   <div
                     role="group"
                     aria-label="Video preview quality"
-                    className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#0B0E14] border border-white/10"
+                    className="inline-flex items-center gap-1 p-1 rounded-lg bg-white/[0.04] border border-white/8 shrink-0"
                   >
                     {PREVIEW_QUALITY_OPTIONS.map((opt) => (
                       <button
@@ -274,7 +428,7 @@ export function SettingsView({
                         data-testid={`preview-quality-${opt.value}`}
                         disabled={!videoPreview.enabled}
                         onClick={() => onUpdateVideoPreview({ quality: opt.value })}
-                        className={`tv-focusable py-2.5 px-3 text-xs font-medium rounded-lg flex items-center justify-center gap-2 ${
+                        className={`tv-focusable px-3 py-1 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap ${
                           videoPreview.quality === opt.value
                             ? 'bg-[#7C5CFF] text-white'
                             : 'text-slate-300 hover:text-white'
@@ -283,690 +437,736 @@ export function SettingsView({
                         <span className="font-mono font-semibold">{opt.label}</span>
                         <span
                           className={`text-[11px] ${
-                            videoPreview.quality === opt.value ? 'text-white/85' : 'text-slate-400'
+                            videoPreview.quality === opt.value ? 'text-white/80' : 'text-slate-400'
                           }`}
                         >
-                          · {opt.hint}
+                          {opt.hint}
                         </span>
                       </button>
                     ))}
                   </div>
                 </div>
               </div>
-            </div>
+            </section>
 
-            <div className="pt-4 border-t border-white/8 flex items-center justify-between gap-4">
-              <span className="text-xs text-slate-400">
-                VA-API hardware decode enabled automatically in Flatpak launcher
-              </span>
-              <button
-                type="button"
-                onClick={onResetDefaults}
-                className="tv-focusable inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/12 border border-white/12 text-xs font-medium text-slate-200 whitespace-nowrap shrink-0"
-              >
-                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                Reset Defaults
-              </button>
-            </div>
-          </section>
-
-          {/* Chat Overlay & Emote Packs */}
-          <section
-            aria-label="Chat overlay and emote defaults"
-            className="rounded-2xl bg-[#141923] border border-white/8 p-7 space-y-6"
-          >
-            <div className="space-y-1">
-              <h2 className="text-xl font-semibold text-white">Chat Overlay &amp; Emotes</h2>
-              <p className="text-sm text-slate-400">
-                Tune 10-foot living-room legibility, translucent backdrop opacity, and Twitch / BTTV / 7TV / FFZ emote packs.
-              </p>
-            </div>
-
-            <div className="space-y-5 text-sm">
-              <div className="space-y-2">
-                <span className="block text-slate-200 font-medium">Overlay Layout Mode</span>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-1 rounded-xl bg-[#0B0E14] border border-white/10">
-                  {(
-                    [
-                      { value: 'overlay', label: 'Overlay' },
-                      { value: 'docked', label: 'Docked' },
-                      { value: 'fullscreen-docked', label: 'Fullscreen Docked' },
-                      { value: 'hidden', label: 'Hidden' },
-                    ] as Array<{ value: ChatLayoutMode; label: string }>
-                  ).map((opt) => (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      data-testid={`settings-chat-mode-${opt.value}`}
-                      onClick={() => onUpdateChatSettings({ mode: opt.value })}
-                      className={`tv-focusable py-2 px-2 text-xs font-medium rounded-lg whitespace-nowrap ${
-                        chatSettings.mode === opt.value
-                          ? 'bg-[#7C5CFF] text-white'
-                          : 'text-slate-300 hover:text-white'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <span className="block text-slate-200 font-medium">10-Foot Text Scale</span>
-                <div className="grid grid-cols-3 gap-2 p-1 rounded-xl bg-[#0B0E14] border border-white/10">
-                  {(['large', 'standard', 'compact'] as ChatFontSize[]).map((size) => (
-                    <button
-                      key={size}
-                      type="button"
-                      onClick={() => onUpdateChatSettings({ fontSize: size })}
-                      className={`tv-focusable py-2 text-xs font-medium rounded-lg capitalize ${
-                        chatSettings.fontSize === size
-                          ? 'bg-[#7C5CFF] text-white'
-                          : 'text-slate-300 hover:text-white'
-                      }`}
-                    >
-                      {size}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
+            {/* 2. Chat Overlay & Emotes */}
+            <section
+              id="settings-cat-chat"
+              aria-label="Chat overlay and emote defaults"
+              className="scroll-mt-24 space-y-3"
+            >
               <div>
-                <div className="flex items-center justify-between text-slate-200 mb-1.5">
-                  <label htmlFor="settings-opacity-slider">Backdrop Opacity</label>
-                  <span className="font-mono tabular-nums text-xs text-slate-400">
-                    {chatSettings.opacity}%
-                  </span>
-                </div>
-                <input
-                  id="settings-opacity-slider"
-                  type="range"
-                  min={20}
-                  max={95}
-                  step={5}
-                  value={chatSettings.opacity}
-                  onChange={(e) => onUpdateChatSettings({ opacity: Number(e.target.value) })}
-                  className="tv-focusable w-full accent-[#7C5CFF] rounded-md"
-                />
+                <h2 className="text-base font-semibold text-white">Chat &amp; Emotes</h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Overlay placement, 10-foot readability, stream offset, and Twitch / BTTV / 7TV / FFZ emotes.
+                </p>
               </div>
 
-              <div>
-                <div className="flex items-center justify-between text-slate-200 mb-1.5">
-                  <label htmlFor="settings-width-slider">Overlay Width</label>
-                  <span className="font-mono tabular-nums text-xs text-slate-400">
-                    {Math.round(chatSettings.widthPercent)}%
-                  </span>
-                </div>
-                <input
-                  id="settings-width-slider"
-                  type="range"
-                  min={MIN_OVERLAY_WIDTH_PCT}
-                  max={MAX_OVERLAY_WIDTH_PCT}
-                  step={1}
-                  value={chatSettings.widthPercent}
-                  onChange={(e) => onUpdateChatSettings({ widthPercent: Number(e.target.value) })}
-                  className="tv-focusable w-full accent-[#7C5CFF] rounded-md"
-                />
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between text-slate-200 mb-1.5">
-                  <label htmlFor="settings-stream-offset-slider">
-                    Stream Position (Left / Right)
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono tabular-nums text-xs text-slate-400">
-                      {clampStreamOffsetPercent(chatSettings.streamOffsetPercent) === 0
-                        ? 'Centered'
-                        : clampStreamOffsetPercent(chatSettings.streamOffsetPercent) < 0
-                          ? `${Math.abs(clampStreamOffsetPercent(chatSettings.streamOffsetPercent))}% Left`
-                          : `${clampStreamOffsetPercent(chatSettings.streamOffsetPercent)}% Right`}
+              <div className="rounded-xl bg-[#111620] border border-white/8 divide-y divide-white/8">
+                {/* Layout Mode */}
+                <div className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-0.5">
+                    <span className="block text-sm font-medium text-slate-100">
+                      Overlay Layout Mode
                     </span>
-                    {clampStreamOffsetPercent(chatSettings.streamOffsetPercent) !== 0 && (
+                    <p className="text-xs text-slate-400">
+                      How chat sits alongside the fullscreen stream.
+                    </p>
+                  </div>
+                  <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-white/[0.04] border border-white/8 shrink-0">
+                    {CHAT_MODE_OPTIONS.map((opt) => (
                       <button
+                        key={opt.value}
                         type="button"
-                        onClick={() => onUpdateChatSettings({ streamOffsetPercent: 0 })}
-                        className="tv-focusable px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[11px] font-medium text-slate-200"
+                        data-testid={`settings-chat-mode-${opt.value}`}
+                        onClick={() => onUpdateChatSettings({ mode: opt.value })}
+                        className={`tv-focusable px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
+                          chatSettings.mode === opt.value
+                            ? 'bg-[#7C5CFF] text-white'
+                            : 'text-slate-300 hover:text-white'
+                        }`}
                       >
-                        Center
+                        {opt.label}
                       </button>
-                    )}
+                    ))}
                   </div>
                 </div>
-                <input
-                  id="settings-stream-offset-slider"
-                  data-testid="settings-stream-offset-slider"
-                  type="range"
-                  min={MIN_STREAM_OFFSET_PCT}
-                  max={MAX_STREAM_OFFSET_PCT}
-                  step={1}
-                  value={clampStreamOffsetPercent(chatSettings.streamOffsetPercent)}
-                  onChange={(e) =>
-                    onUpdateChatSettings({
-                      streamOffsetPercent: clampStreamOffsetPercent(Number(e.target.value)),
-                    })
-                  }
-                  className="tv-focusable w-full accent-[#7C5CFF] rounded-md"
-                />
-              </div>
 
-              <div>
-                <div className="flex items-center justify-between text-slate-200 mb-1.5">
-                  <label htmlFor="settings-chat-delay-slider">Chat Sync Delay</label>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono tabular-nums text-xs text-slate-400">
-                      {formatChatDelayLabel(clampChatDelaySeconds(chatSettings.chatDelaySeconds))}
+                {/* Text Scale */}
+                <div className="px-5 py-4 flex items-center justify-between gap-4">
+                  <div className="space-y-0.5">
+                    <span className="block text-sm font-medium text-slate-100">
+                      10-Foot Text Scale
                     </span>
-                    {clampChatDelaySeconds(chatSettings.chatDelaySeconds) > 0 && (
+                    <p className="text-xs text-slate-400">
+                      Adjust message size for couch viewing distance.
+                    </p>
+                  </div>
+                  <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-white/[0.04] border border-white/8 shrink-0">
+                    {(['large', 'standard', 'compact'] as ChatFontSize[]).map((size) => (
                       <button
+                        key={size}
                         type="button"
-                        onClick={() => onUpdateChatSettings({ chatDelaySeconds: 0 })}
-                        className="tv-focusable px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[11px] font-medium text-slate-200"
+                        onClick={() => onUpdateChatSettings({ fontSize: size })}
+                        className={`tv-focusable px-3 py-1 text-xs font-medium rounded-md capitalize ${
+                          chatSettings.fontSize === size
+                            ? 'bg-[#7C5CFF] text-white'
+                            : 'text-slate-300 hover:text-white'
+                        }`}
                       >
-                        Reset
+                        {size}
                       </button>
-                    )}
+                    ))}
                   </div>
                 </div>
-                <input
-                  id="settings-chat-delay-slider"
-                  data-testid="settings-chat-delay-slider"
-                  type="range"
-                  min={MIN_CHAT_DELAY_SEC}
-                  max={MAX_CHAT_DELAY_SEC}
-                  step={CHAT_DELAY_STEP_SEC}
-                  value={clampChatDelaySeconds(chatSettings.chatDelaySeconds)}
-                  onChange={(e) =>
-                    onUpdateChatSettings({
-                      chatDelaySeconds: clampChatDelaySeconds(Number(e.target.value)),
-                    })
-                  }
-                  className="tv-focusable w-full accent-[#7C5CFF] rounded-md"
-                />
-              </div>
 
-              <div className="space-y-3 pt-3 border-t border-white/8">
-                <label className="flex items-center justify-between cursor-pointer text-slate-200">
-                  <span>Global Emotes (BTTV · 7TV · FFZ)</span>
+                {/* Backdrop Opacity */}
+                <div className="px-5 py-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-4">
+                    <label
+                      htmlFor="settings-opacity-slider"
+                      className="text-sm font-medium text-slate-100"
+                    >
+                      Backdrop Opacity
+                    </label>
+                    <span className="font-mono tabular-nums text-xs text-slate-300">
+                      {chatSettings.opacity}%
+                    </span>
+                  </div>
+                  <input
+                    id="settings-opacity-slider"
+                    type="range"
+                    min={20}
+                    max={95}
+                    step={5}
+                    value={chatSettings.opacity}
+                    onChange={(e) => onUpdateChatSettings({ opacity: Number(e.target.value) })}
+                    className="tv-focusable w-full accent-[#7C5CFF] rounded-md"
+                  />
+                </div>
+
+                {/* Overlay Width */}
+                <div className="px-5 py-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-4">
+                    <label
+                      htmlFor="settings-width-slider"
+                      className="text-sm font-medium text-slate-100"
+                    >
+                      Overlay Width
+                    </label>
+                    <span className="font-mono tabular-nums text-xs text-slate-300">
+                      {Math.round(chatSettings.widthPercent)}%
+                    </span>
+                  </div>
+                  <input
+                    id="settings-width-slider"
+                    type="range"
+                    min={MIN_OVERLAY_WIDTH_PCT}
+                    max={MAX_OVERLAY_WIDTH_PCT}
+                    step={1}
+                    value={chatSettings.widthPercent}
+                    onChange={(e) =>
+                      onUpdateChatSettings({ widthPercent: Number(e.target.value) })
+                    }
+                    className="tv-focusable w-full accent-[#7C5CFF] rounded-md"
+                  />
+                </div>
+
+                {/* Stream Position (Fullscreen Docked only) */}
+                {chatSettings.mode === 'fullscreen-docked' && (
+                  <div className="px-5 py-4 space-y-2.5">
+                    <div className="flex items-center justify-between gap-4">
+                      <label
+                        htmlFor="settings-stream-offset-slider"
+                        className="text-sm font-medium text-slate-100"
+                      >
+                        Stream Position (Left / Right)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono tabular-nums text-xs text-slate-300">
+                          {streamOffsetPct === 0
+                            ? 'Centered'
+                            : streamOffsetPct < 0
+                              ? `${Math.abs(streamOffsetPct)}% Left`
+                              : `${streamOffsetPct}% Right`}
+                        </span>
+                        {streamOffsetPct !== 0 && (
+                          <button
+                            type="button"
+                            onClick={() => onUpdateChatSettings({ streamOffsetPercent: 0 })}
+                            className="tv-focusable px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[11px] font-medium text-slate-200"
+                          >
+                            Center
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <input
+                      id="settings-stream-offset-slider"
+                      data-testid="settings-stream-offset-slider"
+                      type="range"
+                      min={MIN_STREAM_OFFSET_PCT}
+                      max={MAX_STREAM_OFFSET_PCT}
+                      step={1}
+                      value={streamOffsetPct}
+                      onChange={(e) =>
+                        onUpdateChatSettings({
+                          streamOffsetPercent: clampStreamOffsetPercent(Number(e.target.value)),
+                        })
+                      }
+                      className="tv-focusable w-full accent-[#7C5CFF] rounded-md"
+                    />
+                  </div>
+                )}
+
+                {/* Chat Sync Delay */}
+                <div className="px-5 py-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-4">
+                    <label
+                      htmlFor="settings-chat-delay-slider"
+                      className="text-sm font-medium text-slate-100"
+                    >
+                      Chat Sync Delay
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono tabular-nums text-xs text-slate-300">
+                        {formatChatDelayLabel(chatDelaySec)}
+                      </span>
+                      {chatDelaySec > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onUpdateChatSettings({ chatDelaySeconds: 0 })}
+                          className="tv-focusable px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[11px] font-medium text-slate-200"
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <input
+                    id="settings-chat-delay-slider"
+                    data-testid="settings-chat-delay-slider"
+                    type="range"
+                    min={MIN_CHAT_DELAY_SEC}
+                    max={MAX_CHAT_DELAY_SEC}
+                    step={CHAT_DELAY_STEP_SEC}
+                    value={chatDelaySec}
+                    onChange={(e) =>
+                      onUpdateChatSettings({
+                        chatDelaySeconds: clampChatDelaySeconds(Number(e.target.value)),
+                      })
+                    }
+                    className="tv-focusable w-full accent-[#7C5CFF] rounded-md"
+                  />
+                </div>
+
+                {/* Emote & Timestamp Checkboxes */}
+                <label className="px-5 py-3.5 flex items-center justify-between gap-4 cursor-pointer hover:bg-white/[0.02]">
+                  <div>
+                    <span className="block text-sm font-medium text-slate-100">
+                      Global Emotes (BTTV · 7TV · FFZ)
+                    </span>
+                    <span className="block text-xs text-slate-400">
+                      Render site-wide third-party emotes in chat.
+                    </span>
+                  </div>
                   <input
                     type="checkbox"
                     checked={chatSettings.enableBttvGlobal}
                     onChange={(e) =>
                       onUpdateChatSettings({ enableBttvGlobal: e.target.checked })
                     }
-                    className="tv-focusable w-5 h-5 accent-[#7C5CFF] rounded"
+                    className="tv-focusable w-4 h-4 accent-[#7C5CFF] rounded shrink-0"
                   />
                 </label>
 
-                <label className="flex items-center justify-between cursor-pointer text-slate-200">
-                  <span>Channel Emotes (BTTV · 7TV · FFZ)</span>
+                <label className="px-5 py-3.5 flex items-center justify-between gap-4 cursor-pointer hover:bg-white/[0.02]">
+                  <div>
+                    <span className="block text-sm font-medium text-slate-100">
+                      Channel Emotes (BTTV · 7TV · FFZ)
+                    </span>
+                    <span className="block text-xs text-slate-400">
+                      Load custom emotes specific to the active streamer.
+                    </span>
+                  </div>
                   <input
                     type="checkbox"
                     checked={chatSettings.enableBttvChannel}
                     onChange={(e) =>
                       onUpdateChatSettings({ enableBttvChannel: e.target.checked })
                     }
-                    className="tv-focusable w-5 h-5 accent-[#7C5CFF] rounded"
+                    className="tv-focusable w-4 h-4 accent-[#7C5CFF] rounded shrink-0"
                   />
                 </label>
 
-                <label className="flex items-center justify-between cursor-pointer text-slate-200">
-                  <span>Show Timestamps in Chat</span>
+                <label className="px-5 py-3.5 flex items-center justify-between gap-4 cursor-pointer hover:bg-white/[0.02]">
+                  <div>
+                    <span className="block text-sm font-medium text-slate-100">
+                      Show Timestamps in Chat
+                    </span>
+                    <span className="block text-xs text-slate-400">
+                      Prefix incoming chat messages with local clock time.
+                    </span>
+                  </div>
                   <input
                     type="checkbox"
                     checked={chatSettings.showTimestamps}
                     onChange={(e) =>
                       onUpdateChatSettings({ showTimestamps: e.target.checked })
                     }
-                    className="tv-focusable w-5 h-5 accent-[#7C5CFF] rounded"
+                    className="tv-focusable w-4 h-4 accent-[#7C5CFF] rounded shrink-0"
                   />
                 </label>
               </div>
-            </div>
-          </section>
+            </section>
 
-          {/* Left Channel Sidebar Visibility Controls */}
-          <section
-            aria-label="Left sidebar settings"
-            data-testid="settings-sidebar-section"
-            className="rounded-2xl bg-[#141923] border border-white/8 p-7 space-y-6"
-          >
-            <div className="flex items-start gap-3">
-              <PanelLeft className="w-5 h-5 text-[#7C5CFF] shrink-0 mt-0.5" aria-hidden="true" />
-              <div className="space-y-1">
-                <h2 className="text-xl font-semibold text-white">Left Channel Sidebar</h2>
-                <p className="text-sm text-slate-400">
-                  Show or hide the entire sidebar, the top pinned list (up to 3), and bottom live suggestions.
+            {/* 3. Left Channel Sidebar */}
+            <section
+              id="settings-cat-sidebar"
+              aria-label="Left sidebar settings"
+              data-testid="settings-sidebar-section"
+              className="scroll-mt-24 space-y-3"
+            >
+              <div>
+                <h2 className="text-base font-semibold text-white">Channel Sidebar</h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Control sidebar visibility, pinned favorites, suggested live channels, and panel width.
                 </p>
               </div>
-            </div>
 
-            <div className="space-y-5 text-sm">
-              <div className="flex items-start justify-between gap-4">
-                <div className="space-y-0.5">
-                  <span className="block text-slate-200 font-medium">Show Left Sidebar</span>
-                  <p className="text-xs text-slate-400">
-                    Toggle the entire Twitch-style left channel bar on or off.
-                  </p>
+              <div className="rounded-xl bg-[#111620] border border-white/8 divide-y divide-white/8">
+                <div className="px-5 py-4 flex items-center justify-between gap-4">
+                  <div className="space-y-0.5">
+                    <span className="block text-sm font-medium text-slate-100">
+                      Show Left Sidebar
+                    </span>
+                    <p className="text-xs text-slate-400">
+                      Display the left channel navigation panel across Browse, Followed, and Search.
+                    </p>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Toggle left sidebar"
+                    className="inline-flex items-center gap-1 p-1 rounded-lg bg-white/[0.04] border border-white/8 shrink-0"
+                  >
+                    <button
+                      type="button"
+                      data-testid="sidebar-whole-on"
+                      onClick={() => onUpdateSidebarSettings({ showSidebar: true })}
+                      className={`tv-focusable px-3 py-1 text-xs font-medium rounded-md ${
+                        sidebarSettings.showSidebar
+                          ? 'bg-[#7C5CFF] text-white'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      On
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="sidebar-whole-off"
+                      onClick={() => onUpdateSidebarSettings({ showSidebar: false })}
+                      className={`tv-focusable px-3 py-1 text-xs font-medium rounded-md ${
+                        !sidebarSettings.showSidebar
+                          ? 'bg-[#7C5CFF] text-white'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Off
+                    </button>
+                  </div>
                 </div>
-                <div
-                  role="group"
-                  aria-label="Toggle left sidebar"
-                  className="flex items-center gap-1 p-1 rounded-lg bg-[#0B0E14] border border-white/10 shrink-0"
-                >
-                  <button
-                    type="button"
-                    data-testid="sidebar-whole-on"
-                    onClick={() => onUpdateSidebarSettings({ showSidebar: true })}
-                    className={`tv-focusable px-3 py-1.5 text-xs font-medium rounded-md ${
-                      sidebarSettings.showSidebar
-                        ? 'bg-[#7C5CFF] text-white'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
+
+                <div className="px-5 py-4 flex items-center justify-between gap-4">
+                  <div className="space-y-0.5">
+                    <span className="block text-sm font-medium text-slate-100">
+                      Show Pinned Channels
+                    </span>
+                    <p className="text-xs text-slate-400">
+                      Pin up to 3 favorite channels at the top of the sidebar.
+                    </p>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Toggle pinned channels in sidebar"
+                    className="inline-flex items-center gap-1 p-1 rounded-lg bg-white/[0.04] border border-white/8 shrink-0"
                   >
-                    On
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="sidebar-whole-off"
-                    onClick={() => onUpdateSidebarSettings({ showSidebar: false })}
-                    className={`tv-focusable px-3 py-1.5 text-xs font-medium rounded-md ${
-                      !sidebarSettings.showSidebar
-                        ? 'bg-[#7C5CFF] text-white'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
+                    <button
+                      type="button"
+                      data-testid="sidebar-pinned-on"
+                      onClick={() => onUpdateSidebarSettings({ showPinned: true })}
+                      className={`tv-focusable px-3 py-1 text-xs font-medium rounded-md ${
+                        sidebarSettings.showPinned
+                          ? 'bg-[#7C5CFF] text-white'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      On
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="sidebar-pinned-off"
+                      onClick={() => onUpdateSidebarSettings({ showPinned: false })}
+                      className={`tv-focusable px-3 py-1 text-xs font-medium rounded-md ${
+                        !sidebarSettings.showPinned
+                          ? 'bg-[#7C5CFF] text-white'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Off
+                    </button>
+                  </div>
+                </div>
+
+                <div className="px-5 py-4 flex items-center justify-between gap-4">
+                  <div className="space-y-0.5">
+                    <span className="block text-sm font-medium text-slate-100">
+                      Show Suggested Channels
+                    </span>
+                    <p className="text-xs text-slate-400">
+                      List live suggested streams at the bottom of the sidebar.
+                    </p>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Toggle suggested channels in sidebar"
+                    className="inline-flex items-center gap-1 p-1 rounded-lg bg-white/[0.04] border border-white/8 shrink-0"
                   >
-                    Off
-                  </button>
+                    <button
+                      type="button"
+                      data-testid="sidebar-suggestions-on"
+                      onClick={() => onUpdateSidebarSettings({ showSuggestions: true })}
+                      className={`tv-focusable px-3 py-1 text-xs font-medium rounded-md ${
+                        sidebarSettings.showSuggestions
+                          ? 'bg-[#7C5CFF] text-white'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      On
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="sidebar-suggestions-off"
+                      onClick={() => onUpdateSidebarSettings({ showSuggestions: false })}
+                      className={`tv-focusable px-3 py-1 text-xs font-medium rounded-md ${
+                        !sidebarSettings.showSuggestions
+                          ? 'bg-[#7C5CFF] text-white'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Off
+                    </button>
+                  </div>
+                </div>
+
+                <div className="px-5 py-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-4">
+                    <label
+                      htmlFor="settings-sidebar-width-slider"
+                      className="text-sm font-medium text-slate-100"
+                    >
+                      Sidebar Width
+                    </label>
+                    <span className="font-mono tabular-nums text-xs text-slate-300">
+                      {sidebarSettings.widthPx}px
+                    </span>
+                  </div>
+                  <input
+                    id="settings-sidebar-width-slider"
+                    data-testid="settings-sidebar-width-slider"
+                    type="range"
+                    min={MIN_SIDEBAR_WIDTH}
+                    max={MAX_SIDEBAR_WIDTH}
+                    step={10}
+                    value={sidebarSettings.widthPx}
+                    onChange={(e) =>
+                      onUpdateSidebarSettings({
+                        widthPx: clampSidebarWidth(Number(e.target.value)),
+                      })
+                    }
+                    className="tv-focusable w-full accent-[#7C5CFF] rounded-md"
+                  />
                 </div>
               </div>
+            </section>
 
-              <div className="flex items-start justify-between gap-4 pt-4 border-t border-white/8">
-                <div className="space-y-0.5">
-                  <span className="block text-slate-200 font-medium">
-                    Show Pinned Channels (Top, max 3)
+            {/* 4. App Updates */}
+            <section
+              id="settings-cat-updates"
+              aria-label="App updates"
+              data-testid="settings-updates-section"
+              className="scroll-mt-24 space-y-3"
+            >
+              <div className="flex flex-wrap items-baseline justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold text-white">App Updates</h2>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Patch UI and API bundles from GitHub Releases without re-downloading the AppImage.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 text-xs font-mono tabular-nums text-slate-400 shrink-0">
+                  <span data-testid="settings-current-version" className="text-slate-200 font-semibold">
+                    v{updateStatus?.currentVersion || '1.0.0'}
                   </span>
-                  <p className="text-xs text-slate-400">
-                    Display up to 3 pinned favorite channels at the top of the sidebar.
-                  </p>
-                </div>
-                <div
-                  role="group"
-                  aria-label="Toggle pinned channels in sidebar"
-                  className="flex items-center gap-1 p-1 rounded-lg bg-[#0B0E14] border border-white/10 shrink-0"
-                >
-                  <button
-                    type="button"
-                    data-testid="sidebar-pinned-on"
-                    onClick={() => onUpdateSidebarSettings({ showPinned: true })}
-                    className={`tv-focusable px-3 py-1.5 text-xs font-medium rounded-md ${
-                      sidebarSettings.showPinned
-                        ? 'bg-[#7C5CFF] text-white'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    On
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="sidebar-pinned-off"
-                    onClick={() => onUpdateSidebarSettings({ showPinned: false })}
-                    className={`tv-focusable px-3 py-1.5 text-xs font-medium rounded-md ${
-                      !sidebarSettings.showPinned
-                        ? 'bg-[#7C5CFF] text-white'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    Off
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex items-start justify-between gap-4 pt-4 border-t border-white/8">
-                <div className="space-y-0.5">
-                  <span className="block text-slate-200 font-medium">
-                    Show Suggested Channels (Bottom)
-                  </span>
-                  <p className="text-xs text-slate-400">
-                    Show live channel suggestions at the bottom of the sidebar.
-                  </p>
-                </div>
-                <div
-                  role="group"
-                  aria-label="Toggle suggested channels in sidebar"
-                  className="flex items-center gap-1 p-1 rounded-lg bg-[#0B0E14] border border-white/10 shrink-0"
-                >
-                  <button
-                    type="button"
-                    data-testid="sidebar-suggestions-on"
-                    onClick={() => onUpdateSidebarSettings({ showSuggestions: true })}
-                    className={`tv-focusable px-3 py-1.5 text-xs font-medium rounded-md ${
-                      sidebarSettings.showSuggestions
-                        ? 'bg-[#7C5CFF] text-white'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    On
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="sidebar-suggestions-off"
-                    onClick={() => onUpdateSidebarSettings({ showSuggestions: false })}
-                    className={`tv-focusable px-3 py-1.5 text-xs font-medium rounded-md ${
-                      !sidebarSettings.showSuggestions
-                        ? 'bg-[#7C5CFF] text-white'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    Off
-                  </button>
-                </div>
-              </div>
-
-              <div className="pt-4 border-t border-white/8">
-                <div className="flex items-center justify-between text-slate-200 mb-1.5">
-                  <label htmlFor="settings-sidebar-width-slider">Sidebar Width</label>
-                  <span className="font-mono tabular-nums text-xs text-slate-400">
-                    {sidebarSettings.widthPx}px
-                  </span>
-                </div>
-                <input
-                  id="settings-sidebar-width-slider"
-                  data-testid="settings-sidebar-width-slider"
-                  type="range"
-                  min={MIN_SIDEBAR_WIDTH}
-                  max={MAX_SIDEBAR_WIDTH}
-                  step={10}
-                  value={sidebarSettings.widthPx}
-                  onChange={(e) =>
-                    onUpdateSidebarSettings({ widthPx: clampSidebarWidth(Number(e.target.value)) })
-                  }
-                  className="tv-focusable w-full accent-[#7C5CFF] rounded-md"
-                />
-              </div>
-            </div>
-          </section>
-
-          {/* App Updates (Silent GitHub Releases UI & API Bundle Patching) */}
-          <section
-            aria-label="App updates"
-            data-testid="settings-updates-section"
-            className="rounded-2xl bg-[#141923] border border-white/8 p-7 space-y-6"
-          >
-            <div className="flex items-start justify-between gap-4">
-              <div className="flex items-start gap-3">
-                <ArrowUpCircle className="w-5 h-5 text-[#7C5CFF] shrink-0 mt-0.5" aria-hidden="true" />
-                <div className="space-y-1">
-                  <h2 className="text-xl font-semibold text-white">App Updates</h2>
-                  <p className="text-sm text-slate-400">
-                    Patch CouchCast UI and API updates silently from GitHub Releases without re-downloading the full AppImage.
-                  </p>
-                </div>
-              </div>
-              <span
-                data-testid="settings-current-version"
-                className="font-mono tabular-nums text-xs font-semibold text-slate-200 px-2.5 py-1 rounded-md bg-[#0B0E14] border border-white/10 shrink-0"
-              >
-                v{updateStatus?.currentVersion || '1.0.0'}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums text-slate-400">
-              <span>
-                {updateStatus?.patchSource === 'local-override'
-                  ? `Patched bundle (${updateStatus.activeOverrideVersion})`
-                  : 'Built-in AppImage'}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>Shell v{updateStatus?.nativeVersion || '1.0.0'}</span>
-              {updateStatus?.lastCheckedAt && (
-                <>
                   <span aria-hidden="true">·</span>
                   <span>
-                    Checked {new Date(updateStatus.lastCheckedAt).toLocaleTimeString()}
+                    {updateStatus?.patchSource === 'local-override'
+                      ? `Patched (${updateStatus.activeOverrideVersion})`
+                      : 'Built-in'}
                   </span>
-                </>
-              )}
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void onCheckForUpdates(repoInput);
-              }}
-              noValidate
-              className="space-y-2.5"
-            >
-              <label
-                htmlFor="updates-github-repo-input"
-                className="block text-sm font-medium text-slate-200"
-              >
-                GitHub Releases Repository
-              </label>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  id="updates-github-repo-input"
-                  data-testid="updates-github-repo-input"
-                  type="text"
-                  value={repoInput}
-                  onChange={(e) => setRepoInput(e.target.value)}
-                  placeholder="LocalEClown/CouchCast"
-                  className="tv-focusable flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-[#0B0E14] border border-white/12 text-sm font-mono text-white placeholder:text-slate-500 focus:border-[#7C5CFF]"
-                />
-                <button
-                  type="button"
-                  data-testid="updates-save-repo-btn"
-                  onClick={() => void onSaveUpdateRepo(repoInput)}
-                  className="tv-focusable px-4 py-2.5 rounded-xl bg-white/8 hover:bg-white/15 border border-white/12 text-xs font-semibold text-slate-200 whitespace-nowrap shrink-0"
-                >
-                  Save Repo
-                </button>
-              </div>
-            </form>
-
-            {updateActionError && (
-              <p role="alert" data-testid="updates-error-msg" className="text-xs text-rose-300">
-                {updateActionError}
-              </p>
-            )}
-
-            {updateStatus?.pendingRestartVersion ? (
-              <div
-                data-testid="updates-staged-box"
-                className="rounded-xl bg-emerald-500/10 border border-emerald-500/35 p-4 space-y-3"
-              >
-                <div className="flex items-center gap-2 text-sm font-semibold text-emerald-300">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>
-                    Update v{updateStatus.pendingRestartVersion} downloaded and verified
-                  </span>
-                </div>
-                <p className="text-xs text-slate-300">
-                  Restart CouchCast whenever you are ready to switch to the updated bundle.
-                </p>
-                <button
-                  type="button"
-                  data-testid="settings-restart-update-btn"
-                  disabled={isRestartingForUpdate}
-                  onClick={() => void onRestartToUpdate()}
-                  className="tv-focusable inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#7C5CFF] hover:bg-[#6B4AF0] disabled:opacity-60 text-xs font-semibold text-white whitespace-nowrap"
-                >
-                  <RefreshCw
-                    className={`w-4 h-4 ${isRestartingForUpdate ? 'animate-spin' : ''}`}
-                    aria-hidden="true"
-                  />
-                  {isRestartingForUpdate ? 'Restarting...' : 'Restart to Update'}
-                </button>
-              </div>
-            ) : updateStatus?.updateAvailable && updateStatus.latestVersion ? (
-              <div
-                data-testid="updates-available-box"
-                className="rounded-xl bg-[#0B0E14] border border-[#7C5CFF]/40 p-4 space-y-3"
-              >
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-sm font-semibold text-white font-mono tabular-nums">
-                    v{updateStatus.latestVersion} available
-                  </span>
-                  {updateStatus.bundleSizeBytes !== null && (
-                    <span className="text-xs font-mono tabular-nums text-slate-400">
-                      {(updateStatus.bundleSizeBytes / (1024 * 1024)).toFixed(2)} MB bundle
-                    </span>
-                  )}
-                </div>
-
-                {updateStatus.releaseNotes && (
-                  <p className="text-xs text-slate-300 line-clamp-3 whitespace-pre-line">
-                    {updateStatus.releaseNotes}
-                  </p>
-                )}
-
-                {updateStatus.requiresNativeUpdate && (
-                  <p className="text-xs text-amber-300">
-                    This release requires AppImage shell v{updateStatus.minNativeVersion}. Download the latest AppImage from GitHub Releases once, then resume automatic patching.
-                  </p>
-                )}
-
-                <div className="flex flex-wrap items-center gap-2.5">
-                  {!updateStatus.requiresNativeUpdate && (
-                    <button
-                      type="button"
-                      data-testid="settings-install-update-btn"
-                      disabled={isInstallingUpdate || !updateStatus.canSelfPatch}
-                      onClick={() => void onInstallUpdate()}
-                      className="tv-focusable inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#7C5CFF] hover:bg-[#6B4AF0] disabled:opacity-55 text-xs font-semibold text-white whitespace-nowrap"
-                    >
-                      <Download className="w-4 h-4" aria-hidden="true" />
-                      {isInstallingUpdate
-                        ? 'Downloading & Verifying...'
-                        : `Update Now (v${updateStatus.latestVersion})`}
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    data-testid="settings-check-updates-btn"
-                    disabled={isCheckingUpdates}
-                    onClick={() => void onCheckForUpdates(repoInput)}
-                    className="tv-focusable inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-white/8 hover:bg-white/15 border border-white/12 text-xs font-semibold text-slate-200 whitespace-nowrap"
-                  >
-                    <RefreshCw
-                      className={`w-3.5 h-3.5 ${isCheckingUpdates ? 'animate-spin' : ''}`}
-                      aria-hidden="true"
-                    />
-                    {isCheckingUpdates ? 'Checking...' : 'Check Again'}
-                  </button>
+                  <span aria-hidden="true">·</span>
+                  <span>Shell v{updateStatus?.nativeVersion || '1.0.0'}</span>
                 </div>
               </div>
-            ) : (
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/8">
-                <div className="text-xs text-slate-400">
-                  {updateStatus?.lastCheckedAt && !updateActionError ? (
-                    <span className="text-emerald-300 font-medium">
-                      Up to date (v{updateStatus.currentVersion})
-                    </span>
-                  ) : !updateStatus?.canSelfPatch ? (
-                    <span>
-                      Running in browser server mode · In-app patching activates inside the Linux AppImage
-                    </span>
-                  ) : (
-                    <span>Downloads only lightweight UI &amp; API bundles</span>
-                  )}
-                </div>
 
-                <div className="flex items-center gap-2">
-                  {updateStatus?.patchSource === 'local-override' && (
-                    <button
-                      type="button"
-                      data-testid="settings-restore-builtin-btn"
-                      onClick={() => void onRestoreBuiltinUpdate()}
-                      className="tv-focusable px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/15 border border-white/12 text-xs font-medium text-slate-200 whitespace-nowrap"
-                    >
-                      Restore Built-in Version
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    data-testid="settings-check-updates-btn"
-                    disabled={isCheckingUpdates}
-                    onClick={() => void onCheckForUpdates(repoInput)}
-                    className="tv-focusable inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#7C5CFF] hover:bg-[#6B4AF0] disabled:opacity-60 text-xs font-semibold text-white whitespace-nowrap"
-                  >
-                    <RefreshCw
-                      className={`w-3.5 h-3.5 ${isCheckingUpdates ? 'animate-spin' : ''}`}
-                      aria-hidden="true"
-                    />
-                    {isCheckingUpdates ? 'Checking...' : 'Check for Updates'}
-                  </button>
-                </div>
-              </div>
-            )}
-          </section>
-
-          {/* Red Danger Zone: Delete All Saved Info */}
-          <section
-            aria-label="Delete all saved info"
-            data-testid="settings-delete-all-section"
-            className="rounded-2xl bg-rose-950/20 border border-rose-500/40 p-7 space-y-5 lg:col-span-2"
-          >
-            <div className="flex items-start gap-3">
-              <Trash2 className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
-              <div className="space-y-1">
-                <h2 className="text-xl font-semibold text-rose-300">Delete All Saved Info</h2>
-                <p className="text-sm text-rose-100/80 leading-relaxed">
-                  Permanently remove your Local Only account, followed channels, pinned channels, and all saved preferences. All local info is also cleared automatically when resetting or uninstalling the app.
-                </p>
-              </div>
-            </div>
-
-            <form onSubmit={handleDeleteAllSubmit} noValidate className="space-y-4">
-              <div className="space-y-2">
-                <label
-                  htmlFor="delete-all-confirm-input"
-                  className="block text-sm font-medium text-rose-200"
-                >
-                  Type <span className="font-mono text-white">delete all</span> to confirm
-                </label>
-                <input
-                  id="delete-all-confirm-input"
-                  data-testid="delete-all-confirm-input"
-                  type="text"
-                  value={deleteConfirmInput}
-                  onChange={(e) => {
-                    setDeleteConfirmInput(e.target.value);
-                    if (deleteError) setDeleteError(null);
-                    if (deleteSuccess) setDeleteSuccess(null);
+              <div className="rounded-xl bg-[#111620] border border-white/8 divide-y divide-white/8">
+                {/* GitHub Repo Row */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void onCheckForUpdates(repoInput);
                   }}
-                  placeholder="delete all"
-                  aria-invalid={Boolean(deleteError)}
-                  className="tv-focusable w-full px-4 py-2.5 rounded-xl bg-[#0B0E14] border border-rose-500/35 text-sm text-white placeholder:text-slate-500 focus:border-rose-400"
-                />
+                  noValidate
+                  className="px-5 py-4 space-y-2.5"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <label
+                      htmlFor="updates-github-repo-input"
+                      className="text-sm font-medium text-slate-100"
+                    >
+                      GitHub Releases Repository
+                    </label>
+                    {updateStatus?.lastCheckedAt && (
+                      <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                        Checked {new Date(updateStatus.lastCheckedAt).toLocaleTimeString()}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      id="updates-github-repo-input"
+                      data-testid="updates-github-repo-input"
+                      type="text"
+                      value={repoInput}
+                      onChange={(e) => setRepoInput(e.target.value)}
+                      placeholder="LocalEClown/CouchCast"
+                      className="tv-focusable flex-1 min-w-0 px-3.5 py-2 rounded-lg bg-[#0B0E14] border border-white/12 text-sm font-mono text-white placeholder:text-slate-500 focus:border-[#7C5CFF]"
+                    />
+                    <button
+                      type="button"
+                      data-testid="updates-save-repo-btn"
+                      onClick={() => void onSaveUpdateRepo(repoInput)}
+                      className="tv-focusable px-4 py-2 rounded-lg bg-white/8 hover:bg-white/14 border border-white/12 text-xs font-semibold text-slate-200 whitespace-nowrap shrink-0"
+                    >
+                      Save Repo
+                    </button>
+                  </div>
+                  {updateActionError && (
+                    <p role="alert" data-testid="updates-error-msg" className="text-xs text-rose-300 pt-1">
+                      {updateActionError}
+                    </p>
+                  )}
+                </form>
+
+                {/* Status & Action Row */}
+                {updateStatus?.pendingRestartVersion ? (
+                  <div
+                    data-testid="updates-staged-box"
+                    className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-emerald-500/[0.06]"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2 text-sm font-semibold text-emerald-300">
+                        <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        <span>
+                          Update v{updateStatus.pendingRestartVersion} downloaded and verified
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-300">
+                        Restart CouchCast whenever you are ready to switch to the updated bundle.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="settings-restart-update-btn"
+                      disabled={isRestartingForUpdate}
+                      onClick={() => void onRestartToUpdate()}
+                      className="tv-focusable inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#7C5CFF] hover:bg-[#6B4AF0] disabled:opacity-60 text-xs font-semibold text-white whitespace-nowrap shrink-0"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${isRestartingForUpdate ? 'animate-spin' : ''}`}
+                        aria-hidden="true"
+                      />
+                      {isRestartingForUpdate ? 'Restarting...' : 'Restart to Update'}
+                    </button>
+                  </div>
+                ) : updateStatus?.updateAvailable && updateStatus.latestVersion ? (
+                  <div data-testid="updates-available-box" className="px-5 py-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-white font-mono tabular-nums">
+                        v{updateStatus.latestVersion} available
+                      </span>
+                      {updateStatus.bundleSizeBytes !== null && (
+                        <span className="text-xs font-mono tabular-nums text-slate-400">
+                          {(updateStatus.bundleSizeBytes / (1024 * 1024)).toFixed(2)} MB bundle
+                        </span>
+                      )}
+                    </div>
+
+                    {updateStatus.releaseNotes && (
+                      <p className="text-xs text-slate-300 line-clamp-3 whitespace-pre-line">
+                        {updateStatus.releaseNotes}
+                      </p>
+                    )}
+
+                    {updateStatus.requiresNativeUpdate && (
+                      <p className="text-xs text-amber-300">
+                        This release requires AppImage shell v{updateStatus.minNativeVersion}. Download the latest AppImage from GitHub Releases once, then resume automatic patching.
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {!updateStatus.requiresNativeUpdate && (
+                        <button
+                          type="button"
+                          data-testid="settings-install-update-btn"
+                          disabled={isInstallingUpdate || !updateStatus.canSelfPatch}
+                          onClick={() => void onInstallUpdate()}
+                          className="tv-focusable inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#7C5CFF] hover:bg-[#6B4AF0] disabled:opacity-55 text-xs font-semibold text-white whitespace-nowrap"
+                        >
+                          <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                          {isInstallingUpdate
+                            ? 'Downloading & Verifying...'
+                            : `Update Now (v${updateStatus.latestVersion})`}
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        data-testid="settings-check-updates-btn"
+                        disabled={isCheckingUpdates}
+                        onClick={() => void onCheckForUpdates(repoInput)}
+                        className="tv-focusable inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/14 border border-white/12 text-xs font-semibold text-slate-200 whitespace-nowrap"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${isCheckingUpdates ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
+                        />
+                        {isCheckingUpdates ? 'Checking...' : 'Check Again'}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="text-xs text-slate-400">
+                      {updateStatus?.lastCheckedAt && !updateActionError ? (
+                        <span className="text-emerald-300 font-medium">
+                          Up to date (v{updateStatus.currentVersion})
+                        </span>
+                      ) : !updateStatus?.canSelfPatch ? (
+                        <span>
+                          Running in browser server mode · In-app patching activates inside the Linux AppImage
+                        </span>
+                      ) : (
+                        <span>Downloads only lightweight UI &amp; API bundles</span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {updateStatus?.patchSource === 'local-override' && (
+                        <button
+                          type="button"
+                          data-testid="settings-restore-builtin-btn"
+                          onClick={() => void onRestoreBuiltinUpdate()}
+                          className="tv-focusable px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/14 border border-white/12 text-xs font-medium text-slate-200 whitespace-nowrap"
+                        >
+                          Restore Built-in Version
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        data-testid="settings-check-updates-btn"
+                        disabled={isCheckingUpdates}
+                        onClick={() => void onCheckForUpdates(repoInput)}
+                        className="tv-focusable inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#7C5CFF] hover:bg-[#6B4AF0] disabled:opacity-60 text-xs font-semibold text-white whitespace-nowrap"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${isCheckingUpdates ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
+                        />
+                        {isCheckingUpdates ? 'Checking...' : 'Check for Updates'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* 5. Saved Data / Delete All */}
+            <section
+              id="settings-cat-danger"
+              aria-label="Delete all saved info"
+              data-testid="settings-delete-all-section"
+              className="scroll-mt-24 space-y-3"
+            >
+              <div>
+                <h2 className="text-base font-semibold text-rose-300">Saved Data</h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Permanently clear your Local Only account, followed channels, pinned favorites, and stored preferences.
+                </p>
               </div>
 
-              {deleteError && (
-                <p role="alert" data-testid="delete-all-error" className="text-xs text-rose-300">
-                  {deleteError}
-                </p>
-              )}
+              <div className="rounded-xl bg-[#111620] border border-rose-500/25 px-5 py-4">
+                <form onSubmit={handleDeleteAllSubmit} noValidate className="space-y-3">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="delete-all-confirm-input"
+                      className="block text-sm font-medium text-slate-200"
+                    >
+                      Type <span className="font-mono text-white">delete all</span> to confirm
+                    </label>
+                    <div className="flex flex-col sm:flex-row gap-2.5">
+                      <input
+                        id="delete-all-confirm-input"
+                        data-testid="delete-all-confirm-input"
+                        type="text"
+                        value={deleteConfirmInput}
+                        onChange={(e) => {
+                          setDeleteConfirmInput(e.target.value);
+                          if (deleteError) setDeleteError(null);
+                          if (deleteSuccess) setDeleteSuccess(null);
+                        }}
+                        placeholder="delete all"
+                        aria-invalid={Boolean(deleteError)}
+                        className="tv-focusable flex-1 min-w-0 px-3.5 py-2 rounded-lg bg-[#0B0E14] border border-rose-500/30 text-sm text-white placeholder:text-slate-500 focus:border-rose-400"
+                      />
+                      <button
+                        type="submit"
+                        data-testid="delete-all-submit-btn"
+                        disabled={isDeleting}
+                        className="tv-focusable inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-xs font-semibold text-white whitespace-nowrap shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        {isDeleting ? 'Deleting...' : 'Delete All Saved Info'}
+                      </button>
+                    </div>
+                  </div>
 
-              {deleteSuccess && (
-                <p role="status" data-testid="delete-all-success" className="text-xs text-emerald-300">
-                  {deleteSuccess}
-                </p>
-              )}
+                  {deleteError && (
+                    <p role="alert" data-testid="delete-all-error" className="text-xs text-rose-300">
+                      {deleteError}
+                    </p>
+                  )}
 
-              <button
-                type="submit"
-                data-testid="delete-all-submit-btn"
-                disabled={isDeleting}
-                className="tv-focusable inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-sm font-semibold text-white whitespace-nowrap"
-              >
-                <Trash2 className="w-4 h-4" aria-hidden="true" />
-                {isDeleting ? 'Deleting...' : 'Delete All Saved Info'}
-              </button>
-            </form>
-          </section>
-        </main>
+                  {deleteSuccess && (
+                    <p role="status" data-testid="delete-all-success" className="text-xs text-emerald-300">
+                      {deleteSuccess}
+                    </p>
+                  )}
+                </form>
+              </div>
+            </section>
+          </main>
+        </div>
       ) : (
         <FlatpakView embedded />
       )}

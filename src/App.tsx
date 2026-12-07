@@ -33,6 +33,7 @@ import {
 import { BrowseView } from './components/BrowseView';
 import { ChannelSidebar } from './components/ChannelSidebar';
 import { FollowingView } from './components/FollowingView';
+import { MiniPlayerPip } from './components/MiniPlayerPip';
 import { PinnedLivePill } from './components/PinnedLivePill';
 import { PlayerView, type PlayerRemoteControls } from './components/PlayerView';
 import { LoginView } from './components/LoginView';
@@ -60,6 +61,9 @@ export default function App() {
   const [returnView, setReturnView] = useState<'browse' | 'followed' | 'search'>('browse');
   const [directoryChannels, setDirectoryChannels] = useState<StreamChannel[]>(CURATED_CHANNELS);
   const [activeChannel, setActiveChannel] = useState<StreamChannel>(CURATED_CHANNELS[0]);
+  const [pipChannel, setPipChannel] = useState<StreamChannel | null>(null);
+  const [playerMuted, setPlayerMuted] = useState(false);
+  const [playerVolume, setPlayerVolume] = useState(80);
   const playerControlsRef = useRef<PlayerRemoteControls | null>(null);
   const pinNoticeTimerRef = useRef<number | null>(null);
 
@@ -160,10 +164,12 @@ export default function App() {
     void refreshAuthSession();
   }, [refreshAuthSession]);
 
-  // Load real currently-live Twitch streams for instant 1080p60 HLS playback
+  // Load real currently-live Twitch streams for instant 1080p60 HLS playback and refresh every 60s
   useEffect(() => {
     let cancelled = false;
-    (async () => {
+    let initialLoad = true;
+
+    const loadDirectory = async () => {
       try {
         const res = await fetch('/api/twitch/live');
         if (!res.ok) {
@@ -172,16 +178,28 @@ export default function App() {
         const data = (await res.json()) as { channels?: StreamChannel[] };
         if (cancelled || !Array.isArray(data.channels) || data.channels.length === 0) return;
         setDirectoryChannels(data.channels);
-        setActiveChannel((prev) => (prev.id === CURATED_CHANNELS[0].id ? data.channels![0] : prev));
+        if (initialLoad) {
+          initialLoad = false;
+          setActiveChannel((prev) =>
+            prev.id === CURATED_CHANNELS[0].id ? data.channels![0] : prev
+          );
+        }
       } catch (error: unknown) {
         if (!cancelled) {
           logOperationError('twitch.fetchLiveDirectory', error);
         }
       }
-    })();
+    };
+
+    void loadDirectory();
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void loadDirectory();
+    }, 60_000);
 
     return () => {
       cancelled = true;
+      window.clearInterval(timer);
     };
   }, []);
 
@@ -519,11 +537,17 @@ export default function App() {
       if (view === 'followed' || view === 'browse' || view === 'search') {
         setReturnView(view);
       }
+      setPipChannel(null);
       setActiveChannel(channel);
       setView('watch');
     },
     [view]
   );
+
+  const handleLeavePlayerToPip = useCallback(() => {
+    setPipChannel(activeChannel);
+    setView(returnView);
+  }, [activeChannel, returnView]);
 
   const handleToggleFollow = useCallback((channel: StreamChannel) => {
     setFollowedLogins((prev) =>
@@ -607,6 +631,7 @@ export default function App() {
     }
 
     const defaults = getDefaultLocalSnapshot();
+    setPipChannel(null);
     setOauthSessionToken(null);
     setOauthSession(null);
     setAccountFollowedChannels([]);
@@ -715,6 +740,7 @@ export default function App() {
             if (view === 'watch') {
               playerControlsRef.current?.cycleChatMode();
             } else {
+              setPipChannel(null);
               setView('watch');
             }
             break;
@@ -897,10 +923,14 @@ export default function App() {
           followedLogins={followedLogins}
           sidebarSettings={sidebarSettings}
           pinLimitNotice={pinLimitNotice}
+          isMuted={playerMuted}
+          volume={playerVolume}
+          onMuteChange={setPlayerMuted}
+          onVolumeChange={setPlayerVolume}
           onSelectChannel={handleSelectChannel}
           onTogglePin={handleTogglePin}
           onResizeSidebar={handleResizeSidebar}
-          onBack={() => setView(returnView)}
+          onBack={handleLeavePlayerToPip}
           onToggleFollow={handleToggleFollow}
           onChangeQuality={setQuality}
           onUpdateChatSettings={handleUpdateChatSettings}
@@ -1172,6 +1202,18 @@ export default function App() {
           </span>
         </div>
       </footer>
+
+      {pipChannel && (
+        <MiniPlayerPip
+          channel={pipChannel}
+          quality={quality}
+          isMuted={playerMuted}
+          volume={playerVolume}
+          onMuteChange={setPlayerMuted}
+          onExpand={handleSelectChannel}
+          onClose={() => setPipChannel(null)}
+        />
+      )}
 
       {pinnedLiveOverlay}
     </div>

@@ -8,7 +8,7 @@ export interface OverlayBoxPct {
   heightPercent: number;
 }
 
-export const MIN_OVERLAY_WIDTH_PCT = 18;
+export const MIN_OVERLAY_WIDTH_PCT = 12;
 export const MAX_OVERLAY_WIDTH_PCT = 65;
 export const MIN_OVERLAY_HEIGHT_PCT = 25;
 export const MAX_OVERLAY_HEIGHT_PCT = 96;

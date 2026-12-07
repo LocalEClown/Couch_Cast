@@ -209,7 +209,7 @@ async function buildAppImage() {
     typeof rootPkg.version === 'string' && rootPkg.version !== '0.0.0'
       ? rootPkg.version.trim().replace(/^v/i, '')
       : '1.0.0';
-  const builtinRepo = (process.env.COUCHCAST_GITHUB_REPO || 'LocalEClown/CouchCast').trim();
+  const builtinRepo = (process.env.COUCHCAST_GITHUB_REPO || 'LocalEClown/Couch_Cast').trim();
 
   fs.writeFileSync(
     path.join(resourcesApp, 'package.json'),

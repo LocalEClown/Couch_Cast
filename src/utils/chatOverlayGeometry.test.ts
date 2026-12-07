@@ -35,6 +35,11 @@ describe('chatOverlayGeometry', () => {
       heightPercent: 5,
     });
     assert.equal(tooSmall.widthPercent, MIN_OVERLAY_WIDTH_PCT);
+    assert.ok(MIN_OVERLAY_WIDTH_PCT <= 14);
+    assert.equal(
+      clampOverlayBox({ xPercent: 80, yPercent: 5, widthPercent: 15, heightPercent: 80 }).widthPercent,
+      15
+    );
     assert.equal(tooSmall.heightPercent, MIN_OVERLAY_HEIGHT_PCT);
     assert.equal(tooSmall.xPercent, 1.5);
     assert.equal(tooSmall.yPercent, 1.5);

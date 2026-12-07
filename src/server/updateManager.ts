@@ -125,8 +125,8 @@ async function fetchAllowlistedBytes(
         if (res.status === 404) {
           throw new UpdateManagerError(
             githubToken
-              ? 'No published GitHub Release found for that repository (verify owner/repo and token access).'
-              : 'No published GitHub Release found (if this repository is Private, set COUCHCAST_GITHUB_TOKEN in .env).',
+              ? 'No published update bundle found on GitHub yet.'
+              : 'No published update bundle found yet (if you just exported to GitHub, wait ~20 seconds for Actions to finish building the release).',
             404
           );
         }
@@ -589,11 +589,23 @@ export function createUpdateManager(options: UpdateManagerOptions) {
     };
   };
 
+  const checkAndUpdate = async (): Promise<AppUpdateStatus> => {
+    const checked = await checkForUpdates();
+    if (!checked.updateAvailable || checked.requiresNativeUpdate) {
+      return checked;
+    }
+    if (runtimeMode !== 'electron') {
+      return checked;
+    }
+    return installLatestUpdate();
+  };
+
   return {
     getStatus,
     setGithubRepo,
     checkForUpdates,
     installLatestUpdate,
+    checkAndUpdate,
     restoreBuiltinVersion,
     requestRestart,
   };

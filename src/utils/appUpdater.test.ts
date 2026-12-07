@@ -22,7 +22,7 @@ import {
 
 describe('appUpdater semver & validation helpers', () => {
   it('validates GitHub owner/repo slugs and blocks malformed slugs', () => {
-    assert.equal(DEFAULT_COUCHCAST_GITHUB_REPO, 'LocalEClown/CouchCast');
+    assert.equal(DEFAULT_COUCHCAST_GITHUB_REPO, 'LocalEClown/Couch_Cast');
     assert.equal(normalizeGithubRepoSlug(' couchcast/desktop '), 'couchcast/desktop');
     assert.equal(isValidGithubRepoSlug('alex-user/CouchCast_TV.app'), true);
     assert.equal(isValidGithubRepoSlug('invalid-slug'), false);

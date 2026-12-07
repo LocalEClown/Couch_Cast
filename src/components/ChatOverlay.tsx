@@ -7,7 +7,9 @@ import {
   clampOverlayBox,
   DEFAULT_CHAT_GEOMETRY_FALLBACK,
   getResolvedOverlayBox,
+  MAX_OVERLAY_WIDTH_PCT,
   measureOverlayBoxFromElements,
+  MIN_OVERLAY_WIDTH_PCT,
   moveOverlayBox,
   resizeOverlayBox,
   stepOverlayBoxByDirection,
@@ -41,6 +43,8 @@ export interface ChatOverlayControls {
   toggleLayoutSubMode: () => void;
   nudgeLayout: (direction: SpatialDirection, forceResize?: boolean) => boolean;
   focusChatInput: () => boolean;
+  isEmotePickerOpen: () => boolean;
+  closeEmotePicker: (refocusToggle?: boolean) => void;
 }
 
 interface ChatOverlayProps {
@@ -156,6 +160,7 @@ export function ChatOverlay({
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const emojiToggleBtnRef = useRef<HTMLButtonElement>(null);
   const scrollPausedBtnRef = useRef<HTMLButtonElement>(null);
   const [draft, setDraft] = useState('');
   const [showEmotePicker, setShowEmotePicker] = useState(false);
@@ -303,6 +308,15 @@ export function ChatOverlay({
     return true;
   }, []);
 
+  const closeEmotePicker = useCallback((refocusToggle = true) => {
+    setShowEmotePicker(false);
+    if (refocusToggle) {
+      window.setTimeout(() => {
+        emojiToggleBtnRef.current?.focus({ preventScroll: true });
+      }, 10);
+    }
+  }, []);
+
   // Register imperative overlay selection & move/resize controls for PlayerView / App.tsx
   useEffect(() => {
     if (!onRegisterControls) return;
@@ -333,6 +347,8 @@ export function ChatOverlay({
       toggleLayoutSubMode,
       nudgeLayout,
       focusChatInput,
+      isEmotePickerOpen: () => showEmotePickerRef.current,
+      closeEmotePicker,
     });
     return () => onRegisterControls(null);
   }, [
@@ -344,6 +360,7 @@ export function ChatOverlay({
     toggleLayoutSubMode,
     nudgeLayout,
     focusChatInput,
+    closeEmotePicker,
   ]);
 
   const markUserScrollIntent = useCallback(() => {
@@ -541,7 +558,10 @@ export function ChatOverlay({
       }
 
       if (kind === 'sw') {
-        const nextWidth = Math.max(18, Math.min(65, startBox.widthPercent - dxPct));
+        const nextWidth = Math.max(
+          MIN_OVERLAY_WIDTH_PCT,
+          Math.min(MAX_OVERLAY_WIDTH_PCT, startBox.widthPercent - dxPct)
+        );
         const widthDiff = nextWidth - startBox.widthPercent;
         applyOverlayBox(
           clampOverlayBox({
@@ -569,7 +589,10 @@ export function ChatOverlay({
       }
 
       // nw
-      const nextWidth = Math.max(18, Math.min(65, startBox.widthPercent - dxPct));
+      const nextWidth = Math.max(
+        MIN_OVERLAY_WIDTH_PCT,
+        Math.min(MAX_OVERLAY_WIDTH_PCT, startBox.widthPercent - dxPct)
+      );
       const nextHeight = Math.max(25, Math.min(96, startBox.heightPercent - dyPct));
       applyOverlayBox(
         clampOverlayBox({
@@ -591,6 +614,18 @@ export function ChatOverlay({
   };
 
   const handlePanelKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (
+      showEmotePicker &&
+      (e.key === 'Escape' || e.key === 'GoBack' || e.key === 'BrowserBack')
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.nativeEvent.stopPropagation?.();
+      e.nativeEvent.stopImmediatePropagation?.();
+      closeEmotePicker(true);
+      return;
+    }
+
     if (!isOverlay) return;
 
     if (isEditingLayout) {
@@ -650,18 +685,18 @@ export function ChatOverlay({
           top: `${effectiveBox.yPercent}%`,
           width: `${effectiveBox.widthPercent}%`,
           height: `${effectiveBox.heightPercent}%`,
-          minWidth: '220px',
+          minWidth: '172px',
           backgroundColor: `rgba(11, 14, 20, ${alpha})`,
         }
       : {
           width: `${settings.widthPercent}%`,
-          minWidth: '280px',
+          minWidth: '172px',
           maxWidth: '460px',
           backgroundColor: `rgba(11, 14, 20, ${alpha})`,
         }
     : {
         width: `${settings.widthPercent}%`,
-        minWidth: '300px',
+        minWidth: '172px',
         maxWidth: '460px',
         backgroundColor: '#11151E',
       };
@@ -969,15 +1004,19 @@ export function ChatOverlay({
 
       {/* Emote Quick Picker */}
       {showEmotePicker && (
-        <div className="shrink-0 border-t border-white/10 bg-[#0B0E14]/95 px-3 py-2.5 max-h-44 overflow-y-auto tv-scroll">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-[11px] font-mono text-slate-400">
-              Channel &amp; Global Emotes (BTTV · 7TV · FFZ)
+        <div
+          data-testid="chat-emote-picker"
+          className="shrink-0 border-t border-white/10 bg-[#0B0E14]/95 px-3 py-2.5 max-h-44 overflow-y-auto tv-scroll"
+        >
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <span className="text-[11px] font-mono text-slate-400 truncate min-w-0">
+              Emotes (BTTV · 7TV · FFZ)
             </span>
             <button
               type="button"
-              onClick={() => setShowEmotePicker(false)}
-              className="tv-focusable text-xs text-slate-400 hover:text-white rounded px-1.5 py-0.5"
+              data-testid="chat-emote-picker-close-btn"
+              onClick={() => closeEmotePicker(true)}
+              className="tv-focusable shrink-0 text-xs text-slate-400 hover:text-white rounded px-1.5 py-0.5"
             >
               Close
             </button>
@@ -1002,9 +1041,10 @@ export function ChatOverlay({
       <form
         data-testid="chat-composer-bar"
         onSubmit={handleSubmit}
-        className="shrink-0 flex items-center gap-2 px-3 py-2.5 border-t border-white/10 bg-[#0B0E14]/80"
+        className="shrink-0 flex items-center gap-1.5 px-2.5 py-2.5 border-t border-white/10 bg-[#0B0E14]/80"
       >
         <button
+          ref={emojiToggleBtnRef}
           type="button"
           data-testid="chat-emoji-toggle-btn"
           onClick={() => setShowEmotePicker((prev) => !prev)}
@@ -1029,11 +1069,15 @@ export function ChatOverlay({
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           placeholder={
-            ircAuthMode === 'authenticated'
-              ? 'Send to live Twitch chat (CatJAM PogU)...'
-              : 'Local preview: CatJAM PogU KEKW'
+            settings.widthPercent < 20
+              ? ircAuthMode === 'authenticated'
+                ? 'Send chat...'
+                : 'Chat...'
+              : ircAuthMode === 'authenticated'
+                ? 'Send to live Twitch chat (CatJAM PogU)...'
+                : 'Local preview: CatJAM PogU KEKW'
           }
-          className="tv-focusable flex-1 min-w-0 bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder:text-slate-400 focus:border-[#7C5CFF]"
+          className="tv-focusable flex-1 min-w-0 bg-white/5 border border-white/10 rounded-lg px-2.5 py-2 text-sm text-white placeholder:text-slate-400 focus:border-[#7C5CFF]"
         />
 
         <button

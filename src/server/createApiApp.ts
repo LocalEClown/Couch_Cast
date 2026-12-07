@@ -22,6 +22,7 @@ import {
 import type { AuthSession, BttvEmote, FlatpakManifestFile } from '../types/twitch.ts';
 import type { TwitchBadgeDef } from '../utils/twitchBadges.ts';
 import { createUpdateManager, UpdateManagerError } from './updateManager.ts';
+import { FEATURED_SUGGESTED_LOGINS } from '../utils/localAccountStorage.ts';
 
 const CHANNEL_LOGIN_RE = /^[a-zA-Z0-9_]{2,25}$/;
 const TWITCH_PUBLIC_WEB_CLIENT_ID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
@@ -583,22 +584,39 @@ async function fetchLiveTwitchDirectory(): Promise<unknown[]> {
   const timer = setTimeout(() => controller.abort(), 5000);
 
   try {
-    const res = await fetch('https://gql.twitch.tv/gql', {
-      method: 'POST',
-      signal: controller.signal,
-      headers: {
-        'Client-ID': TWITCH_PUBLIC_WEB_CLIENT_ID,
-        'Content-Type': 'application/json',
-        'User-Agent': 'CouchCast-Fedora-Flatpak/1.0',
-      },
-      body: JSON.stringify({
-        query:
-          'query { streams(first: 9, options: { sort: VIEWER_COUNT }) { edges { node { id title viewersCount broadcaster { login displayName profileImageURL(width: 70) } game { name } previewImageURL(width: 1280, height: 720) } } } }',
+    const [res, featuredStatuses] = await Promise.all([
+      fetch('https://gql.twitch.tv/gql', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Client-ID': TWITCH_PUBLIC_WEB_CLIENT_ID,
+          'Content-Type': 'application/json',
+          'User-Agent': 'CouchCast-Fedora-Flatpak/1.0',
+        },
+        body: JSON.stringify({
+          query:
+            'query { streams(first: 9, options: { sort: VIEWER_COUNT }) { edges { node { id title viewersCount broadcaster { login displayName profileImageURL(width: 70) } game { name } previewImageURL(width: 1280, height: 720) } } } }',
+        }),
       }),
+      fetchChannelStatusesByLogins([...FEATURED_SUGGESTED_LOGINS]).catch(() => []),
+    ]);
+
+    const liveFeatured = (
+      Array.isArray(featuredStatuses) ? featuredStatuses : []
+    ).filter((item): item is Record<string, unknown> => {
+      if (!item || typeof item !== 'object') return false;
+      return (item as { isLive?: boolean }).isLive === true;
     });
 
     if (!res.ok) {
       logOperationError('twitch.liveDirectory', new Error(`GQL HTTP ${res.status}`));
+      if (liveFeatured.length > 0) {
+        return liveFeatured.map((item, idx) => ({
+          ...item,
+          isFeatured: idx === 0,
+          isLiveDirectory: true,
+        }));
+      }
       return [];
     }
 
@@ -649,6 +667,7 @@ async function fetchLiveTwitchDirectory(): Promise<unknown[]> {
           uptime: 'LIVE',
           accentColor: '#7C5CFF',
           isFeatured: idx === 0,
+          isLive: true,
           isLiveDirectory: true,
           bttvCount: 78,
           sampleChat: [
@@ -660,10 +679,24 @@ async function fetchLiveTwitchDirectory(): Promise<unknown[]> {
           ],
         };
       })
-      .filter(Boolean);
+      .filter((s): s is NonNullable<typeof s> => s !== null);
 
-    liveDirectoryCache.entry = { data: streams, expiresAt: now + LIVE_DIR_TTL_MS };
-    return streams;
+    const seenLogins = new Set(streams.map((s) => s.login));
+    const mergedStreams = [...streams];
+    for (const featured of liveFeatured) {
+      const login = typeof featured.login === 'string' ? featured.login.toLowerCase() : '';
+      if (!login || seenLogins.has(login)) continue;
+      seenLogins.add(login);
+      mergedStreams.push({
+        ...(featured as (typeof streams)[number]),
+        isFeatured: mergedStreams.length === 0,
+        isLive: true,
+        isLiveDirectory: true,
+      });
+    }
+
+    liveDirectoryCache.entry = { data: mergedStreams, expiresAt: now + LIVE_DIR_TTL_MS };
+    return mergedStreams;
   } catch (error: unknown) {
     logOperationError('twitch.liveDirectory', error);
     return [];
@@ -2191,6 +2224,18 @@ export function createApiApp(options: CreateApiAppOptions): express.Express {
       const statusCode = error instanceof UpdateManagerError ? error.statusCode : 500;
       const message =
         error instanceof Error ? error.message : 'Unable to download and verify update bundle.';
+      res.status(statusCode).json({ error: message, status: updateManager.getStatus() });
+    }
+  });
+
+  app.post('/api/updates/update-now', async (_req, res) => {
+    try {
+      const status = await updateManager.checkAndUpdate();
+      res.json(status);
+    } catch (error: unknown) {
+      const statusCode = error instanceof UpdateManagerError ? error.statusCode : 502;
+      const message =
+        error instanceof Error ? error.message : 'Unable to update CouchCast right now.';
       res.status(statusCode).json({ error: message, status: updateManager.getStatus() });
     }
   });

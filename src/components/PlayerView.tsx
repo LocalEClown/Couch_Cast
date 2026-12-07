@@ -75,6 +75,10 @@ interface PlayerViewProps {
   followedLogins: string[];
   sidebarSettings: SidebarSettings;
   pinLimitNotice: string | null;
+  isMuted?: boolean;
+  volume?: number;
+  onMuteChange?: (muted: boolean) => void;
+  onVolumeChange?: (volume: number) => void;
   onSelectChannel: (channel: StreamChannel) => void;
   onTogglePin: (login: string) => void;
   onResizeSidebar: (widthPx: number) => void;
@@ -140,6 +144,10 @@ export function PlayerView({
   followedLogins,
   sidebarSettings,
   pinLimitNotice,
+  isMuted: controlledMuted,
+  volume: controlledVolume,
+  onMuteChange,
+  onVolumeChange,
   onSelectChannel,
   onTogglePin,
   onResizeSidebar,
@@ -165,8 +173,25 @@ export function PlayerView({
   const lastMousePosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
 
   const [isPlaying, setIsPlaying] = useState(true);
-  const [isMuted, setIsMuted] = useState(false);
-  const [volume, setVolume] = useState(80);
+  const [localMuted, setLocalMuted] = useState(false);
+  const [localVolume, setLocalVolume] = useState(80);
+  const isMuted = controlledMuted ?? localMuted;
+  const volume = controlledVolume ?? localVolume;
+  const setIsMuted = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      const resolved = typeof next === 'function' ? next(isMuted) : next;
+      setLocalMuted(resolved);
+      onMuteChange?.(resolved);
+    },
+    [isMuted, onMuteChange]
+  );
+  const setVolume = useCallback(
+    (next: number) => {
+      setLocalVolume(next);
+      onVolumeChange?.(next);
+    },
+    [onVolumeChange]
+  );
   const [showOsd, setShowOsd] = useState(true);
   const [osdActivityNonce, setOsdActivityNonce] = useState(0);
 
@@ -275,7 +300,7 @@ export function PlayerView({
   const streamOffsetPercent = clampStreamOffsetPercent(chatSettings.streamOffsetPercent);
   const fullscreenDockedReserveRight =
     chatSettings.mode === 'fullscreen-docked'
-      ? `clamp(300px, ${chatSettings.widthPercent}%, 460px)`
+      ? `clamp(172px, ${chatSettings.widthPercent}%, 460px)`
       : null;
 
   const remoteStateRef = useRef({
@@ -304,6 +329,10 @@ export function PlayerView({
     if (!onRegisterRemoteControls) return;
     onRegisterRemoteControls({
       handleBack: () => {
+        if (chatOverlayControlsRef.current?.isEmotePickerOpen()) {
+          chatOverlayControlsRef.current.closeEmotePicker(true);
+          return;
+        }
         if (chatOverlayControlsRef.current?.isEditingLayout()) {
           chatOverlayControlsRef.current.exitLayoutEdit(true);
           return;
@@ -676,7 +705,9 @@ export function PlayerView({
           isMuted={isMuted}
           volume={volume}
           showOsd={showOsd}
-          streamOffsetPercent={streamOffsetPercent}
+          streamOffsetPercent={
+            chatSettings.mode === 'fullscreen-docked' ? streamOffsetPercent : 0
+          }
           liveSyncNonce={liveSyncNonce}
           onLiveSyncStateChange={setIsSyncingLive}
           onMuteChange={setIsMuted}
@@ -952,45 +983,49 @@ export function PlayerView({
                 />
               </div>
 
-              <div>
-                <div className="flex items-center justify-between text-slate-300 mb-1.5">
-                  <label htmlFor="player-stream-offset-slider">Stream Position (Left / Right)</label>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono tabular-nums text-xs text-slate-400">
-                      {streamOffsetPercent === 0
-                        ? 'Centered'
-                        : streamOffsetPercent < 0
-                          ? `${Math.abs(streamOffsetPercent)}% Left`
-                          : `${streamOffsetPercent}% Right`}
-                    </span>
-                    {streamOffsetPercent !== 0 && (
-                      <button
-                        type="button"
-                        data-testid="player-stream-offset-center-btn"
-                        onClick={() => onUpdateChatSettings({ streamOffsetPercent: 0 })}
-                        className="tv-focusable px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] font-medium text-slate-200"
-                      >
-                        Center
-                      </button>
-                    )}
+              {chatSettings.mode === 'fullscreen-docked' && (
+                <div>
+                  <div className="flex items-center justify-between text-slate-300 mb-1.5">
+                    <label htmlFor="player-stream-offset-slider">
+                      Stream Position (Left / Right)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono tabular-nums text-xs text-slate-400">
+                        {streamOffsetPercent === 0
+                          ? 'Centered'
+                          : streamOffsetPercent < 0
+                            ? `${Math.abs(streamOffsetPercent)}% Left`
+                            : `${streamOffsetPercent}% Right`}
+                      </span>
+                      {streamOffsetPercent !== 0 && (
+                        <button
+                          type="button"
+                          data-testid="player-stream-offset-center-btn"
+                          onClick={() => onUpdateChatSettings({ streamOffsetPercent: 0 })}
+                          className="tv-focusable px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] font-medium text-slate-200"
+                        >
+                          Center
+                        </button>
+                      )}
+                    </div>
                   </div>
+                  <input
+                    id="player-stream-offset-slider"
+                    data-testid="player-stream-offset-slider"
+                    type="range"
+                    min={MIN_STREAM_OFFSET_PCT}
+                    max={MAX_STREAM_OFFSET_PCT}
+                    step={1}
+                    value={streamOffsetPercent}
+                    onChange={(e) =>
+                      onUpdateChatSettings({
+                        streamOffsetPercent: clampStreamOffsetPercent(Number(e.target.value)),
+                      })
+                    }
+                    className="tv-focusable w-full accent-[#7C5CFF] rounded"
+                  />
                 </div>
-                <input
-                  id="player-stream-offset-slider"
-                  data-testid="player-stream-offset-slider"
-                  type="range"
-                  min={MIN_STREAM_OFFSET_PCT}
-                  max={MAX_STREAM_OFFSET_PCT}
-                  step={1}
-                  value={streamOffsetPercent}
-                  onChange={(e) =>
-                    onUpdateChatSettings({
-                      streamOffsetPercent: clampStreamOffsetPercent(Number(e.target.value)),
-                    })
-                  }
-                  className="tv-focusable w-full accent-[#7C5CFF] rounded"
-                />
-              </div>
+              )}
 
               <div>
                 <div className="flex items-center justify-between text-slate-300 mb-1.5">

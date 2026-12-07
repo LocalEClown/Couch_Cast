@@ -1,31 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
 import { logOperationError } from '../utils/errorLogger';
+import {
+  extractAggregatedGamepadState,
+  type GamepadAction,
+} from '../utils/gamepadInput';
 import type { SpatialDirection } from '../utils/spatialNav';
 
-export type GamepadAction =
-  | SpatialDirection
-  | 'confirm'
-  | 'back'
-  | 'actionX'
-  | 'actionY'
-  | 'bumperLeft'
-  | 'bumperRight'
-  | 'menu';
+export type { GamepadAction };
 
 interface UseGamepadNavOptions {
   onAction: (action: GamepadAction) => void;
   onRightStickScroll?: (deltaY: number) => void;
 }
 
-const STICK_DEADZONE = 0.52;
-const SCROLL_DEADZONE = 0.25;
 const INITIAL_REPEAT_MS = 260;
 const HOLD_REPEAT_MS = 125;
 
 /**
- * Polls standard W3C Gamepad API (Xbox / DualSense / 8BitDo / Steam Deck controllers on Fedora Linux)
- * supporting D-Pad, Left Analog Stick (with hold repeat), Right Analog Stick scroll,
- * A/B/X/Y face buttons, LB/RB bumpers, and Start/Menu.
+ * Polls W3C Gamepad API (Xbox / DualSense / 8BitDo / Steam Deck controllers on Fedora Linux)
+ * supporting standard & Linux non-standard D-Pad axes/hats, Left Analog Stick (with hold repeat),
+ * Right Analog Stick scroll, A/B/X/Y face buttons, LB/RB bumpers, and Start/Menu.
  */
 export function useGamepadNav({ onAction, onRightStickScroll }: UseGamepadNavOptions) {
   const [connectedGamepad, setConnectedGamepad] = useState<string | null>(null);
@@ -43,6 +37,7 @@ export function useGamepadNav({ onAction, onRightStickScroll }: UseGamepadNavOpt
     let errorLogged = false;
     const prevPressed = new Set<string>();
     const holdTimestamps = new Map<string, number>();
+    const seenCenteredAxesByPad = new Map<number, Set<number>>();
 
     const triggerDiscrete = (key: string, action: GamepadAction, pressed: boolean) => {
       if (pressed && !prevPressed.has(key)) {
@@ -80,45 +75,31 @@ export function useGamepadNav({ onAction, onRightStickScroll }: UseGamepadNavOpt
     const poll = (now: number) => {
       try {
         const pads = navigator.getGamepads();
-        let activeName: string | null = null;
+        const aggregated = extractAggregatedGamepadState(pads, seenCenteredAxesByPad);
 
-        for (const pad of pads) {
-          if (!pad) continue;
-          if (!activeName) activeName = pad.id || 'Game Controller';
-
-          const lx = pad.axes[0] ?? 0;
-          const ly = pad.axes[1] ?? 0;
-          const ry = pad.axes[3] ?? 0;
-
-          const up = Boolean(pad.buttons[12]?.pressed) || ly < -STICK_DEADZONE;
-          const down = Boolean(pad.buttons[13]?.pressed) || ly > STICK_DEADZONE;
-          const left = Boolean(pad.buttons[14]?.pressed) || lx < -STICK_DEADZONE;
-          const right = Boolean(pad.buttons[15]?.pressed) || lx > STICK_DEADZONE;
-
-          triggerDirectional('dir-up', 'ArrowUp', up, now);
-          triggerDirectional('dir-down', 'ArrowDown', down, now);
-          triggerDirectional('dir-left', 'ArrowLeft', left, now);
-          triggerDirectional('dir-right', 'ArrowRight', right, now);
-
-          // Standard Gamepad Face & Shoulder Buttons
-          triggerDiscrete('btn-0', 'confirm', Boolean(pad.buttons[0]?.pressed)); // A / Cross
-          triggerDiscrete('btn-1', 'back', Boolean(pad.buttons[1]?.pressed)); // B / Circle
-          triggerDiscrete('btn-2', 'actionX', Boolean(pad.buttons[2]?.pressed)); // X / Square
-          triggerDiscrete('btn-3', 'actionY', Boolean(pad.buttons[3]?.pressed)); // Y / Triangle
-          triggerDiscrete('btn-4', 'bumperLeft', Boolean(pad.buttons[4]?.pressed)); // LB / L1
-          triggerDiscrete('btn-5', 'bumperRight', Boolean(pad.buttons[5]?.pressed)); // RB / R1
-          triggerDiscrete('btn-9', 'menu', Boolean(pad.buttons[9]?.pressed)); // Start / Options
-
-          // Right Stick vertical scrolling for chat / browse rows
-          if (Math.abs(ry) > SCROLL_DEADZONE && scrollRef.current) {
-            scrollRef.current(Math.round(ry * 16));
-          }
-        }
-
-        if (!activeName) {
+        if (!aggregated.activeName) {
+          prevPressed.clear();
+          holdTimestamps.clear();
           setConnectedGamepad((prev) => (prev ? null : prev));
           rafId = 0;
           return;
+        }
+
+        triggerDirectional('dir-up', 'ArrowUp', aggregated.directions.ArrowUp, now);
+        triggerDirectional('dir-down', 'ArrowDown', aggregated.directions.ArrowDown, now);
+        triggerDirectional('dir-left', 'ArrowLeft', aggregated.directions.ArrowLeft, now);
+        triggerDirectional('dir-right', 'ArrowRight', aggregated.directions.ArrowRight, now);
+
+        triggerDiscrete('btn-0', 'confirm', aggregated.buttons.confirm);
+        triggerDiscrete('btn-1', 'back', aggregated.buttons.back);
+        triggerDiscrete('btn-2', 'actionX', aggregated.buttons.actionX);
+        triggerDiscrete('btn-3', 'actionY', aggregated.buttons.actionY);
+        triggerDiscrete('btn-4', 'bumperLeft', aggregated.buttons.bumperLeft);
+        triggerDiscrete('btn-5', 'bumperRight', aggregated.buttons.bumperRight);
+        triggerDiscrete('btn-9', 'menu', aggregated.buttons.menu);
+
+        if (aggregated.scrollDeltaY !== 0 && scrollRef.current) {
+          scrollRef.current(aggregated.scrollDeltaY);
         }
       } catch (error: unknown) {
         if (!errorLogged) {
@@ -140,10 +121,16 @@ export function useGamepadNav({ onAction, onRightStickScroll }: UseGamepadNavOpt
     };
 
     const handleConnected = (e: GamepadEvent) => {
+      if (typeof e.gamepad?.index === 'number') {
+        seenCenteredAxesByPad.delete(e.gamepad.index);
+      }
       startPolling(e.gamepad?.id || 'Game Controller');
     };
 
-    const handleDisconnected = () => {
+    const handleDisconnected = (e: GamepadEvent) => {
+      if (typeof e.gamepad?.index === 'number') {
+        seenCenteredAxesByPad.delete(e.gamepad.index);
+      }
       try {
         const remaining = navigator.getGamepads().find(Boolean);
         setConnectedGamepad(remaining ? remaining.id || 'Game Controller' : null);

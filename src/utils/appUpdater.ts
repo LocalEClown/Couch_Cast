@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 
-export const DEFAULT_COUCHCAST_GITHUB_REPO = 'LocalEClown/CouchCast';
+export const DEFAULT_COUCHCAST_GITHUB_REPO = 'LocalEClown/Couch_Cast';
 
 export const ALLOWED_GITHUB_HOSTS = new Set([
   'api.github.com',

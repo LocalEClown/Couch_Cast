@@ -7,6 +7,10 @@ import type {
   VideoQuality,
 } from '../types/twitch';
 import { clampChatDelaySeconds } from './chatDelayQueue';
+import {
+  MAX_OVERLAY_WIDTH_PCT,
+  MIN_OVERLAY_WIDTH_PCT,
+} from './chatOverlayGeometry';
 import { logOperationError } from './errorLogger';
 
 export const MAX_PINNED_CHANNELS = 3;
@@ -68,6 +72,7 @@ export const DEFAULT_SIDEBAR_SETTINGS: SidebarSettings = {
 };
 
 export const DEFAULT_FOLLOWED_LOGINS = ['esl_cs', 'monstercat'];
+export const FEATURED_SUGGESTED_LOGINS = ['localeclown'] as const;
 
 export interface LocalAccountSnapshot {
   user: string | null;
@@ -154,10 +159,19 @@ export function partitionSidebarChannels(params: {
     (c) => c.isLive !== false && !pinnedSet.has(c.login)
   );
   const followedSet = new Set(followedChannels.map((c) => c.login));
+  const featuredSuggestedSet = new Set<string>(FEATURED_SUGGESTED_LOGINS);
 
-  const suggestions = directoryChannels
-    .filter((c) => !followedSet.has(c.login) && !pinnedSet.has(c.login))
-    .slice(0, 6);
+  const eligibleSuggestions = directoryChannels.filter(
+    (c) => c.isLive !== false && !followedSet.has(c.login) && !pinnedSet.has(c.login)
+  );
+  const featuredSuggestions = eligibleSuggestions.filter((c) =>
+    featuredSuggestedSet.has(c.login)
+  );
+  const generalSuggestions = eligibleSuggestions.filter(
+    (c) => !featuredSuggestedSet.has(c.login)
+  );
+
+  const suggestions = [...featuredSuggestions, ...generalSuggestions].slice(0, 6);
 
   return { pinned, followedLive, suggestions };
 }
@@ -229,7 +243,7 @@ export function loadLocalAccountSnapshot(explicitStorage?: Storage | null): Loca
         mode: validMode,
         widthPercent:
           typeof parsed.widthPercent === 'number' && Number.isFinite(parsed.widthPercent)
-            ? Math.max(18, Math.min(65, parsed.widthPercent))
+            ? Math.max(MIN_OVERLAY_WIDTH_PCT, Math.min(MAX_OVERLAY_WIDTH_PCT, parsed.widthPercent))
             : DEFAULT_CHAT_SETTINGS.widthPercent,
         overlayXPercent:
           typeof parsed.overlayXPercent === 'number' && Number.isFinite(parsed.overlayXPercent)

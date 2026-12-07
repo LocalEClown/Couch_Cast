@@ -16,6 +16,7 @@ interface HlsVideoPlayerProps {
   showOsd?: boolean;
   streamOffsetPercent?: number;
   liveSyncNonce?: number;
+  compact?: boolean;
   onLiveSyncStateChange?: (syncing: boolean) => void;
   onMuteChange: (muted: boolean) => void;
   onPlaybackChange: (playing: boolean) => void;
@@ -36,6 +37,7 @@ export function HlsVideoPlayer({
   showOsd = true,
   streamOffsetPercent = 0,
   liveSyncNonce = 0,
+  compact = false,
   onLiveSyncStateChange,
   onMuteChange,
   onPlaybackChange,
@@ -379,19 +381,23 @@ export function HlsVideoPlayer({
       />
 
       {/* Measured contrast scrims for 10-foot OSD legibility */}
-      <div
-        className={`pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-black/80 via-black/35 to-transparent transition-opacity duration-300 ${
-          showOsd ? 'opacity-100' : 'opacity-0'
-        }`}
-      />
-      <div
-        className={`pointer-events-none absolute inset-x-0 bottom-0 h-36 bg-gradient-to-t from-black/90 via-black/45 to-transparent transition-opacity duration-300 ${
-          showOsd ? 'opacity-100' : 'opacity-0'
-        }`}
-      />
+      {!compact && (
+        <>
+          <div
+            className={`pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-black/80 via-black/35 to-transparent transition-opacity duration-300 ${
+              showOsd ? 'opacity-100' : 'opacity-0'
+            }`}
+          />
+          <div
+            className={`pointer-events-none absolute inset-x-0 bottom-0 h-36 bg-gradient-to-t from-black/90 via-black/45 to-transparent transition-opacity duration-300 ${
+              showOsd ? 'opacity-100' : 'opacity-0'
+            }`}
+          />
+        </>
+      )}
 
       {/* Autoplay-muted helper button */}
-      {status === 'playing' && autoplayMutedNotice && isMuted && (
+      {!compact && status === 'playing' && autoplayMutedNotice && isMuted && (
         <div className="absolute top-24 left-6 z-20">
           <button
             type="button"
@@ -409,44 +415,54 @@ export function HlsVideoPlayer({
 
       {/* Loading State */}
       {status === 'loading' && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/70 backdrop-blur-sm z-10">
-          <Loader2 className="w-9 h-9 text-[#7C5CFF] animate-spin" aria-hidden="true" />
-          <p className="text-sm font-medium text-slate-200">{statusMessage}</p>
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/70 backdrop-blur-sm z-10 p-3">
+          <Loader2
+            className={`${compact ? 'w-6 h-6' : 'w-9 h-9'} text-[#7C5CFF] animate-spin`}
+            aria-hidden="true"
+          />
+          {!compact && <p className="text-sm font-medium text-slate-200">{statusMessage}</p>}
         </div>
       )}
 
       {/* Offline or Error Recovery Overlay */}
-      {(status === 'offline' || status === 'error') && (
-        <div className="absolute inset-0 flex items-center justify-center bg-[#0B0E14]/90 backdrop-blur-sm z-10 p-6">
-          <div className="max-w-md w-full rounded-2xl bg-[#141923] border border-white/10 p-7 text-center space-y-5">
-            <Tv className="w-10 h-10 text-slate-400 mx-auto" aria-hidden="true" />
-            <div className="space-y-1.5">
-              <h2 className="text-xl font-semibold text-white">
-                {status === 'offline' ? `${displayName} is Offline` : 'Stream Connection Interrupted'}
-              </h2>
-              <p className="text-sm text-slate-300 leading-relaxed">{statusMessage}</p>
-            </div>
-            <div className="flex flex-wrap items-center justify-center gap-2.5">
-              <button
-                type="button"
-                onClick={onBack}
-                className="tv-focusable inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#7C5CFF] hover:bg-[#6D4AEF] text-sm font-medium text-white whitespace-nowrap"
-              >
-                <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-                Back to Browse
-              </button>
-              <button
-                type="button"
-                onClick={() => setReloadNonce((n) => n + 1)}
-                className="tv-focusable inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-sm font-medium text-white whitespace-nowrap"
-              >
-                <RefreshCw className="w-4 h-4" aria-hidden="true" />
-                Retry HLS
-              </button>
+      {(status === 'offline' || status === 'error') &&
+        (compact ? (
+          <div className="absolute inset-0 flex items-end bg-gradient-to-t from-black/85 via-black/25 to-transparent z-10 p-3 pointer-events-none">
+            <span className="text-xs font-medium text-slate-200 truncate">
+              {status === 'offline' ? `${displayName} is offline` : 'Stream interrupted'}
+            </span>
+          </div>
+        ) : (
+          <div className="absolute inset-0 flex items-center justify-center bg-[#0B0E14]/90 backdrop-blur-sm z-10 p-6">
+            <div className="max-w-md w-full rounded-2xl bg-[#141923] border border-white/10 p-7 text-center space-y-5">
+              <Tv className="w-10 h-10 text-slate-400 mx-auto" aria-hidden="true" />
+              <div className="space-y-1.5">
+                <h2 className="text-xl font-semibold text-white">
+                  {status === 'offline' ? `${displayName} is Offline` : 'Stream Connection Interrupted'}
+                </h2>
+                <p className="text-sm text-slate-300 leading-relaxed">{statusMessage}</p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={onBack}
+                  className="tv-focusable inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#7C5CFF] hover:bg-[#6D4AEF] text-sm font-medium text-white whitespace-nowrap"
+                >
+                  <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+                  Back to Browse
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReloadNonce((n) => n + 1)}
+                  className="tv-focusable inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-sm font-medium text-white whitespace-nowrap"
+                >
+                  <RefreshCw className="w-4 h-4" aria-hidden="true" />
+                  Retry HLS
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        ))}
     </div>
   );
 }

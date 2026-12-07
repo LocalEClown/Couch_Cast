@@ -29,13 +29,13 @@ function readBuiltinMeta() {
         builtinRepo:
           typeof pkg.githubRepo === 'string' && pkg.githubRepo.trim()
             ? pkg.githubRepo.trim()
-            : 'LocalEClown/CouchCast',
+            : 'LocalEClown/Couch_Cast',
       };
     }
   } catch {
     // ignore package metadata errors
   }
-  return { appVersion: '1.0.0', nativeVersion: '1.0.0', builtinRepo: 'LocalEClown/CouchCast' };
+  return { appVersion: '1.0.0', nativeVersion: '1.0.0', builtinRepo: 'LocalEClown/Couch_Cast' };
 }
 
 const BUILTIN_META = readBuiltinMeta();
