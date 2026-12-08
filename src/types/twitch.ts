@@ -2,6 +2,7 @@ export type AppView = 'browse' | 'followed' | 'search' | 'login' | 'settings' | 
 
 export interface SidebarSettings {
   showSidebar: boolean;
+  minimized?: boolean;
   showPinned: boolean;
   showSuggestions: boolean;
   widthPx: number;

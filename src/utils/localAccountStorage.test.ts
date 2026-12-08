@@ -137,7 +137,7 @@ describe('account and preferences persistence', () => {
         },
         quality: '720p60',
         videoPreview: { enabled: false, quality: '480p' },
-        sidebarSettings: { showSidebar: true, showPinned: true, showSuggestions: false, widthPx: 340 },
+        sidebarSettings: { showSidebar: true, minimized: true, showPinned: true, showSuggestions: false, widthPx: 340 },
       },
       storage
     );
@@ -151,6 +151,7 @@ describe('account and preferences persistence', () => {
     assert.equal(loaded.chatSettings.streamOffsetPercent, -14);
     assert.equal(loaded.chatSettings.chatDelaySeconds, 4.5);
     assert.deepEqual(loaded.pinnedLogins, ['nasa']);
+    assert.equal(loaded.sidebarSettings.minimized, true);
     assert.equal(loaded.sidebarSettings.showSuggestions, false);
     assert.equal(loaded.sidebarSettings.widthPx, 340);
     assert.equal(loaded.quality, '720p60');

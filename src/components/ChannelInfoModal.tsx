@@ -258,12 +258,12 @@ export function ChannelInfoModal({
             }}
             className={`tv-focusable inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-sm font-medium whitespace-nowrap ${
               isFollowed
-                ? 'bg-rose-500/20 border-rose-500/45 text-rose-200'
+                ? 'bg-[#7C5CFF]/20 border-[#7C5CFF]/55 text-[#E9D5FF]'
                 : 'bg-white/8 hover:bg-white/14 border-white/12 text-white'
             }`}
           >
             <Heart
-              className={`w-4 h-4 ${isFollowed ? 'fill-rose-500 text-rose-500' : ''}`}
+              className={`w-4 h-4 ${isFollowed ? 'fill-[#7C5CFF] text-[#7C5CFF]' : 'fill-none'}`}
               aria-hidden="true"
             />
             {isFollowed ? 'Unfollow' : 'Follow'}

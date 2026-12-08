@@ -26,7 +26,7 @@ export function UpdateRestartBanner({
           ·
         </span>
         <span className="hidden sm:inline text-slate-300 truncate">
-          Restart CouchCast to apply
+          Apply update inside CouchCast
         </span>
       </div>
 
@@ -41,7 +41,7 @@ export function UpdateRestartBanner({
           className={`w-3.5 h-3.5 ${isRestarting ? 'animate-spin' : ''}`}
           aria-hidden="true"
         />
-        {isRestarting ? 'Restarting...' : 'Restart to Update'}
+        {isRestarting ? 'Updating...' : 'Apply Update'}
       </button>
     </>
   );

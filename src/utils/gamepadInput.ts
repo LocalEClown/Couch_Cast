@@ -22,6 +22,19 @@ export interface GamepadLike {
   buttons?: ReadonlyArray<GamepadButtonLike | null | undefined>;
 }
 
+export interface GamepadLiveInputSnapshot {
+  pressedButtonIndices: number[];
+  dpad: {
+    up: boolean;
+    down: boolean;
+    left: boolean;
+    right: boolean;
+  };
+  leftStick: { x: number; y: number };
+  rightStick: { x: number; y: number };
+  triggers: { lt: number; rt: number };
+}
+
 export interface AggregatedGamepadState {
   activeName: string | null;
   activeProfile: ResolvedGamepadMappingProfile | null;
@@ -35,6 +48,7 @@ export interface AggregatedGamepadState {
   /** All currently pressed normalized button indices across active gamepads (used for live keybind capture) */
   pressedButtonIndices: number[];
   scrollDeltaY: number;
+  liveInput: GamepadLiveInputSnapshot;
 }
 
 export const STICK_DEADZONE = 0.52;
@@ -206,6 +220,20 @@ function isButtonDown(btn: GamepadButtonLike | null | undefined): boolean {
   return Boolean(btn.pressed || (typeof btn.value === 'number' && btn.value > 0.5));
 }
 
+function readTriggerMagnitude(btn: GamepadButtonLike | null | undefined): number {
+  if (!btn) return 0;
+  if (typeof btn.value === 'number' && Number.isFinite(btn.value)) {
+    return Math.max(0, Math.min(1, btn.value));
+  }
+  return btn.pressed ? 1 : 0;
+}
+
+function clampStickAxis(val: number): number {
+  if (!Number.isFinite(val)) return 0;
+  const clamped = Math.max(-1, Math.min(1, val));
+  return Math.abs(clamped) < 0.08 ? 0 : Math.round(clamped * 20) / 20;
+}
+
 function isAnyTriggerButtonActive(
   buttons: ReadonlyArray<GamepadButtonLike | null | undefined>
 ): boolean {
@@ -307,9 +335,18 @@ export function extractAggregatedGamepadState(
     },
     pressedButtonIndices: [],
     scrollDeltaY: 0,
+    liveInput: {
+      pressedButtonIndices: [],
+      dpad: { up: false, down: false, left: false, right: false },
+      leftStick: { x: 0, y: 0 },
+      rightStick: { x: 0, y: 0 },
+      triggers: { lt: 0, rt: 0 },
+    },
   };
 
   const preferredProfile = bindings.mappingProfile ?? 'auto';
+  let bestLeftMag = 0;
+  let bestRightMag = 0;
 
   for (let i = 0; i < pads.length; i += 1) {
     const pad = pads[i];
@@ -371,6 +408,13 @@ export function extractAggregatedGamepadState(
 
     const lx = axes[0] ?? 0;
     const ly = axes[1] ?? 0;
+    const cleanLx = clampStickAxis(lx);
+    const cleanLy = clampStickAxis(ly);
+    const leftMag = Math.hypot(cleanLx, cleanLy);
+    if (leftMag > bestLeftMag) {
+      bestLeftMag = leftMag;
+      state.liveInput.leftStick = { x: cleanLx, y: cleanLy };
+    }
 
     // 1. Standard W3C D-Pad buttons (12..15) — only active on 'standard' profile so Guide/L3/R3 never misfire
     const dpadBtnUp = isButtonDown(buttons[12]);
@@ -389,39 +433,35 @@ export function extractAggregatedGamepadState(
     // 3. HID 8-way HAT switch (axes[9]) used by DualShock/DualSense/8BitDo/Switch drivers
     const hat9 = axes.length >= 10 && !triggerAxes.has(9) ? decodeHatSwitchAxis(axes[9]) : null;
 
-    state.directions.ArrowUp =
-      state.directions.ArrowUp ||
-      dpadBtnUp ||
-      ly < -STICK_DEADZONE ||
-      dpadAxisY < -DPAD_AXIS_THRESHOLD ||
-      Boolean(hat9?.up);
+    const dpadUp = dpadBtnUp || dpadAxisY < -DPAD_AXIS_THRESHOLD || Boolean(hat9?.up);
+    const dpadDown = dpadBtnDown || dpadAxisY > DPAD_AXIS_THRESHOLD || Boolean(hat9?.down);
+    const dpadLeft = dpadBtnLeft || dpadAxisX < -DPAD_AXIS_THRESHOLD || Boolean(hat9?.left);
+    const dpadRight = dpadBtnRight || dpadAxisX > DPAD_AXIS_THRESHOLD || Boolean(hat9?.right);
 
-    state.directions.ArrowDown =
-      state.directions.ArrowDown ||
-      dpadBtnDown ||
-      ly > STICK_DEADZONE ||
-      dpadAxisY > DPAD_AXIS_THRESHOLD ||
-      Boolean(hat9?.down);
+    state.liveInput.dpad.up = state.liveInput.dpad.up || dpadUp;
+    state.liveInput.dpad.down = state.liveInput.dpad.down || dpadDown;
+    state.liveInput.dpad.left = state.liveInput.dpad.left || dpadLeft;
+    state.liveInput.dpad.right = state.liveInput.dpad.right || dpadRight;
 
-    state.directions.ArrowLeft =
-      state.directions.ArrowLeft ||
-      dpadBtnLeft ||
-      lx < -STICK_DEADZONE ||
-      dpadAxisX < -DPAD_AXIS_THRESHOLD ||
-      Boolean(hat9?.left);
-
-    state.directions.ArrowRight =
-      state.directions.ArrowRight ||
-      dpadBtnRight ||
-      lx > STICK_DEADZONE ||
-      dpadAxisX > DPAD_AXIS_THRESHOLD ||
-      Boolean(hat9?.right);
+    state.directions.ArrowUp = state.directions.ArrowUp || dpadUp || ly < -STICK_DEADZONE;
+    state.directions.ArrowDown = state.directions.ArrowDown || dpadDown || ly > STICK_DEADZONE;
+    state.directions.ArrowLeft = state.directions.ArrowLeft || dpadLeft || lx < -STICK_DEADZONE;
+    state.directions.ArrowRight = state.directions.ArrowRight || dpadRight || lx > STICK_DEADZONE;
 
     for (let btnIdx = 0; btnIdx < buttons.length; btnIdx += 1) {
       if (isButtonDown(buttons[btnIdx])) {
         pressedButtonsSet.add(btnIdx);
       }
     }
+
+    state.liveInput.triggers.lt = Math.max(
+      state.liveInput.triggers.lt,
+      readTriggerMagnitude(buttons[6])
+    );
+    state.liveInput.triggers.rt = Math.max(
+      state.liveInput.triggers.rt,
+      readTriggerMagnitude(buttons[7])
+    );
 
     for (const action of BINDABLE_ACTIONS) {
       const mappedIdx = bindings.buttons[action];
@@ -430,25 +470,42 @@ export function extractAggregatedGamepadState(
       }
     }
 
-    // Right analog stick vertical scroll (only from verified centered non-trigger axes)
-    if (bindings.enableRightStickScroll && state.scrollDeltaY === 0) {
-      let ry = 0;
-      if (pad.mapping === 'standard') {
-        if (!triggerAxes.has(3)) {
-          ry = axes[3] ?? 0;
-        }
-      } else if (centeredAxes.has(4) && !triggerAxes.has(4)) {
+    let rx = 0;
+    let ry = 0;
+    if (pad.mapping === 'standard') {
+      if (!triggerAxes.has(2)) rx = axes[2] ?? 0;
+      if (!triggerAxes.has(3)) ry = axes[3] ?? 0;
+    } else {
+      if (centeredAxes.has(3) && !triggerAxes.has(3)) {
+        rx = axes[3] ?? 0;
+      } else if (centeredAxes.has(2) && !triggerAxes.has(2)) {
+        rx = axes[2] ?? 0;
+      }
+      if (centeredAxes.has(4) && !triggerAxes.has(4)) {
         ry = axes[4] ?? 0;
       } else if (centeredAxes.has(3) && !triggerAxes.has(3)) {
         ry = axes[3] ?? 0;
       }
+    }
 
+    const cleanRx = clampStickAxis(rx);
+    const cleanRy = clampStickAxis(ry);
+    const rightMag = Math.hypot(cleanRx, cleanRy);
+    if (rightMag > bestRightMag) {
+      bestRightMag = rightMag;
+      state.liveInput.rightStick = { x: cleanRx, y: cleanRy };
+    }
+
+    // Right analog stick vertical scroll (only from verified centered non-trigger axes)
+    if (bindings.enableRightStickScroll && state.scrollDeltaY === 0) {
       if (Math.abs(ry) > SCROLL_DEADZONE) {
         state.scrollDeltaY = Math.round(ry * 16);
       }
     }
   }
 
-  state.pressedButtonIndices = Array.from(pressedButtonsSet).sort((a, b) => a - b);
+  const sortedPressed = Array.from(pressedButtonsSet).sort((a, b) => a - b);
+  state.pressedButtonIndices = sortedPressed;
+  state.liveInput.pressedButtonIndices = sortedPressed;
   return state;
 }

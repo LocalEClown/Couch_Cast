@@ -79,6 +79,7 @@ export function clampSidebarWidth(value: unknown): number {
 
 export const DEFAULT_SIDEBAR_SETTINGS: SidebarSettings = {
   showSidebar: true,
+  minimized: false,
   showPinned: true,
   showSuggestions: true,
   widthPx: DEFAULT_SIDEBAR_WIDTH,
@@ -258,6 +259,10 @@ export function sanitizeLocalAccountSnapshot(raw: unknown): LocalAccountSnapshot
       typeof rawSidebar.showSidebar === 'boolean'
         ? rawSidebar.showSidebar
         : DEFAULT_SIDEBAR_SETTINGS.showSidebar,
+    minimized:
+      typeof rawSidebar.minimized === 'boolean'
+        ? rawSidebar.minimized
+        : DEFAULT_SIDEBAR_SETTINGS.minimized,
     showPinned:
       typeof rawSidebar.showPinned === 'boolean'
         ? rawSidebar.showPinned
@@ -552,6 +557,10 @@ export function loadLocalAccountSnapshot(explicitStorage?: Storage | null): Loca
           typeof parsed.showSidebar === 'boolean'
             ? parsed.showSidebar
             : DEFAULT_SIDEBAR_SETTINGS.showSidebar,
+        minimized:
+          typeof parsed.minimized === 'boolean'
+            ? parsed.minimized
+            : DEFAULT_SIDEBAR_SETTINGS.minimized,
         showPinned:
           typeof parsed.showPinned === 'boolean'
             ? parsed.showPinned

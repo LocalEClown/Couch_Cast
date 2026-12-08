@@ -337,6 +337,8 @@ function fallbackRelaunchProcess() {
   app.exit(0);
 }
 
+let currentRunningVersion = BUILTIN_META.appVersion;
+
 async function applyUpdateInPlaceOrRelaunch() {
   if (isHotSwapping) return;
   if (!mainWindowRef || mainWindowRef.isDestroyed()) {
@@ -345,8 +347,10 @@ async function applyUpdateInPlaceOrRelaunch() {
   }
 
   isHotSwapping = true;
+  const fromVersion = currentRunningVersion || BUILTIN_META.appVersion;
   try {
     const nextPayload = resolveActiveBootPayload();
+    const toVersion = nextPayload.activeOverrideVersion || BUILTIN_META.appVersion;
     if (nextPayload.apiServerPath && fs.existsSync(nextPayload.apiServerPath)) {
       try {
         const resolvedModule = require.resolve(nextPayload.apiServerPath);
@@ -356,26 +360,34 @@ async function applyUpdateInPlaceOrRelaunch() {
       }
     }
 
-    const { server: nextServer, port: nextPort } = await startBackend(nextPayload, {
-      preferredPort: 0,
-    });
     const prevServer = localServer;
+    if (prevServer) {
+      try {
+        prevServer.closeAllConnections?.();
+        await new Promise((resolve) => {
+          prevServer.close(() => resolve());
+          setTimeout(resolve, 250);
+        });
+      } catch {
+        // ignore close errors on previous server
+      }
+      localServer = null;
+    }
+
+    const { server: nextServer, port: nextPort } = await startBackend(nextPayload, {
+      preferredPort: PREFERRED_LOCAL_PORT,
+    });
     localServer = nextServer;
     currentAppOrigin = `http://127.0.0.1:${nextPort}`;
+    currentRunningVersion = toVersion;
+
+    const handoffUrl = new URL(`${currentAppOrigin}/`);
+    handoffUrl.searchParams.set('updatedFrom', fromVersion);
+    handoffUrl.searchParams.set('updatedTo', toVersion);
 
     await mainWindowRef.webContents.session.clearCache().catch(() => undefined);
-    await mainWindowRef.loadURL(`${currentAppOrigin}/`);
+    await mainWindowRef.loadURL(handoffUrl.toString());
     markBootHealthy(nextPayload.activeOverrideVersion);
-
-    if (prevServer && prevServer !== nextServer) {
-      setTimeout(() => {
-        try {
-          prevServer.close();
-        } catch {
-          // ignore close errors on previous server
-        }
-      }, 400);
-    }
   } catch (error) {
     logElectronError('updates.hotSwapFailed', error);
     fallbackRelaunchProcess();
@@ -473,6 +485,7 @@ app
 
       blockerId = powerSaveBlocker.start('prevent-display-sleep');
       const bootPayload = resolveActiveBootPayload();
+      currentRunningVersion = bootPayload.activeOverrideVersion || BUILTIN_META.appVersion;
       const { server, port } = await startBackend(bootPayload, {
         preferredPort: PREFERRED_LOCAL_PORT,
       });

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Search, Settings } from 'lucide-react';
+import { PanelLeftOpen, Search, Settings } from 'lucide-react';
 import { CURATED_CHANNELS, createCustomChannel } from './data/channels';
 import type {
   AppUpdateStatus,
@@ -46,6 +46,13 @@ import { SearchView } from './components/SearchView';
 import { SettingsView } from './components/SettingsView';
 import { UnfollowHoldDialog } from './components/UnfollowHoldDialog';
 import { UpdateRestartBanner } from './components/UpdateRestartBanner';
+import { UpdateSplashOverlay } from './components/UpdateSplashOverlay';
+import {
+  consumeCompletedUpdateSplash,
+  persistCompletedUpdateSplash,
+  sanitizeSplashVersion,
+  type UpdateSplashState,
+} from './utils/updateSplash';
 
 import {
   assignGamepadBinding,
@@ -121,6 +128,7 @@ export default function App() {
   );
   const [capturingBindingAction, setCapturingBindingAction] =
     useState<GamepadBindableAction | null>(null);
+  const [isControllerSettingsActive, setIsControllerSettingsActive] = useState(false);
   const [signedInUser, setSignedInUser] = useState<string | null>(initialSnapshot.user);
 
   // Server-backed OAuth state (opaque session token restored from persistent storage)
@@ -139,12 +147,15 @@ export default function App() {
   }));
   const [authCapabilitiesLoading, setAuthCapabilitiesLoading] = useState(true);
 
-  // Silent in-app GitHub Releases updater state
+  // Silent in-app GitHub Releases updater state + animated splash overlay
   const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
   const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
   const [isInstallingUpdate, setIsInstallingUpdate] = useState(false);
   const [isRestartingForUpdate, setIsRestartingForUpdate] = useState(false);
   const [updateActionError, setUpdateActionError] = useState<string | null>(null);
+  const [updateSplash, setUpdateSplash] = useState<UpdateSplashState | null>(() =>
+    consumeCompletedUpdateSplash()
+  );
   const silentUpdateAttemptedRef = useRef(false);
 
   // Pinned stream goes-live slide-in pill state (5s min + hold while selected)
@@ -516,25 +527,90 @@ export default function App() {
     }
   }, []);
 
+  useEffect(() => {
+    if (updateSplash?.phase !== 'complete') return undefined;
+    const timer = window.setTimeout(() => {
+      setUpdateSplash((curr) => (curr?.phase === 'complete' ? null : curr));
+    }, 1350);
+    return () => window.clearTimeout(timer);
+  }, [updateSplash?.phase]);
+
+  const applyStagedUpdateWithSplash = useCallback(
+    async (fromVer: string, toVer: string) => {
+      const fromVersion = sanitizeSplashVersion(fromVer);
+      const toVersion = sanitizeSplashVersion(toVer, fromVersion);
+      setIsRestartingForUpdate(true);
+      setUpdateActionError(null);
+      setUpdateSplash({
+        phase: 'applying',
+        fromVersion,
+        toVersion,
+      });
+
+      // Let the animated splash screen display smoothly before swapping bundles in-place
+      await new Promise((resolve) => window.setTimeout(resolve, 1100));
+
+      try {
+        const res = await fetch('/api/updates/restart', { method: 'POST' });
+        const data = (await res.json()) as { restarting?: boolean };
+        if (!data.restarting) {
+          persistCompletedUpdateSplash(fromVersion, toVersion);
+          window.location.reload();
+          return;
+        }
+        window.setTimeout(() => {
+          setIsRestartingForUpdate(false);
+          setUpdateSplash(null);
+          setUpdateActionError(
+            'Update is staged. If CouchCast did not reload automatically, reopen the app to apply it.'
+          );
+        }, 7000);
+      } catch (error: unknown) {
+        logOperationError('updates.restart', error);
+        setIsRestartingForUpdate(false);
+        setUpdateSplash(null);
+        setUpdateActionError(
+          'Could not apply the update automatically. Reopen CouchCast to finish updating.'
+        );
+      }
+    },
+    []
+  );
+
   const handleInstallUpdate = useCallback(async () => {
+    const fromVersion = sanitizeSplashVersion(updateStatus?.currentVersion, '1.0.0');
+    const targetVersion = sanitizeSplashVersion(updateStatus?.latestVersion, fromVersion);
     setIsInstallingUpdate(true);
     setUpdateActionError(null);
+    setUpdateSplash({
+      phase: 'downloading',
+      fromVersion,
+      toVersion: targetVersion,
+    });
     try {
       const res = await fetch('/api/updates/install', { method: 'POST' });
       const data = (await res.json()) as AppUpdateStatus & { error?: string; status?: AppUpdateStatus };
       if (!res.ok) {
         if (data.status) setUpdateStatus(data.status);
+        setUpdateSplash(null);
         setUpdateActionError(data.error || 'Failed to download and verify update bundle.');
         return;
       }
       setUpdateStatus(data);
+      if (data.canSelfPatch && data.pendingRestartVersion) {
+        setIsInstallingUpdate(false);
+        await applyStagedUpdateWithSplash(fromVersion, data.pendingRestartVersion);
+        return;
+      }
+      setUpdateSplash(null);
     } catch (error: unknown) {
       logOperationError('updates.install', error);
+      setUpdateSplash(null);
       setUpdateActionError('Failed to download update bundle.');
     } finally {
       setIsInstallingUpdate(false);
     }
-  }, []);
+  }, [updateStatus?.currentVersion, updateStatus?.latestVersion, applyStagedUpdateWithSplash]);
 
   const handleRestoreBuiltinUpdate = useCallback(async () => {
     setUpdateActionError(null);
@@ -549,30 +625,18 @@ export default function App() {
   }, []);
 
   const handleRestartToUpdate = useCallback(async () => {
-    setIsRestartingForUpdate(true);
-    setUpdateActionError(null);
-    try {
-      const res = await fetch('/api/updates/restart', { method: 'POST' });
-      const data = (await res.json()) as { restarting?: boolean };
-      if (!data.restarting) {
-        // Web mode fallback: reload SPA cleanly
-        window.location.reload();
-        return;
-      }
-      window.setTimeout(() => {
-        setIsRestartingForUpdate(false);
-        setUpdateActionError(
-          'Update is staged. If CouchCast did not reload automatically, close and reopen the app to apply it.'
-        );
-      }, 6000);
-    } catch (error: unknown) {
-      logOperationError('updates.restart', error);
-      setIsRestartingForUpdate(false);
-      setUpdateActionError(
-        'Could not apply the update automatically. Close and reopen CouchCast to finish updating.'
-      );
-    }
-  }, []);
+    const fromVersion = sanitizeSplashVersion(updateStatus?.currentVersion, '1.0.0');
+    const toVersion = sanitizeSplashVersion(
+      updateStatus?.pendingRestartVersion || updateStatus?.latestVersion,
+      fromVersion
+    );
+    await applyStagedUpdateWithSplash(fromVersion, toVersion);
+  }, [
+    updateStatus?.currentVersion,
+    updateStatus?.pendingRestartVersion,
+    updateStatus?.latestVersion,
+    applyStagedUpdateWithSplash,
+  ]);
 
   // Keep CSS custom property synced for resizable desktop sidebar width without inline element styles
   useEffect(() => {
@@ -1091,6 +1155,8 @@ export default function App() {
   const handleGamepadAction = useCallback(
     (action: GamepadAction) => {
       try {
+        const testingControllerDiagram = view === 'settings' && isControllerSettingsActive;
+
         switch (action) {
           case 'ArrowUp':
           case 'ArrowDown':
@@ -1105,18 +1171,23 @@ export default function App() {
             handleGlobalBack();
             break;
           case 'actionX':
+            if (testingControllerDiagram) return;
             handleFocusSidebar();
             break;
           case 'actionY':
+            if (testingControllerDiagram) return;
             handleSelectPipShortcut();
             break;
           case 'bumperLeft':
+            if (testingControllerDiagram) return;
             handleBumper(-1);
             break;
           case 'bumperRight':
+            if (testingControllerDiagram) return;
             handleBumper(1);
             break;
           case 'menu':
+            if (testingControllerDiagram) return;
             if (hasOpenModal) return;
             if (isFullscreenPlayer) {
               playerControlsRef.current?.toggleOsd();
@@ -1148,6 +1219,8 @@ export default function App() {
       }
     },
     [
+      view,
+      isControllerSettingsActive,
       spatialNav,
       handleGlobalBack,
       handleFocusSidebar,
@@ -1192,9 +1265,14 @@ export default function App() {
   }, []);
 
   // Full W3C Gamepad support (Xbox / DualSense / 8BitDo / Steam Deck)
-  const { connectedGamepad, detectedGamepadProfile } = useGamepadNav({
+  const {
+    connectedGamepad,
+    detectedGamepadProfile,
+    liveInput: liveGamepadInput,
+  } = useGamepadNav({
     bindings: gamepadBindings,
     captureRawButton: Boolean(capturingBindingAction),
+    trackLiveInput: view === 'settings' && isControllerSettingsActive,
     onRawButtonCaptured: handleRawButtonCaptured,
     onAction: handleGamepadAction,
     onRightStickScroll: spatialNav.scrollActiveRegion,
@@ -1521,7 +1599,7 @@ export default function App() {
       </div>
 
         <div className="flex-1 flex flex-col lg:flex-row min-w-0 max-w-[1640px] w-full mx-auto">
-          {sidebarSettings.showSidebar && (
+          {sidebarSettings.showSidebar ? (
             <ChannelSidebar
               pinnedChannels={sidebarChannels.pinned}
               followedLiveChannels={sidebarChannels.followedLive}
@@ -1530,12 +1608,30 @@ export default function App() {
               followedLogins={followedLogins}
               sidebarSettings={sidebarSettings}
               pinLimitNotice={pinLimitNotice}
+              onCloseSidebar={() => handleUpdateSidebarSettings({ showSidebar: false })}
+              onToggleMinimize={() =>
+                handleUpdateSidebarSettings({ minimized: !sidebarSettings.minimized })
+              }
               onSelectChannel={handleSelectChannel}
               onInspectChannel={setInspectedChannel}
               onTogglePin={handleTogglePin}
               onToggleFollow={handleToggleFollow}
               onResizeWidth={handleResizeSidebar}
             />
+          ) : (
+            <div className="px-4 pt-4 lg:pt-6 lg:pl-4 lg:pr-0 shrink-0">
+              <button
+                type="button"
+                data-testid="sidebar-reopen-btn"
+                onClick={() => handleUpdateSidebarSettings({ showSidebar: true })}
+                aria-label="Open channels sidebar"
+                title="Open channels sidebar"
+                className="tv-focusable inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-[#10141D] hover:bg-white/10 border border-white/10 text-xs font-medium text-slate-200 hover:text-white transition-colors lg:sticky lg:top-24"
+              >
+                <PanelLeftOpen className="w-4 h-4 text-[#A78BFA]" aria-hidden="true" />
+                <span className="lg:sr-only">Channels</span>
+              </button>
+            </div>
           )}
 
           <div className="flex-1 min-w-0">
@@ -1611,6 +1707,7 @@ export default function App() {
                 gamepadBindings={gamepadBindings}
                 connectedGamepad={connectedGamepad}
                 detectedGamepadProfile={detectedGamepadProfile}
+                liveGamepadInput={liveGamepadInput}
                 capturingAction={capturingBindingAction}
                 hiddenLogins={hiddenLogins}
                 updateStatus={updateStatus}
@@ -1624,6 +1721,7 @@ export default function App() {
                 onUpdateSidebarSettings={handleUpdateSidebarSettings}
                 onUpdateGamepadBindings={setGamepadBindings}
                 onSetCapturingAction={setCapturingBindingAction}
+                onControllerPanelActiveChange={setIsControllerSettingsActive}
                 onUnhideChannel={handleUnhideChannel}
                 onUnhideAllChannels={handleUnhideAllChannels}
                 onCheckForUpdates={handleCheckForUpdates}
@@ -1679,6 +1777,7 @@ export default function App() {
           onInspectChannel={setInspectedChannel}
           onTogglePin={handleTogglePin}
           onResizeSidebar={handleResizeSidebar}
+          onUpdateSidebarSettings={handleUpdateSidebarSettings}
           onBack={handleLeavePlayerToPip}
           onExpandFromPip={handleExpandFromPip}
           onClosePip={handleClosePip}
@@ -1729,6 +1828,8 @@ export default function App() {
           setUnfollowTarget(null);
         }}
       />
+
+      <UpdateSplashOverlay state={updateSplash} />
     </>
   );
 }

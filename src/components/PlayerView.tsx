@@ -90,6 +90,7 @@ interface PlayerViewProps {
   onInspectChannel?: (channel: StreamChannel) => void;
   onTogglePin: (login: string) => void;
   onResizeSidebar: (widthPx: number) => void;
+  onUpdateSidebarSettings?: (patch: Partial<SidebarSettings>) => void;
   onBack: () => void;
   onExpandFromPip?: () => void;
   onClosePip?: () => void;
@@ -170,6 +171,7 @@ export function PlayerView({
   onInspectChannel,
   onTogglePin,
   onResizeSidebar,
+  onUpdateSidebarSettings,
   onBack,
   onExpandFromPip,
   onClosePip,
@@ -951,6 +953,7 @@ export function PlayerView({
             <button
               type="button"
               data-testid="player-follow-btn"
+              data-followed={isFollowed ? 'true' : 'false'}
               onClick={() => {
                 if (isFollowed) {
                   if (onRequestUnfollow) {
@@ -962,16 +965,20 @@ export function PlayerView({
                   onToggleFollow(channel);
                 }
               }}
-              aria-label={isFollowed ? `Unfollow ${channel.displayName}` : `Follow ${channel.displayName}`}
-              title={isFollowed ? `Unfollow ${channel.displayName}` : `Follow ${channel.displayName}`}
+              aria-label={isFollowed ? `Following ${channel.displayName} (click to unfollow)` : `Follow ${channel.displayName}`}
+              title={isFollowed ? `Following ${channel.displayName}` : `Follow ${channel.displayName}`}
               className={`tv-focusable inline-flex items-center justify-center rounded-lg border shrink-0 ${
                 isFollowed
-                  ? 'w-11 h-11 bg-black/70 hover:bg-black/90 border-rose-500/45 text-rose-500'
+                  ? 'w-11 h-11 bg-[#7C5CFF]/18 hover:bg-[#7C5CFF]/28 border-[#7C5CFF]/65 text-[#7C5CFF]'
                   : 'gap-2 px-4 py-2.5 bg-black/70 hover:bg-black/90 border-white/15 text-sm font-medium text-white whitespace-nowrap'
               }`}
             >
               <Heart
-                className={isFollowed ? 'w-5 h-5 fill-rose-500 text-rose-500' : 'w-4 h-4'}
+                className={
+                  isFollowed
+                    ? 'w-5 h-5 fill-[#7C5CFF] text-[#7C5CFF]'
+                    : 'w-4 h-4 fill-none text-white'
+                }
                 aria-hidden="true"
               />
               {!isFollowed && <span>Follow</span>}
@@ -1019,6 +1026,11 @@ export function PlayerView({
                 embeddedInPlayer
                 drawerOpen={showChannelsSidebar}
                 onClose={() => setShowChannelsSidebar(false)}
+                onToggleMinimize={
+                  onUpdateSidebarSettings
+                    ? () => onUpdateSidebarSettings({ minimized: !sidebarSettings.minimized })
+                    : undefined
+                }
                 onSelectChannel={(ch) => {
                   onSelectChannel(ch);
                   setShowChannelsSidebar(false);

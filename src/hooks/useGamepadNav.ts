@@ -10,6 +10,7 @@ import {
   createGamepadAxisCalibrationState,
   extractAggregatedGamepadState,
   type GamepadAction,
+  type GamepadLiveInputSnapshot,
 } from '../utils/gamepadInput';
 import type { SpatialDirection } from '../utils/spatialNav';
 
@@ -18,6 +19,7 @@ export type { GamepadAction };
 interface UseGamepadNavOptions {
   bindings?: GamepadBindingsConfig;
   captureRawButton?: boolean;
+  trackLiveInput?: boolean;
   onRawButtonCaptured?: (buttonIndex: number) => void;
   onAction: (action: GamepadAction) => void;
   onRightStickScroll?: (deltaY: number) => void;
@@ -40,6 +42,22 @@ const DISCRETE_ACTIONS: ReadonlyArray<GamepadBindableAction> = [
   'toggleQuality',
 ];
 
+function serializeLiveInput(snapshot: GamepadLiveInputSnapshot): string {
+  return [
+    snapshot.pressedButtonIndices.join(','),
+    snapshot.dpad.up ? 1 : 0,
+    snapshot.dpad.down ? 1 : 0,
+    snapshot.dpad.left ? 1 : 0,
+    snapshot.dpad.right ? 1 : 0,
+    snapshot.leftStick.x.toFixed(2),
+    snapshot.leftStick.y.toFixed(2),
+    snapshot.rightStick.x.toFixed(2),
+    snapshot.rightStick.y.toFixed(2),
+    Math.round(snapshot.triggers.lt * 10),
+    Math.round(snapshot.triggers.rt * 10),
+  ].join('|');
+}
+
 /**
  * Polls W3C Gamepad API (Xbox / DualSense / 8BitDo / Steam Deck controllers on Fedora Linux)
  * supporting standard & Linux non-standard D-Pad axes/hats, Left Analog Stick (with hold repeat),
@@ -48,6 +66,7 @@ const DISCRETE_ACTIONS: ReadonlyArray<GamepadBindableAction> = [
 export function useGamepadNav({
   bindings = DEFAULT_GAMEPAD_BINDINGS,
   captureRawButton = false,
+  trackLiveInput = false,
   onRawButtonCaptured,
   onAction,
   onRightStickScroll,
@@ -56,6 +75,7 @@ export function useGamepadNav({
   const [connectedGamepad, setConnectedGamepad] = useState<string | null>(null);
   const [detectedGamepadProfile, setDetectedGamepadProfile] =
     useState<ResolvedGamepadMappingProfile | null>(null);
+  const [liveInput, setLiveInput] = useState<GamepadLiveInputSnapshot | null>(null);
   const actionRef = useRef(onAction);
   actionRef.current = onAction;
   const scrollRef = useRef(onRightStickScroll);
@@ -66,8 +86,18 @@ export function useGamepadNav({
   bindingsRef.current = bindings;
   const captureModeRef = useRef(captureRawButton);
   captureModeRef.current = captureRawButton;
+  const trackLiveInputRef = useRef(trackLiveInput);
+  trackLiveInputRef.current = trackLiveInput;
+  const lastLiveInputKeyRef = useRef<string>('');
   const onCaptureRef = useRef(onRawButtonCaptured);
   onCaptureRef.current = onRawButtonCaptured;
+
+  useEffect(() => {
+    if (!trackLiveInput) {
+      lastLiveInputKeyRef.current = '';
+      setLiveInput(null);
+    }
+  }, [trackLiveInput]);
 
   useEffect(() => {
     if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
@@ -153,6 +183,10 @@ export function useGamepadNav({
           releaseConfirmHold(false);
           setConnectedGamepad((prev) => (prev ? null : prev));
           setDetectedGamepadProfile((prev) => (prev ? null : prev));
+          if (lastLiveInputKeyRef.current !== '') {
+            lastLiveInputKeyRef.current = '';
+            setLiveInput(null);
+          }
           rafId = 0;
           return;
         }
@@ -161,6 +195,17 @@ export function useGamepadNav({
         setDetectedGamepadProfile((prev) =>
           prev === aggregated.activeProfile ? prev : aggregated.activeProfile
         );
+
+        if (trackLiveInputRef.current) {
+          const nextKey = serializeLiveInput(aggregated.liveInput);
+          if (nextKey !== lastLiveInputKeyRef.current) {
+            lastLiveInputKeyRef.current = nextKey;
+            setLiveInput(aggregated.liveInput);
+          }
+        } else if (lastLiveInputKeyRef.current !== '') {
+          lastLiveInputKeyRef.current = '';
+          setLiveInput(null);
+        }
 
         // Live controller button capture mode for the Settings -> Controller Keybinds menu
         if (captureModeRef.current) {
@@ -288,10 +333,14 @@ export function useGamepadNav({
         setConnectedGamepad(remaining ? remaining.id || 'Game Controller' : null);
         if (!remaining) {
           setDetectedGamepadProfile(null);
+          lastLiveInputKeyRef.current = '';
+          setLiveInput(null);
         }
       } catch {
         setConnectedGamepad(null);
         setDetectedGamepadProfile(null);
+        lastLiveInputKeyRef.current = '';
+        setLiveInput(null);
       }
     };
 
@@ -326,5 +375,5 @@ export function useGamepadNav({
     };
   }, []);
 
-  return { connectedGamepad, detectedGamepadProfile };
+  return { connectedGamepad, detectedGamepadProfile, liveInput };
 }

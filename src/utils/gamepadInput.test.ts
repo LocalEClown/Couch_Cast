@@ -267,5 +267,33 @@ describe('gamepadInput', () => {
     assert.equal(psState.buttons.actionY, true);
     assert.equal(psState.buttons.actionX, false);
   });
+
+  it('reports liveInput stick coordinates, triggers, and D-Pad state separately for visual controller telemetry', () => {
+    const seen = new Map<number, Set<number>>();
+    const buttons = Array.from({ length: 16 }, () => ({ pressed: false, value: 0 }));
+    buttons[0] = { pressed: true, value: 1 };
+    buttons[6] = { pressed: false, value: 0.45 };
+    buttons[14] = { pressed: true, value: 1 }; // D-Pad Left
+
+    const state = extractAggregatedGamepadState(
+      [
+        {
+          index: 0,
+          id: 'Xbox Wireless Controller',
+          mapping: 'standard',
+          axes: [0.65, -0.4, -0.5, 0.8],
+          buttons,
+        },
+      ],
+      seen
+    );
+
+    assert.deepEqual(state.liveInput.leftStick, { x: 0.65, y: -0.4 });
+    assert.deepEqual(state.liveInput.rightStick, { x: -0.5, y: 0.8 });
+    assert.deepEqual(state.liveInput.dpad, { up: false, down: false, left: true, right: false });
+    assert.equal(state.liveInput.triggers.lt, 0.45);
+    assert.equal(state.liveInput.triggers.rt, 0);
+    assert.deepEqual(state.liveInput.pressedButtonIndices, [0, 14]);
+  });
 });
 

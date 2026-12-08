@@ -22,7 +22,9 @@ import type {
   VideoPreviewSettings,
   VideoQuality,
 } from '../types/twitch';
+import { ControllerLayoutDiagram } from './ControllerLayoutDiagram';
 import { FlatpakView } from './FlatpakView';
+import type { GamepadLiveInputSnapshot } from '../utils/gamepadInput';
 import {
   clampSidebarWidth,
   clampStreamOffsetPercent,
@@ -64,6 +66,7 @@ interface SettingsViewProps {
   gamepadBindings: GamepadBindingsConfig;
   connectedGamepad: string | null;
   detectedGamepadProfile?: ResolvedGamepadMappingProfile | null;
+  liveGamepadInput?: GamepadLiveInputSnapshot | null;
   capturingAction: GamepadBindableAction | null;
   hiddenLogins?: string[];
   updateStatus: AppUpdateStatus | null;
@@ -77,6 +80,7 @@ interface SettingsViewProps {
   onUpdateSidebarSettings: (patch: Partial<SidebarSettings>) => void;
   onUpdateGamepadBindings: (next: GamepadBindingsConfig) => void;
   onSetCapturingAction: (action: GamepadBindableAction | null) => void;
+  onControllerPanelActiveChange?: (active: boolean) => void;
   onUnhideChannel?: (login: string) => void;
   onUnhideAllChannels?: () => void;
   onCheckForUpdates: () => Promise<void>;
@@ -130,6 +134,7 @@ export function SettingsView({
   gamepadBindings,
   connectedGamepad,
   detectedGamepadProfile = null,
+  liveGamepadInput = null,
   capturingAction,
   hiddenLogins = [],
   updateStatus,
@@ -143,6 +148,7 @@ export function SettingsView({
   onUpdateSidebarSettings,
   onUpdateGamepadBindings,
   onSetCapturingAction,
+  onControllerPanelActiveChange,
   onUnhideChannel,
   onUnhideAllChannels,
   onCheckForUpdates,
@@ -153,6 +159,9 @@ export function SettingsView({
   onDeleteAllSavedInfo,
 }: SettingsViewProps) {
   const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>('playback');
+  const [hoveredGamepadAction, setHoveredGamepadAction] = useState<GamepadBindableAction | null>(
+    null
+  );
   const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleteSuccess, setDeleteSuccess] = useState<string | null>(null);
@@ -167,6 +176,13 @@ export function SettingsView({
     preserveUpdatesFocusTestIdRef.current = null;
     setActiveCategory(id);
   };
+
+  useEffect(() => {
+    onControllerPanelActiveChange?.(activeCategory === 'controller');
+    return () => {
+      onControllerPanelActiveChange?.(false);
+    };
+  }, [activeCategory, onControllerPanelActiveChange]);
 
   useEffect(() => {
     return () => {
@@ -301,7 +317,7 @@ export function SettingsView({
         </nav>
 
         {/* Active Single Submenu Sheet */}
-        <main className="min-w-0 max-w-3xl space-y-8">
+        <main className={`min-w-0 space-y-8 ${activeCategory === 'controller' ? 'max-w-4xl' : 'max-w-3xl'}`}>
           {/* 1. Video Playback & Previews */}
           {activeCategory === 'playback' && (
             <section
@@ -778,6 +794,47 @@ export function SettingsView({
                 <div className="px-5 py-4 flex items-center justify-between gap-4">
                   <div className="space-y-0.5">
                     <span className="block text-sm font-medium text-slate-100">
+                      Minimize Sidebar to Avatars
+                    </span>
+                    <p className="text-xs text-slate-400">
+                      Collapse the sidebar to channel icons and reveal stream details on hover or focus.
+                    </p>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Toggle minimized avatar-only sidebar"
+                    className="inline-flex items-center gap-1 p-1 rounded-lg bg-white/[0.04] border border-white/8 shrink-0"
+                  >
+                    <button
+                      type="button"
+                      data-testid="sidebar-minimized-on"
+                      onClick={() => onUpdateSidebarSettings({ minimized: true })}
+                      className={`tv-focusable px-3 py-1 text-xs font-medium rounded-md ${
+                        sidebarSettings.minimized
+                          ? 'bg-[#7C5CFF] text-white'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      On
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="sidebar-minimized-off"
+                      onClick={() => onUpdateSidebarSettings({ minimized: false })}
+                      className={`tv-focusable px-3 py-1 text-xs font-medium rounded-md ${
+                        !sidebarSettings.minimized
+                          ? 'bg-[#7C5CFF] text-white'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Off
+                    </button>
+                  </div>
+                </div>
+
+                <div className="px-5 py-4 flex items-center justify-between gap-4">
+                  <div className="space-y-0.5">
+                    <span className="block text-sm font-medium text-slate-100">
                       Show Pinned Channels
                     </span>
                     <p className="text-xs text-slate-400">
@@ -918,6 +975,26 @@ export function SettingsView({
                 </button>
               </div>
 
+                <ControllerLayoutDiagram
+                  bindings={gamepadBindings}
+                  profile={
+                    gamepadBindings.mappingProfile && gamepadBindings.mappingProfile !== 'auto'
+                      ? gamepadBindings.mappingProfile
+                      : detectedGamepadProfile
+                  }
+                  connectedGamepad={connectedGamepad}
+                  liveInput={liveGamepadInput}
+                  capturingAction={capturingAction}
+                  hoveredAction={hoveredGamepadAction}
+                  onSelectCallout={(callout) => {
+                    if (callout.boundAction) {
+                      onSetCapturingAction(
+                        capturingAction === callout.boundAction ? null : callout.boundAction
+                      );
+                    }
+                  }}
+                />
+
               <div className="rounded-xl bg-[#111620] border border-white/8 divide-y divide-white/8">
                 {/* Active Controller + Right Stick Toggle */}
                 <div className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -937,7 +1014,7 @@ export function SettingsView({
                       {capturingAction
                         ? 'Listening — press any button on your controller to bind it (or Escape to cancel).'
                         : connectedGamepad && detectedGamepadProfile
-                          ? `Active layout: ${formatGamepadMappingProfileLabel(detectedGamepadProfile)}. Press any button to rebind below.`
+                          ? `Active layout: ${formatGamepadMappingProfileLabel(detectedGamepadProfile)}. Press any button to see live highlights or rebind below.`
                           : 'Press any button on your controller to connect, or choose buttons from the list below.'}
                     </p>
                   </div>
@@ -1025,6 +1102,9 @@ export function SettingsView({
                 {GAMEPAD_BINDING_DESCRIPTORS.map((desc) => {
                   const boundIndex = gamepadBindings.buttons[desc.action];
                   const isCapturingThis = capturingAction === desc.action;
+                  const isPressedLive =
+                    boundIndex !== null &&
+                    Boolean(liveGamepadInput?.pressedButtonIndices.includes(boundIndex));
                   const selectOptions =
                     boundIndex !== null &&
                     !COMMON_GAMEPAD_BUTTON_OPTIONS.some((opt) => opt.index === boundIndex)
@@ -1038,12 +1118,32 @@ export function SettingsView({
                     <div
                       key={desc.action}
                       data-testid={`controller-binding-row-${desc.action}`}
+                      data-pressed={isPressedLive ? 'true' : 'false'}
+                      onMouseEnter={() => setHoveredGamepadAction(desc.action)}
+                      onMouseLeave={() =>
+                        setHoveredGamepadAction((curr) => (curr === desc.action ? null : curr))
+                      }
+                      onFocus={() => setHoveredGamepadAction(desc.action)}
+                      onBlur={() =>
+                        setHoveredGamepadAction((curr) => (curr === desc.action ? null : curr))
+                      }
                       className={`px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
-                        isCapturingThis ? 'bg-[#7C5CFF]/15' : ''
+                        isCapturingThis
+                          ? 'bg-[#7C5CFF]/15'
+                          : isPressedLive
+                            ? 'bg-emerald-500/12'
+                            : ''
                       }`}
                     >
                       <div className="space-y-0.5 min-w-0">
-                        <div className="text-sm font-medium text-slate-100">{desc.label}</div>
+                        <div className="flex items-center gap-2 text-sm font-medium text-slate-100">
+                          <span>{desc.label}</span>
+                          {isPressedLive && (
+                            <span className="text-[11px] font-mono font-semibold text-emerald-300">
+                              · Pressed
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-slate-400">{desc.description}</p>
                       </div>
 
@@ -1057,7 +1157,9 @@ export function SettingsView({
                           className={`tv-focusable px-3 py-1.5 rounded-lg border text-xs font-semibold whitespace-nowrap ${
                             isCapturingThis
                               ? 'bg-[#7C5CFF] border-[#7C5CFF] text-white animate-pulse'
-                              : 'bg-white/[0.06] hover:bg-white/12 border-white/12 text-slate-100'
+                              : isPressedLive
+                                ? 'bg-emerald-500/20 border-emerald-400/70 text-emerald-200'
+                                : 'bg-white/[0.06] hover:bg-white/12 border-white/12 text-slate-100'
                           }`}
                         >
                           {isCapturingThis

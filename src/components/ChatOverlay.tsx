@@ -233,7 +233,7 @@ export function ChatOverlay({
     onLayoutEditChange?.(isOverlay && isEditingLayout);
   }, [isOverlay, isEditingLayout, onLayoutEditChange]);
 
-  // Preserve the last event briefly during the 300ms slide-up collapse animation
+  // Preserve the last event briefly during the 360ms slide-up collapse animation
   useEffect(() => {
     if (topEvent) {
       setRenderedTopEvent(topEvent);
@@ -241,7 +241,7 @@ export function ChatOverlay({
     }
     const timer = window.setTimeout(() => {
       setRenderedTopEvent(null);
-    }, 320);
+    }, 360);
     return () => window.clearTimeout(timer);
   }, [topEvent]);
 
@@ -744,65 +744,92 @@ export function ChatOverlay({
     switch (kind) {
       case 'mention':
         return {
-          bg: 'bg-red-600/28 border-red-500/60',
-          badge: 'bg-red-500/45 text-red-50 border-red-400/60',
-          bar: 'bg-red-400',
+          cardBorder: 'border-red-500/45',
+          rail: 'bg-gradient-to-b from-red-400 to-rose-600',
+          glow: 'bg-red-500',
+          medallion: 'bg-red-500/18 border-red-400/40 text-red-300',
+          labelColor: 'text-red-300',
+          bar: 'bg-gradient-to-r from-red-500 to-rose-400',
           Icon: AtSign,
         };
       case 'poll':
         return {
-          bg: 'bg-sky-500/18 border-sky-400/35',
-          badge: 'bg-sky-500/30 text-sky-200 border-sky-400/40',
-          bar: 'bg-sky-400',
+          cardBorder: 'border-sky-400/40',
+          rail: 'bg-gradient-to-b from-sky-300 to-blue-500',
+          glow: 'bg-sky-500',
+          medallion: 'bg-sky-500/18 border-sky-400/35 text-sky-300',
+          labelColor: 'text-sky-300',
+          bar: 'bg-gradient-to-r from-sky-400 to-blue-400',
           Icon: BarChart3,
         };
       case 'hype-train':
         return {
-          bg: 'bg-amber-500/18 border-amber-400/40',
-          badge: 'bg-amber-500/30 text-amber-200 border-amber-400/40',
-          bar: 'bg-amber-400',
+          cardBorder: 'border-amber-400/45',
+          rail: 'bg-gradient-to-b from-amber-300 to-orange-500',
+          glow: 'bg-amber-500',
+          medallion: 'bg-amber-500/18 border-amber-400/40 text-amber-300',
+          labelColor: 'text-amber-300',
+          bar: 'bg-gradient-to-r from-amber-400 to-orange-400',
           Icon: Flame,
         };
       case 'cheer':
         return {
-          bg: 'bg-amber-500/20 border-amber-400/45',
-          badge: 'bg-amber-500/35 text-amber-100 border-amber-400/50',
-          bar: 'bg-amber-400',
+          cardBorder: 'border-amber-400/45',
+          rail: 'bg-gradient-to-b from-amber-300 to-yellow-500',
+          glow: 'bg-amber-400',
+          medallion: 'bg-amber-500/18 border-amber-400/40 text-amber-300',
+          labelColor: 'text-amber-300',
+          bar: 'bg-gradient-to-r from-amber-400 to-yellow-300',
           Icon: Gem,
         };
       case 'sub':
         return {
-          bg: 'bg-violet-500/22 border-violet-400/45',
-          badge: 'bg-violet-500/35 text-violet-100 border-violet-400/50',
-          bar: 'bg-violet-400',
+          cardBorder: 'border-violet-400/45',
+          rail: 'bg-gradient-to-b from-violet-400 to-[#7C5CFF]',
+          glow: 'bg-violet-500',
+          medallion: 'bg-violet-500/18 border-violet-400/40 text-violet-300',
+          labelColor: 'text-violet-300',
+          bar: 'bg-gradient-to-r from-violet-400 to-[#7C5CFF]',
           Icon: Star,
         };
       case 'gift-sub':
         return {
-          bg: 'bg-fuchsia-500/20 border-fuchsia-400/45',
-          badge: 'bg-fuchsia-500/35 text-fuchsia-100 border-fuchsia-400/50',
-          bar: 'bg-fuchsia-400',
+          cardBorder: 'border-fuchsia-400/45',
+          rail: 'bg-gradient-to-b from-fuchsia-400 to-pink-500',
+          glow: 'bg-fuchsia-500',
+          medallion: 'bg-fuchsia-500/18 border-fuchsia-400/40 text-fuchsia-300',
+          labelColor: 'text-fuchsia-300',
+          bar: 'bg-gradient-to-r from-fuchsia-400 to-pink-400',
           Icon: Gift,
         };
       case 'announcement':
         return {
-          bg: 'bg-[#7C5CFF]/22 border-[#7C5CFF]/50',
-          badge: 'bg-[#7C5CFF]/35 text-violet-100 border-[#7C5CFF]/55',
-          bar: 'bg-[#7C5CFF]',
+          cardBorder: 'border-[#7C5CFF]/45',
+          rail: 'bg-gradient-to-b from-[#A78BFA] to-[#7C5CFF]',
+          glow: 'bg-[#7C5CFF]',
+          medallion: 'bg-[#7C5CFF]/18 border-[#7C5CFF]/40 text-[#C4B5FD]',
+          labelColor: 'text-[#C4B5FD]',
+          bar: 'bg-gradient-to-r from-[#7C5CFF] to-[#A78BFA]',
           Icon: Megaphone,
         };
       case 'pinned':
         return {
-          bg: 'bg-[#7C5CFF]/20 border-[#7C5CFF]/45',
-          badge: 'bg-[#7C5CFF]/35 text-violet-100 border-[#7C5CFF]/50',
-          bar: 'bg-[#7C5CFF]',
+          cardBorder: 'border-[#7C5CFF]/45',
+          rail: 'bg-gradient-to-b from-[#A78BFA] to-[#7C5CFF]',
+          glow: 'bg-[#7C5CFF]',
+          medallion: 'bg-[#7C5CFF]/18 border-[#7C5CFF]/40 text-[#C4B5FD]',
+          labelColor: 'text-[#C4B5FD]',
+          bar: 'bg-gradient-to-r from-[#7C5CFF] to-[#A78BFA]',
           Icon: Pin,
         };
       default:
         return {
-          bg: 'bg-emerald-500/18 border-emerald-400/40',
-          badge: 'bg-emerald-500/30 text-emerald-100 border-emerald-400/45',
-          bar: 'bg-emerald-400',
+          cardBorder: 'border-emerald-400/40',
+          rail: 'bg-gradient-to-b from-emerald-300 to-teal-500',
+          glow: 'bg-emerald-500',
+          medallion: 'bg-emerald-500/18 border-emerald-400/40 text-emerald-300',
+          labelColor: 'text-emerald-300',
+          bar: 'bg-gradient-to-r from-emerald-400 to-teal-400',
           Icon: Sparkles,
         };
     }
@@ -908,193 +935,240 @@ export function ChatOverlay({
         data-banner-open={isTopBannerOpen ? 'true' : 'false'}
         data-banner-kind={activeBannerKind}
         aria-hidden={!isTopBannerOpen}
-        className={`shrink-0 grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        className={`shrink-0 grid transition-[grid-template-rows,opacity] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] ${
           isTopBannerOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0 pointer-events-none'
         }`}
       >
         <div className="overflow-hidden min-h-0">
-          {isOverlay && isEditingLayout ? (
-            <div
-              data-testid="chat-layout-editor-bar"
-              onPointerDown={(e) => {
-                if ((e.target as HTMLElement).closest('button')) return;
-                startPointerGesture(e, 'move');
-              }}
-              className="px-3 py-2.5 bg-[#7C5CFF]/24 border-b border-[#7C5CFF]/50 space-y-1.5 cursor-move"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    data-testid="chat-layout-mode-move"
-                    onClick={() => {
-                      setEditSubMode('move');
-                      panelRef.current?.focus({ preventScroll: true });
-                    }}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold ${
-                      editSubMode === 'move'
-                        ? 'bg-[#7C5CFF] text-white'
-                        : 'bg-black/40 text-slate-200 hover:bg-black/60'
-                    }`}
-                  >
-                    <Move className="w-3 h-3" aria-hidden="true" />
-                    Move
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="chat-layout-mode-resize"
-                    onClick={() => {
-                      setEditSubMode('resize');
-                      panelRef.current?.focus({ preventScroll: true });
-                    }}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold ${
-                      editSubMode === 'resize'
-                        ? 'bg-[#7C5CFF] text-white'
-                        : 'bg-black/40 text-slate-200 hover:bg-black/60'
-                    }`}
-                  >
-                    <Maximize2 className="w-3 h-3" aria-hidden="true" />
-                    Resize
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    data-testid="chat-layout-reset-btn"
-                    onClick={() => {
-                      resetOverlayBox();
-                      panelRef.current?.focus({ preventScroll: true });
-                    }}
-                    title="Reset position & size"
-                    aria-label="Reset chat overlay position and size"
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-black/40 hover:bg-black/60 text-[11px] font-medium text-slate-200"
-                  >
-                    <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                    Reset
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="chat-layout-done-btn"
-                    onClick={() => exitLayoutEdit(true)}
-                    className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white"
-                  >
-                    Done
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-200">
-                <span className="truncate">
-                  {editSubMode === 'move'
-                    ? 'Arrows / D-Pad: Move · A / Enter: Resize · B: Done'
-                    : 'Arrows / D-Pad: Resize · A / Enter: Move · B: Done'}
-                </span>
-                {displayBox && (
-                  <span className="font-mono tabular-nums text-[10px] text-slate-300 shrink-0">
-                    {Math.round(displayBox.widthPercent)}%×{Math.round(displayBox.heightPercent)}%
-                  </span>
-                )}
-              </div>
-            </div>
-          ) : isOverlay && isOverlayFocused ? (
-            <div
-              data-testid="chat-overlay-selected-banner"
-              className="px-3.5 py-2 bg-[#7C5CFF]/24 border-b border-[#7C5CFF]/45 text-[11px] font-medium text-white flex items-center justify-between gap-2"
-            >
-              <span className="truncate">
-                Chat Overlay Selected · Press A / Enter to Move &amp; Resize
-              </span>
-              <span className="font-mono text-[10px] text-slate-200 shrink-0">Down: Chat</span>
-            </div>
-          ) : renderedTopEvent ? (
-            (() => {
-              const style = eventBannerAccent(renderedTopEvent.kind);
-              const EventIcon = style.Icon;
-              const totalPollVotes = renderedTopEvent.pollChoices
-                ? renderedTopEvent.pollChoices.reduce((sum, c) => sum + Math.max(0, c.votes), 0)
-                : 0;
-              return (
+          <div
+            className={`transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+              isTopBannerOpen ? 'translate-y-0 scale-100 opacity-100' : '-translate-y-3 scale-[0.96] opacity-0'
+            }`}
+          >
+            {isOverlay && isEditingLayout ? (
+              <div className="p-2.5 pb-2 border-b border-white/10 bg-[#0A0D13]/70">
                 <div
-                  data-testid="chat-event-banner"
-                  data-event-kind={renderedTopEvent.kind}
-                  className={`px-3.5 py-2.5 border-b backdrop-blur-md space-y-2 ${style.bg}`}
+                  data-testid="chat-layout-editor-bar"
+                  onPointerDown={(e) => {
+                    if ((e.target as HTMLElement).closest('button')) return;
+                    startPointerGesture(e, 'move');
+                  }}
+                  className="relative overflow-hidden rounded-xl border border-[#7C5CFF]/45 bg-gradient-to-br from-[#1B2233]/96 via-[#141926]/96 to-[#0E121C]/98 px-3 py-2.5 pl-4 space-y-2 shadow-[0_10px_28px_rgba(0,0,0,0.48)] cursor-move cc-chat-banner-in"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 space-y-0.5 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-mono font-bold uppercase tracking-wider shrink-0 ${style.badge}`}
-                        >
-                          <EventIcon className="w-3 h-3" aria-hidden="true" />
-                          {renderedTopEvent.badgeText || renderedTopEvent.kind.replace('-', ' ')}
-                        </span>
-                      </div>
-                      <p className="text-xs font-semibold text-white leading-snug break-words">
-                        {renderedTopEvent.title}
-                      </p>
-                      {renderedTopEvent.subtitle && (
-                        <p className="text-[11px] text-slate-200/90 leading-snug break-words line-clamp-2">
-                          {renderedTopEvent.subtitle}
-                        </p>
-                      )}
-                    </div>
-
-                    {onDismissTopEvent && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute left-0 top-2 bottom-2 w-1 rounded-r-full bg-gradient-to-b from-[#A78BFA] to-[#7C5CFF]"
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1">
                       <button
                         type="button"
-                        data-testid="chat-event-dismiss-btn"
-                        onClick={() => onDismissTopEvent(renderedTopEvent.id)}
-                        aria-label="Dismiss chat banner"
-                        className="p-1 rounded text-slate-300 hover:text-white hover:bg-black/30 shrink-0"
+                        data-testid="chat-layout-mode-move"
+                        onClick={() => {
+                          setEditSubMode('move');
+                          panelRef.current?.focus({ preventScroll: true });
+                        }}
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                          editSubMode === 'move'
+                            ? 'bg-[#7C5CFF] text-white'
+                            : 'bg-white/6 text-slate-200 hover:bg-white/12'
+                        }`}
                       >
-                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                        <Move className="w-3 h-3" aria-hidden="true" />
+                        Move
                       </button>
-                    )}
+
+                      <button
+                        type="button"
+                        data-testid="chat-layout-mode-resize"
+                        onClick={() => {
+                          setEditSubMode('resize');
+                          panelRef.current?.focus({ preventScroll: true });
+                        }}
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                          editSubMode === 'resize'
+                            ? 'bg-[#7C5CFF] text-white'
+                            : 'bg-white/6 text-slate-200 hover:bg-white/12'
+                        }`}
+                      >
+                        <Maximize2 className="w-3 h-3" aria-hidden="true" />
+                        Resize
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid="chat-layout-reset-btn"
+                        onClick={() => {
+                          resetOverlayBox();
+                          panelRef.current?.focus({ preventScroll: true });
+                        }}
+                        title="Reset position & size"
+                        aria-label="Reset chat overlay position and size"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/6 hover:bg-white/12 text-[11px] font-medium text-slate-200 transition-colors"
+                      >
+                        <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                        Reset
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="chat-layout-done-btn"
+                        onClick={() => exitLayoutEdit(true)}
+                        className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white transition-colors"
+                      >
+                        Done
+                      </button>
+                    </div>
                   </div>
 
-                  {typeof renderedTopEvent.progressPercent === 'number' && (
-                    <div className="h-1.5 w-full rounded-full bg-black/40 overflow-hidden">
-                      <div
-                        className={`h-full rounded-full transition-[width] duration-500 ${style.bar}`}
-                        style={{
-                          width: `${Math.max(4, Math.min(100, renderedTopEvent.progressPercent))}%`,
-                        }}
-                      />
-                    </div>
-                  )}
-
-                  {renderedTopEvent.pollChoices && renderedTopEvent.pollChoices.length > 0 && (
-                    <div className="space-y-1">
-                      {renderedTopEvent.pollChoices.slice(0, 4).map((choice) => {
-                        const pct =
-                          totalPollVotes > 0
-                            ? Math.round((Math.max(0, choice.votes) / totalPollVotes) * 100)
-                            : 0;
-                        return (
-                          <div key={choice.id} className="space-y-0.5">
-                            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-100">
-                              <span className="truncate">{choice.title}</span>
-                              <span className="font-mono tabular-nums text-[10px] text-slate-300 shrink-0">
-                                {pct}%
-                              </span>
-                            </div>
-                            <div className="h-1 w-full rounded-full bg-black/40 overflow-hidden">
-                              <div
-                                className={`h-full rounded-full transition-[width] duration-300 ${style.bar}`}
-                                style={{ width: `${pct}%` }}
-                              />
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-300">
+                    <span className="truncate">
+                      {editSubMode === 'move'
+                        ? 'Arrows / D-Pad: Move · A / Enter: Resize · B: Done'
+                        : 'Arrows / D-Pad: Resize · A / Enter: Move · B: Done'}
+                    </span>
+                    {displayBox && (
+                      <span className="font-mono tabular-nums text-[10px] text-slate-400 shrink-0">
+                        {Math.round(displayBox.widthPercent)}%×{Math.round(displayBox.heightPercent)}%
+                      </span>
+                    )}
+                  </div>
                 </div>
-              );
-            })()
-          ) : null}
+              </div>
+            ) : isOverlay && isOverlayFocused ? (
+              <div className="p-2.5 pb-2 border-b border-white/10 bg-[#0A0D13]/70">
+                <div
+                  data-testid="chat-overlay-selected-banner"
+                  className="relative overflow-hidden rounded-xl border border-[#7C5CFF]/45 bg-gradient-to-br from-[#1B2233]/96 via-[#141926]/96 to-[#0E121C]/98 px-3 py-2 pl-4 flex items-center justify-between gap-2.5 shadow-[0_10px_28px_rgba(0,0,0,0.48)] cc-chat-banner-in"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="absolute left-0 top-2 bottom-2 w-1 rounded-r-full bg-gradient-to-b from-[#A78BFA] to-[#7C5CFF]"
+                  />
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-6 h-6 rounded-md bg-[#7C5CFF]/18 border border-[#7C5CFF]/40 text-[#C4B5FD] flex items-center justify-center shrink-0">
+                      <Move className="w-3.5 h-3.5" aria-hidden="true" />
+                    </span>
+                    <span className="text-xs font-medium text-white truncate">
+                      Chat Selected · Press A / Enter to Move &amp; Resize
+                    </span>
+                  </div>
+                  <span className="font-mono text-[10px] text-slate-400 shrink-0">Down: Chat</span>
+                </div>
+              </div>
+            ) : renderedTopEvent ? (
+              (() => {
+                const style = eventBannerAccent(renderedTopEvent.kind);
+                const EventIcon = style.Icon;
+                const totalPollVotes = renderedTopEvent.pollChoices
+                  ? renderedTopEvent.pollChoices.reduce((sum, c) => sum + Math.max(0, c.votes), 0)
+                  : 0;
+                return (
+                  <div className="p-2.5 pb-2 border-b border-white/10 bg-[#0A0D13]/65">
+                    <div
+                      key={renderedTopEvent.id}
+                      data-testid="chat-event-banner"
+                      data-event-kind={renderedTopEvent.kind}
+                      className={`relative overflow-hidden rounded-xl border bg-gradient-to-br from-[#1A2132]/96 via-[#141926]/96 to-[#0E121C]/98 px-3.5 py-2.5 pl-4 shadow-[0_10px_28px_rgba(0,0,0,0.48)] backdrop-blur-md cc-chat-banner-in ${style.cardBorder}`}
+                    >
+                      {/* Colored left edge rail & subtle radial highlight */}
+                      <span
+                        aria-hidden="true"
+                        className={`absolute left-0 top-2 bottom-2 w-1 rounded-r-full ${style.rail}`}
+                      />
+                      <span
+                        aria-hidden="true"
+                        className={`pointer-events-none absolute -top-8 -left-6 w-36 h-20 rounded-full blur-2xl opacity-25 ${style.glow}`}
+                      />
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/10 to-transparent cc-chat-alert-sheen"
+                      />
+
+                      <div className="relative z-10 flex items-start gap-2.5">
+                        <div
+                          className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 mt-0.5 ${style.medallion}`}
+                        >
+                          <EventIcon className="w-4 h-4" aria-hidden="true" />
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`text-[10px] font-mono font-bold uppercase tracking-wider truncate ${style.labelColor}`}
+                            >
+                              {renderedTopEvent.badgeText ||
+                                renderedTopEvent.kind.replace('-', ' ')}
+                            </span>
+
+                            {onDismissTopEvent && (
+                              <button
+                                type="button"
+                                data-testid="chat-event-dismiss-btn"
+                                onClick={() => onDismissTopEvent(renderedTopEvent.id)}
+                                aria-label="Dismiss chat banner"
+                                className="p-1 -mr-1 -mt-0.5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition-colors shrink-0"
+                              >
+                                <X className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
+
+                          <p className="text-[13px] font-semibold text-white leading-snug break-words mt-0.5">
+                            {renderedTopEvent.title}
+                          </p>
+                          {renderedTopEvent.subtitle && (
+                            <p className="text-xs text-slate-300 leading-snug break-words line-clamp-2 mt-0.5">
+                              {renderedTopEvent.subtitle}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {typeof renderedTopEvent.progressPercent === 'number' && (
+                        <div className="relative z-10 mt-2.5 h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-[width] duration-500 ${style.bar}`}
+                            style={{
+                              width: `${Math.max(4, Math.min(100, renderedTopEvent.progressPercent))}%`,
+                            }}
+                          />
+                        </div>
+                      )}
+
+                      {renderedTopEvent.pollChoices && renderedTopEvent.pollChoices.length > 0 && (
+                        <div className="relative z-10 mt-2.5 pt-2 border-t border-white/8 space-y-1.5">
+                          {renderedTopEvent.pollChoices.slice(0, 4).map((choice) => {
+                            const pct =
+                              totalPollVotes > 0
+                                ? Math.round((Math.max(0, choice.votes) / totalPollVotes) * 100)
+                                : 0;
+                            return (
+                              <div key={choice.id} className="space-y-0.5">
+                                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-100">
+                                  <span className="truncate">{choice.title}</span>
+                                  <span className="font-mono tabular-nums text-[10px] text-slate-300 shrink-0">
+                                    {pct}%
+                                  </span>
+                                </div>
+                                <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full transition-[width] duration-300 ${style.bar}`}
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()
+            ) : null}
+          </div>
         </div>
       </div>
 
