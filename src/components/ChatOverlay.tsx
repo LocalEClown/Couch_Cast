@@ -1439,6 +1439,7 @@ export function ChatOverlay({
       {showEmotePicker && (
         <div
           data-testid="chat-emote-picker"
+          data-tv-scope="true"
           className="shrink-0 border-t border-white/10 bg-[#0B0E14]/95 px-3 py-2.5 max-h-44 overflow-y-auto tv-scroll"
         >
           <div className="flex items-center justify-between gap-2 mb-2">
@@ -1448,6 +1449,7 @@ export function ChatOverlay({
             <button
               type="button"
               data-testid="chat-emote-picker-close-btn"
+              data-tv-autofocus={quickEmotes.length === 0 ? 'true' : undefined}
               onClick={() => closeEmotePicker(true)}
               className="tv-focusable shrink-0 text-xs text-slate-400 hover:text-white rounded px-1.5 py-0.5"
             >

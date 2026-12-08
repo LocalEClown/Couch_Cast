@@ -3,6 +3,7 @@ import { Heart, Loader2, Pin, PinOff, Play, Search, Tv, X } from 'lucide-react';
 import type { StreamChannel, VideoPreviewSettings } from '../types/twitch';
 import { createCustomChannel } from '../data/channels';
 import { formatViewerCount, validateChannelLogin } from '../utils/bttvParser';
+import { isLoginInList } from '../utils/followState';
 import { logOperationError } from '../utils/errorLogger';
 import { readJsonResponse } from '../utils/safeJson';
 import { useChannelHold } from '../hooks/useChannelHold';
@@ -168,11 +169,12 @@ export function SearchView({
         <form
           onSubmit={handleSubmit}
           noValidate
+          data-tv-group="search-form"
           className="flex flex-col sm:flex-row sm:items-center gap-3 max-w-2xl"
         >
-          <div className="relative flex-1">
+          <div className="flex items-center flex-1 rounded-xl bg-[#141923] border border-white/12 focus-within:border-[#7C5CFF] px-3.5 gap-2.5 min-w-0">
             <Search
-              className="w-5 h-5 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none z-20"
+              className="w-5 h-5 text-slate-400 pointer-events-none shrink-0"
               aria-hidden="true"
             />
             <label htmlFor="search-channels-input" className="sr-only">
@@ -182,6 +184,7 @@ export function SearchView({
               id="search-channels-input"
               data-testid="search-channels-input"
               data-tv-autofocus="true"
+              data-tv-focus-key="search-query-input"
               type="text"
               value={query}
               onChange={(e) => {
@@ -190,18 +193,19 @@ export function SearchView({
               }}
               placeholder="Search live channels, categories, or enter a Twitch username..."
               aria-invalid={Boolean(inputError)}
-              className="tv-focusable w-full pl-12 pr-11 py-3.5 rounded-xl bg-[#141923] border border-white/12 text-base text-white placeholder:text-slate-400 focus:border-[#7C5CFF]"
+              className="tv-focusable flex-1 min-w-0 py-3.5 bg-transparent text-base text-white placeholder:text-slate-400 focus:outline-none rounded-md"
             />
             {query.length > 0 && (
               <button
                 type="button"
                 data-testid="search-clear-btn"
+                data-tv-focus-fallback="search-query-input"
                 onClick={() => {
                   setQuery('');
                   setInputError(null);
                 }}
                 aria-label="Clear search query"
-                className="tv-focusable absolute right-3 top-1/2 -translate-y-1/2 z-20 p-1 rounded-md text-slate-400 hover:text-white hover:bg-white/10"
+                className="tv-focusable shrink-0 p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-white/10"
               >
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
@@ -306,16 +310,16 @@ export function SearchView({
                 data-testid="search-direct-follow-btn"
                 onClick={() => onToggleFollow(directMatch)}
                 className={`tv-focusable inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border text-sm font-medium whitespace-nowrap ${
-                  followedLogins.includes(directMatch.login)
+                  isLoginInList(followedLogins, directMatch.login)
                     ? 'bg-[#7C5CFF]/20 border-[#7C5CFF]/50 text-[#E9D5FF]'
                     : 'bg-white/5 hover:bg-white/10 border-white/12 text-white'
                 }`}
               >
                 <Heart
-                  className={`w-4 h-4 ${followedLogins.includes(directMatch.login) ? 'fill-current' : ''}`}
+                  className={`w-4 h-4 ${isLoginInList(followedLogins, directMatch.login) ? 'fill-current' : ''}`}
                   aria-hidden="true"
                 />
-                {followedLogins.includes(directMatch.login) ? 'Following' : 'Follow'}
+                {isLoginInList(followedLogins, directMatch.login) ? 'Following' : 'Follow'}
               </button>
 
               <button
@@ -323,17 +327,17 @@ export function SearchView({
                 data-testid="search-direct-pin-btn"
                 onClick={() => onTogglePin(directMatch.login)}
                 className={`tv-focusable inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border text-sm font-medium whitespace-nowrap ${
-                  pinnedLogins.includes(directMatch.login)
+                  isLoginInList(pinnedLogins, directMatch.login)
                     ? 'bg-[#7C5CFF]/20 border-[#7C5CFF]/50 text-[#E9D5FF]'
                     : 'bg-white/5 hover:bg-white/10 border-white/12 text-white'
                 }`}
               >
-                {pinnedLogins.includes(directMatch.login) ? (
+                {isLoginInList(pinnedLogins, directMatch.login) ? (
                   <PinOff className="w-4 h-4" aria-hidden="true" />
                 ) : (
                   <Pin className="w-4 h-4" aria-hidden="true" />
                 )}
-                {pinnedLogins.includes(directMatch.login) ? 'Pinned' : 'Pin'}
+                {isLoginInList(pinnedLogins, directMatch.login) ? 'Pinned' : 'Pin'}
               </button>
             </div>
           </div>
@@ -366,8 +370,8 @@ export function SearchView({
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
             {matchingChannels.map((channel) => {
-              const followed = followedLogins.includes(channel.login);
-              const pinned = pinnedLogins.includes(channel.login);
+              const followed = isLoginInList(followedLogins, channel.login);
+              const pinned = isLoginInList(pinnedLogins, channel.login);
               const isLive = channel.isLive !== false;
               const cardKey = `search-${channel.login}`;
               return (

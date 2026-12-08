@@ -7,6 +7,8 @@ import path from 'node:path';
 import { createApiApp } from './createApiApp.ts';
 import { logOperationError } from '../utils/errorLogger.ts';
 import { resolveDesktopEnvCandidates } from '../utils/twitchAuth.ts';
+import { injectUpdateSplashHtml } from '../utils/updateSplash.ts';
+import { markUpdateHandoffReady, readActiveUpdateHandoff } from './updateHandoff.ts';
 
 function loadDesktopEnvFiles(opts?: {
   extraAppDir?: string;
@@ -75,6 +77,36 @@ export function startElectronBackend(
     builtinAppDir,
     flatpakDir,
   });
+
+  const bootHandoff = (() => {
+    const active = readActiveUpdateHandoff();
+    if (!active || active.pid === process.pid || active.ready) {
+      return null;
+    }
+    return {
+      fromVersion: active.fromVersion,
+      toVersion: active.toVersion,
+    };
+  })();
+  let handoffAcked = false;
+  let backupReadyScheduled = false;
+  let serverRef: http.Server | null = null;
+
+  const closeServerGracefully = async () => {
+    const srv = serverRef;
+    if (!srv) return;
+    serverRef = null;
+    try {
+      srv.closeAllConnections?.();
+      await new Promise<void>((resolve) => {
+        srv.close(() => resolve());
+        setTimeout(resolve, 250);
+      });
+    } catch {
+      // ignore close errors
+    }
+  };
+
   const app = createApiApp({
     flatpakDir,
     runtimeMode: 'electron',
@@ -84,13 +116,33 @@ export function startElectronBackend(
     builtinRepo,
     supportsHotSwap,
     onRequestRelaunch,
+    onBeforeProcessExitRelaunch: closeServerGracefully,
+    onHandoffAck: () => {
+      handoffAcked = true;
+    },
   });
 
   if (fs.existsSync(distDir)) {
-    app.use(express.static(distDir));
+    app.use(express.static(distDir, { index: false }));
     app.get('*', (_req, res) => {
       try {
-        res.sendFile(path.join(distDir, 'index.html'));
+        const indexPath = path.join(distDir, 'index.html');
+        if (bootHandoff && !handoffAcked) {
+          const rawHtml = fs.readFileSync(indexPath, 'utf8');
+          const injectedHtml = injectUpdateSplashHtml(rawHtml, bootHandoff);
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.send(injectedHtml);
+          if (!backupReadyScheduled) {
+            backupReadyScheduled = true;
+            setTimeout(() => {
+              markUpdateHandoffReady();
+            }, 1500);
+          }
+          return;
+        }
+        res.setHeader('Cache-Control', 'no-store');
+        res.sendFile(indexPath);
       } catch (error: unknown) {
         logOperationError('electronServer.sendIndex', error);
         if (!res.headersSent) {
@@ -122,6 +174,7 @@ export function startElectronBackend(
 
   return new Promise((resolve, reject) => {
     const server = http.createServer(app);
+    serverRef = server;
     let attemptedFallback = false;
 
     server.on('error', (err: NodeJS.ErrnoException) => {

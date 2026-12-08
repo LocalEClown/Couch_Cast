@@ -329,22 +329,25 @@ export function togglePinnedLogin(
   if (!login) {
     return { pinned: [...currentPinned], limitReached: false, added: false };
   }
-  if (currentPinned.includes(login)) {
+  const normalized = Array.from(
+    new Set(currentPinned.map((item) => item.trim().toLowerCase()).filter(Boolean))
+  );
+  if (normalized.includes(login)) {
     return {
-      pinned: currentPinned.filter((item) => item !== login),
+      pinned: normalized.filter((item) => item !== login),
       limitReached: false,
       added: false,
     };
   }
-  if (currentPinned.length >= MAX_PINNED_CHANNELS) {
+  if (normalized.length >= MAX_PINNED_CHANNELS) {
     return {
-      pinned: [...currentPinned],
+      pinned: normalized,
       limitReached: true,
       added: false,
     };
   }
   return {
-    pinned: [...currentPinned, login],
+    pinned: [...normalized, login],
     limitReached: false,
     added: true,
   };
@@ -373,12 +376,12 @@ export function partitionSidebarChannels(params: {
 
   const resolveChannel = (login: string): StreamChannel => {
     const clean = login.toLowerCase();
-    const inFollowed = followedChannels.find((c) => c.login === clean);
+    const inFollowed = followedChannels.find((c) => c.login.toLowerCase() === clean);
     if (inFollowed) return inFollowed;
     if (followedStatusMap[clean]) return followedStatusMap[clean];
-    const inDir = directoryChannels.find((c) => c.login === clean);
+    const inDir = directoryChannels.find((c) => c.login.toLowerCase() === clean);
     if (inDir) return { ...inDir, isLive: true };
-    const inCurated = CURATED_CHANNELS.find((c) => c.login === clean);
+    const inCurated = CURATED_CHANNELS.find((c) => c.login.toLowerCase() === clean);
     if (inCurated) return inCurated;
     return createCustomChannel(clean);
   };
@@ -386,27 +389,29 @@ export function partitionSidebarChannels(params: {
   const pinned = showPinned
     ? pinnedLogins.slice(0, MAX_PINNED_CHANNELS).map(resolveChannel)
     : [];
-  const pinnedSet = new Set(pinned.map((c) => c.login));
+  const pinnedSet = new Set(pinned.map((c) => c.login.toLowerCase()));
 
   const followedLive = followedChannels.filter(
-    (c) => c.isLive !== false && !pinnedSet.has(c.login)
+    (c) => c.isLive !== false && !pinnedSet.has(c.login.toLowerCase())
   );
-  const followedSet = new Set(followedChannels.map((c) => c.login));
+  const followedSet = new Set(followedChannels.map((c) => c.login.toLowerCase()));
   const hiddenSet = new Set(hiddenLogins.map((h) => h.toLowerCase()));
   const featuredSuggestedSet = new Set<string>(FEATURED_SUGGESTED_LOGINS);
 
-  const eligibleSuggestions = directoryChannels.filter(
-    (c) =>
+  const eligibleSuggestions = directoryChannels.filter((c) => {
+    const clean = c.login.toLowerCase();
+    return (
       c.isLive !== false &&
-      !followedSet.has(c.login) &&
-      !pinnedSet.has(c.login) &&
-      !hiddenSet.has(c.login)
-  );
+      !followedSet.has(clean) &&
+      !pinnedSet.has(clean) &&
+      !hiddenSet.has(clean)
+    );
+  });
   const featuredSuggestions = eligibleSuggestions.filter((c) =>
-    featuredSuggestedSet.has(c.login)
+    featuredSuggestedSet.has(c.login.toLowerCase())
   );
   const generalSuggestions = eligibleSuggestions.filter(
-    (c) => !featuredSuggestedSet.has(c.login)
+    (c) => !featuredSuggestedSet.has(c.login.toLowerCase())
   );
 
   const suggestions = [...featuredSuggestions, ...generalSuggestions].slice(0, 4);
@@ -456,7 +461,14 @@ export function loadLocalAccountSnapshot(explicitStorage?: Storage | null): Loca
     if (rawFollowed) {
       const parsed = JSON.parse(rawFollowed);
       if (Array.isArray(parsed)) {
-        followedLogins = parsed.filter((item): item is string => typeof item === 'string');
+        followedLogins = Array.from(
+          new Set(
+            parsed
+              .filter((item): item is string => typeof item === 'string')
+              .map((item) => item.trim().toLowerCase())
+              .filter(Boolean)
+          )
+        );
       }
     }
 
@@ -465,9 +477,14 @@ export function loadLocalAccountSnapshot(explicitStorage?: Storage | null): Loca
     if (rawPinned) {
       const parsed = JSON.parse(rawPinned);
       if (Array.isArray(parsed)) {
-        pinnedLogins = parsed
-          .filter((item): item is string => typeof item === 'string')
-          .slice(0, MAX_PINNED_CHANNELS);
+        pinnedLogins = Array.from(
+          new Set(
+            parsed
+              .filter((item): item is string => typeof item === 'string')
+              .map((item) => item.trim().toLowerCase())
+              .filter(Boolean)
+          )
+        ).slice(0, MAX_PINNED_CHANNELS);
       }
     }
 

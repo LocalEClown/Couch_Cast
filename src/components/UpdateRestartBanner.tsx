@@ -33,9 +33,15 @@ export function UpdateRestartBanner({
       <button
         type="button"
         data-testid="update-restart-banner-btn"
-        disabled={isRestarting}
-        onClick={onRestart}
-        className="tv-focusable inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#7C5CFF] hover:bg-[#6B4AF0] disabled:opacity-60 text-xs font-semibold text-white whitespace-nowrap shrink-0"
+        data-tv-focus-key="update-restart-banner-btn"
+        aria-busy={isRestarting}
+        onClick={() => {
+          if (isRestarting) return;
+          onRestart();
+        }}
+        className={`tv-focusable inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#7C5CFF] hover:bg-[#6B4AF0] text-xs font-semibold text-white whitespace-nowrap shrink-0 ${
+          isRestarting ? 'opacity-60 cursor-wait' : ''
+        }`}
       >
         <RefreshCw
           className={`w-3.5 h-3.5 ${isRestarting ? 'animate-spin' : ''}`}

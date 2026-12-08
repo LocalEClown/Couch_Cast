@@ -1,9 +1,16 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import type { AppUpdateStatus } from '../types/twitch.ts';
+import { buildNativeUpdateSplashHtml } from '../utils/updateSplash.ts';
+import {
+  clearUpdateHandoff,
+  readActiveUpdateHandoff,
+  writeUpdateHandoff,
+} from './updateHandoff.ts';
 import {
   buildCleanAppImageSpawnEnv,
   buildDirectLatestReleaseUrls,
@@ -42,6 +49,7 @@ export interface UpdateManagerOptions {
   builtinRepo?: string;
   supportsHotSwap?: boolean;
   onRequestRelaunch?: () => void;
+  onBeforeProcessExitRelaunch?: () => Promise<void> | void;
 }
 
 interface CachedCheckState {
@@ -910,7 +918,110 @@ export function createUpdateManager(options: UpdateManagerOptions) {
     return getStatus();
   };
 
-  const relaunchAppImageDirectly = (): boolean => {
+  type ElectronWindowLike = {
+    isDestroyed?: () => boolean;
+    close?: () => void;
+    showInactive?: () => void;
+    show?: () => void;
+    getBounds?: () => { x: number; y: number; width: number; height: number };
+    setAlwaysOnTop?: (flag: boolean, level?: string) => void;
+    loadURL?: (url: string) => Promise<void>;
+    once?: (event: string, cb: () => void) => void;
+  };
+
+  type ElectronModuleLike = {
+    app?: { exit?: (code?: number) => void };
+    BrowserWindow?: {
+      new (opts: Record<string, unknown>): ElectronWindowLike;
+      getAllWindows?: () => ElectronWindowLike[];
+    };
+  };
+
+  const loadElectronModule = (): ElectronModuleLike | null => {
+    if (!process.versions?.electron) return null;
+    try {
+      const baseFile =
+        typeof __filename === 'string' && __filename
+          ? __filename
+          : path.join(process.cwd(), 'package.json');
+      const req = createRequire(baseFile);
+      return req('electron') as ElectronModuleLike;
+    } catch {
+      return null;
+    }
+  };
+
+  const openElectronNativeSplashWindow = async (
+    fromVersion: string,
+    toVersion: string
+  ): Promise<{ splashWin: ElectronWindowLike | null; electronMod: ElectronModuleLike | null }> => {
+    const electronMod = loadElectronModule();
+    const BrowserWindowCtor = electronMod?.BrowserWindow;
+    if (!BrowserWindowCtor) {
+      return { splashWin: null, electronMod };
+    }
+    try {
+      const existingWin = BrowserWindowCtor.getAllWindows?.().find(
+        (win) => !win.isDestroyed?.()
+      );
+      const bounds = existingWin?.getBounds?.();
+      const splashWin = new BrowserWindowCtor({
+        ...(bounds ? { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height } : {}),
+        fullscreen: true,
+        frame: false,
+        transparent: false,
+        alwaysOnTop: true,
+        skipTaskbar: true,
+        focusable: false,
+        resizable: false,
+        movable: false,
+        backgroundColor: '#0B0E14',
+        show: false,
+        webPreferences: {
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+        },
+      });
+      splashWin.setAlwaysOnTop?.(true, 'screen-saver');
+
+      const splashHtml = buildNativeUpdateSplashHtml({
+        fromVersion,
+        toVersion,
+        phase: 'applying',
+      });
+      const readyPromise = new Promise<void>((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        };
+        splashWin.once?.('ready-to-show', done);
+        setTimeout(done, 240);
+      });
+
+      void splashWin.loadURL?.(`data:text/html;charset=utf-8,${encodeURIComponent(splashHtml)}`);
+      await readyPromise;
+      if (!splashWin.isDestroyed?.()) {
+        splashWin.setAlwaysOnTop?.(true, 'screen-saver');
+        if (typeof splashWin.showInactive === 'function') {
+          splashWin.showInactive();
+        } else {
+          splashWin.show?.();
+        }
+      }
+      return { splashWin, electronMod };
+    } catch (err) {
+      logOperationError('updates.nativeSplash', err);
+      return { splashWin: null, electronMod };
+    }
+  };
+
+  const relaunchAppImageDirectly = async (
+    fromVersion: string,
+    toVersion: string
+  ): Promise<boolean> => {
     const rawAppImage = (process.env.APPIMAGE || '').trim();
     if (!rawAppImage) return false;
     try {
@@ -918,6 +1029,23 @@ export function createUpdateManager(options: UpdateManagerOptions) {
       if (!fs.existsSync(appImagePath) || !fs.statSync(appImagePath).isFile()) {
         return false;
       }
+
+      const { splashWin, electronMod } = await openElectronNativeSplashWindow(
+        fromVersion,
+        toVersion
+      );
+      writeUpdateHandoff({
+        fromVersion,
+        toVersion,
+        pid: process.pid,
+      });
+
+      try {
+        await options.onBeforeProcessExitRelaunch?.();
+      } catch {
+        // ignore server close errors prior to spawn
+      }
+
       const cleanArgs = sanitizeAppImageRelaunchArgs(process.argv, {
         appDir: process.env.APPDIR || null,
       });
@@ -927,9 +1055,35 @@ export function createUpdateManager(options: UpdateManagerOptions) {
         env: buildCleanAppImageSpawnEnv(process.env),
       });
       child.unref();
-      setTimeout(() => {
-        process.exit(0);
-      }, 150);
+
+      // Keep the splash screen visibly on top until the newly launched AppImage renders its splash
+      const startedAt = Date.now();
+      const maxWaitMs = 12_000;
+      const pollTimer = setInterval(() => {
+        const handoff = readActiveUpdateHandoff();
+        const timedOut = Date.now() - startedAt >= maxWaitMs;
+        if ((handoff && handoff.ready) || timedOut) {
+          clearInterval(pollTimer);
+          setTimeout(
+            () => {
+              clearUpdateHandoff();
+              try {
+                if (splashWin && !splashWin.isDestroyed?.()) {
+                  splashWin.close?.();
+                }
+              } catch {
+                // ignore splash close errors
+              }
+              if (typeof electronMod?.app?.exit === 'function') {
+                electronMod.app.exit(0);
+              } else {
+                process.exit(0);
+              }
+            },
+            handoff && handoff.ready ? 180 : 0
+          );
+        }
+      }, 80);
       return true;
     } catch (err) {
       logOperationError('updates.relaunchAppImageDirect', err);
@@ -939,6 +1093,8 @@ export function createUpdateManager(options: UpdateManagerOptions) {
 
   const requestRestart = (): { restarting: boolean; pendingVersion: string | null } => {
     const pointer = readPointer();
+    const fromVersion = getRunningVersion();
+    const toVersion = pointer.pendingVersion || cachedCheck.latestVersion || fromVersion;
     const canDirectRelaunch =
       runtimeMode === 'electron' && Boolean((process.env.APPIMAGE || '').trim());
     if (runtimeMode !== 'electron' || (!options.onRequestRelaunch && !canDirectRelaunch)) {
@@ -948,20 +1104,27 @@ export function createUpdateManager(options: UpdateManagerOptions) {
       };
     }
     setTimeout(() => {
-      try {
-        if (options.supportsHotSwap && options.onRequestRelaunch) {
-          options.onRequestRelaunch();
-          return;
+      void (async () => {
+        try {
+          if (options.supportsHotSwap && options.onRequestRelaunch) {
+            options.onRequestRelaunch();
+            return;
+          }
+          // Older AppImage launchers have a broken app.relaunch() pointing at the dying FUSE mount;
+          // spawn process.env.APPIMAGE directly with a clean environment and an overlapping splash.
+          if (await relaunchAppImageDirectly(fromVersion, toVersion)) {
+            return;
+          }
+          writeUpdateHandoff({
+            fromVersion,
+            toVersion,
+            pid: process.pid,
+          });
+          options.onRequestRelaunch?.();
+        } catch (err) {
+          logOperationError('updates.relaunch', err);
         }
-        // Older AppImage launchers have a broken app.relaunch() pointing at the dying FUSE mount;
-        // spawn process.env.APPIMAGE directly with a clean environment so it reliably restarts.
-        if (relaunchAppImageDirectly()) {
-          return;
-        }
-        options.onRequestRelaunch?.();
-      } catch (err) {
-        logOperationError('updates.relaunch', err);
-      }
+      })();
     }, 120);
     return {
       restarting: true,

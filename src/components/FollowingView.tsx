@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { HeartOff, Pin, PinOff, Play, RefreshCw, Search, Tv } from 'lucide-react';
 import type { StreamChannel, VideoPreviewSettings } from '../types/twitch';
 import { formatViewerCount } from '../utils/bttvParser';
+import { isLoginInList } from '../utils/followState';
 import { useChannelHold } from '../hooks/useChannelHold';
 import { LiveStreamPreview } from './LiveStreamPreview';
 
@@ -112,7 +113,7 @@ export function FollowingView({
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
           {followedChannels.map((channel, index) => {
             const isLive = channel.isLive !== false;
-            const isPinned = pinnedLogins.includes(channel.login);
+            const isPinned = isLoginInList(pinnedLogins, channel.login);
             return (
               <article
                 key={channel.login}

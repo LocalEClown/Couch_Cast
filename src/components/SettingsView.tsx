@@ -1258,6 +1258,7 @@ export function SettingsView({
                 {updateStatus?.pendingRestartVersion ? (
                   <div
                     data-testid="updates-staged-box"
+                    data-tv-group="updates-actions"
                     className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-emerald-500/[0.06]"
                   >
                     <div className="space-y-0.5">
@@ -1274,6 +1275,7 @@ export function SettingsView({
                     <button
                       type="button"
                       data-testid="settings-restart-update-btn"
+                      data-tv-focus-key="updates-primary-action"
                       aria-busy={isRestartingForUpdate}
                       onClick={() => {
                         if (isRestartingForUpdate) return;
@@ -1324,11 +1326,13 @@ export function SettingsView({
                       </p>
                     )}
 
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <div data-tv-group="updates-actions" className="flex flex-wrap items-center gap-2 pt-1">
                       {!updateStatus.requiresNativeUpdate && updateStatus.canSelfPatch && (
                         <button
                           type="button"
                           data-testid="settings-install-update-btn"
+                          data-tv-focus-key="updates-install-action"
+                          data-tv-focus-fallback="updates-primary-action"
                           aria-busy={isInstallingUpdate}
                           onClick={() => {
                             if (isInstallingUpdate) return;
@@ -1349,6 +1353,7 @@ export function SettingsView({
                       <button
                         type="button"
                         data-testid="settings-check-updates-btn"
+                        data-tv-focus-key="updates-primary-action"
                         aria-busy={isCheckingUpdates}
                         onClick={() => {
                           if (isCheckingUpdates) return;
@@ -1394,10 +1399,11 @@ export function SettingsView({
                           : 'CouchCast is running the latest build.'}
                     </p>
 
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <div data-tv-group="updates-actions" className="flex flex-wrap items-center gap-2 pt-1">
                       <button
                         type="button"
                         data-testid="settings-check-updates-btn"
+                        data-tv-focus-key="updates-primary-action"
                         aria-busy={isCheckingUpdates}
                         onClick={() => {
                           if (isCheckingUpdates) return;
@@ -1432,11 +1438,12 @@ export function SettingsView({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div data-tv-group="updates-actions" className="flex items-center gap-2 shrink-0">
                       {updateStatus?.patchSource === 'local-override' && (
                         <button
                           type="button"
                           data-testid="settings-restore-builtin-btn"
+                          data-tv-focus-fallback="updates-primary-action"
                           onClick={() => void onRestoreBuiltinUpdate()}
                           className="tv-focusable px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/14 border border-white/12 text-xs font-medium text-slate-200 whitespace-nowrap"
                         >
@@ -1447,6 +1454,7 @@ export function SettingsView({
                       <button
                         type="button"
                         data-testid="settings-check-updates-btn"
+                        data-tv-focus-key="updates-primary-action"
                         aria-busy={isCheckingUpdates}
                         onClick={() => {
                           if (isCheckingUpdates) return;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { PanelLeftOpen, Search, Settings } from 'lucide-react';
+import { Search, Settings } from 'lucide-react';
 import { CURATED_CHANNELS, createCustomChannel } from './data/channels';
 import type {
   AppUpdateStatus,
@@ -17,6 +17,12 @@ import type {
 import { useGamepadNav, type GamepadAction } from './hooks/useGamepadNav';
 import { useSpatialNavigation } from './hooks/useSpatialNavigation';
 import { cycleTabOrder } from './utils/spatialNav';
+import {
+  isChannelFollowed,
+  isLoginInList,
+  mergeFollowedLogins,
+  normalizeLogin,
+} from './utils/followState';
 import { logOperationError } from './utils/errorLogger';
 import { readJsonResponse } from './utils/safeJson';
 import {
@@ -50,6 +56,7 @@ import { UpdateSplashOverlay } from './components/UpdateSplashOverlay';
 import {
   consumeCompletedUpdateSplash,
   persistCompletedUpdateSplash,
+  removeBootSplashElement,
   sanitizeSplashVersion,
   type UpdateSplashState,
 } from './utils/updateSplash';
@@ -115,6 +122,8 @@ export default function App() {
   const [pinLimitNotice, setPinLimitNotice] = useState<string | null>(null);
   const [followedStatusMap, setFollowedStatusMap] = useState<Record<string, StreamChannel>>({});
   const [accountFollowedChannels, setAccountFollowedChannels] = useState<StreamChannel[]>([]);
+  const [accountFollowedLogins, setAccountFollowedLogins] = useState<string[]>([]);
+  const [unfollowedAccountLogins, setUnfollowedAccountLogins] = useState<string[]>([]);
   const [isSyncingFollowed, setIsSyncingFollowed] = useState(false);
 
   const [chatSettings, setChatSettings] = useState<ChatOverlaySettings>(initialSnapshot.chatSettings);
@@ -330,14 +339,23 @@ export default function App() {
               cache: 'no-store',
             });
             if (!res.ok) return;
-            const data = await readJsonResponse<{ channels?: StreamChannel[] }>(res);
+            const data = await readJsonResponse<{
+              channels?: StreamChannel[];
+              followedLogins?: string[];
+            }>(res);
             if (data && Array.isArray(data.channels)) {
               setAccountFollowedChannels(data.channels);
+            }
+            if (data && Array.isArray(data.followedLogins)) {
+              setAccountFollowedLogins(
+                data.followedLogins.map((l) => normalizeLogin(l)).filter(Boolean)
+              );
             }
           })()
         );
       } else {
         setAccountFollowedChannels([]);
+        setAccountFollowedLogins([]);
       }
 
       await Promise.all(tasks);
@@ -527,6 +545,20 @@ export default function App() {
     }
   }, []);
 
+  const handoffAckSentRef = useRef(false);
+
+  useEffect(() => {
+    removeBootSplashElement();
+    if (!handoffAckSentRef.current && updateSplash?.fromServerHandoff) {
+      handoffAckSentRef.current = true;
+      const rafId = window.requestAnimationFrame(() => {
+        void fetch('/api/updates/handoff-ack', { method: 'POST' }).catch(() => undefined);
+      });
+      return () => window.cancelAnimationFrame(rafId);
+    }
+    return undefined;
+  }, [updateSplash?.fromServerHandoff]);
+
   useEffect(() => {
     if (updateSplash?.phase !== 'complete') return undefined;
     const timer = window.setTimeout(() => {
@@ -547,7 +579,7 @@ export default function App() {
         toVersion,
       });
 
-      // Let the animated splash screen display smoothly before swapping bundles in-place
+      // Let the animated splash screen display smoothly before swapping bundles or handing off
       await new Promise((resolve) => window.setTimeout(resolve, 1100));
 
       try {
@@ -564,7 +596,7 @@ export default function App() {
           setUpdateActionError(
             'Update is staged. If CouchCast did not reload automatically, reopen the app to apply it.'
           );
-        }, 7000);
+        }, 15000);
       } catch (error: unknown) {
         logOperationError('updates.restart', error);
         setIsRestartingForUpdate(false);
@@ -871,17 +903,60 @@ export default function App() {
     setPlayerVod(null);
   }, []);
 
-  const handleToggleFollow = useCallback((channel: StreamChannel) => {
-    setFollowedLogins((prev) =>
-      prev.includes(channel.login)
-        ? prev.filter((item) => item !== channel.login)
-        : [...prev, channel.login]
-    );
-  }, []);
+  const accountFollowedEntries = useMemo(
+    () => [
+      ...accountFollowedChannels,
+      ...accountFollowedLogins.map((login) => ({ login })),
+    ],
+    [accountFollowedChannels, accountFollowedLogins]
+  );
 
-  const handleUnfollow = useCallback((login: string) => {
-    setFollowedLogins((prev) => prev.filter((item) => item !== login));
-  }, []);
+  const effectiveFollowedLogins = useMemo(
+    () => mergeFollowedLogins(followedLogins, accountFollowedEntries, unfollowedAccountLogins),
+    [followedLogins, accountFollowedEntries, unfollowedAccountLogins]
+  );
+
+  const handleToggleFollow = useCallback(
+    (channel: StreamChannel) => {
+      const clean = normalizeLogin(channel.login);
+      if (!clean) return;
+      const currentlyFollowed = isChannelFollowed(
+        channel,
+        followedLogins,
+        accountFollowedEntries,
+        unfollowedAccountLogins
+      );
+      if (currentlyFollowed) {
+        setFollowedLogins((prev) => prev.filter((item) => normalizeLogin(item) !== clean));
+        if (
+          channel.isAccountFollow ||
+          accountFollowedEntries.some((entry) => normalizeLogin(entry.login) === clean)
+        ) {
+          setUnfollowedAccountLogins((prev) =>
+            isLoginInList(prev, clean) ? prev : [...prev, clean]
+          );
+        }
+      } else {
+        setFollowedLogins((prev) => (isLoginInList(prev, clean) ? prev : [...prev, clean]));
+        setUnfollowedAccountLogins((prev) => prev.filter((item) => normalizeLogin(item) !== clean));
+      }
+    },
+    [followedLogins, accountFollowedEntries, unfollowedAccountLogins]
+  );
+
+  const handleUnfollow = useCallback(
+    (login: string) => {
+      const clean = normalizeLogin(login);
+      if (!clean) return;
+      setFollowedLogins((prev) => prev.filter((item) => normalizeLogin(item) !== clean));
+      if (accountFollowedEntries.some((entry) => normalizeLogin(entry.login) === clean)) {
+        setUnfollowedAccountLogins((prev) =>
+          isLoginInList(prev, clean) ? prev : [...prev, clean]
+        );
+      }
+    },
+    [accountFollowedEntries]
+  );
 
   const handleTogglePin = useCallback(
     (login: string) => {
@@ -990,6 +1065,8 @@ export default function App() {
     setOauthSessionToken(null);
     setOauthSession(null);
     setAccountFollowedChannels([]);
+    setAccountFollowedLogins([]);
+    setUnfollowedAccountLogins([]);
     setSignedInUser(null);
     setFollowedLogins(defaults.followedLogins);
     setPinnedLogins(defaults.pinnedLogins);
@@ -1337,6 +1414,8 @@ export default function App() {
       setOauthSessionToken(null);
       setOauthSession(null);
       setAccountFollowedChannels([]);
+      setAccountFollowedLogins([]);
+      setUnfollowedAccountLogins([]);
       setSignedInUser(null);
       try {
         window.localStorage.removeItem(LOCAL_STORAGE_KEYS.user);
@@ -1350,24 +1429,28 @@ export default function App() {
 
   const followedChannels = useMemo<StreamChannel[]>(() => {
     const merged = new Map<string, StreamChannel>();
+    const unfollowedSet = new Set(unfollowedAccountLogins.map((item) => normalizeLogin(item)));
 
     for (const ch of accountFollowedChannels) {
-      merged.set(ch.login, { ...ch, isLive: true, isAccountFollow: true });
+      const clean = normalizeLogin(ch.login);
+      if (!clean || unfollowedSet.has(clean)) continue;
+      merged.set(clean, { ...ch, login: clean, isLive: true, isAccountFollow: true });
     }
 
-    for (const login of followedLogins) {
-      if (merged.has(login)) continue;
+    for (const rawLogin of followedLogins) {
+      const login = normalizeLogin(rawLogin);
+      if (!login || merged.has(login)) continue;
       const liveStatus = followedStatusMap[login];
       if (liveStatus) {
         merged.set(login, liveStatus);
         continue;
       }
-      const liveMatch = directoryChannels.find((c) => c.login === login);
+      const liveMatch = directoryChannels.find((c) => normalizeLogin(c.login) === login);
       if (liveMatch) {
         merged.set(login, { ...liveMatch, isLive: true });
         continue;
       }
-      const curated = CURATED_CHANNELS.find((c) => c.login === login);
+      const curated = CURATED_CHANNELS.find((c) => normalizeLogin(c.login) === login);
       merged.set(login, curated ?? createCustomChannel(login));
     }
 
@@ -1377,7 +1460,13 @@ export default function App() {
       if (aLive !== bLive) return bLive - aLive;
       return b.viewers - a.viewers;
     });
-  }, [accountFollowedChannels, followedLogins, followedStatusMap, directoryChannels]);
+  }, [
+    accountFollowedChannels,
+    followedLogins,
+    unfollowedAccountLogins,
+    followedStatusMap,
+    directoryChannels,
+  ]);
 
   const sidebarChannels = useMemo(
     () =>
@@ -1461,7 +1550,7 @@ export default function App() {
         }`}
       >
         {/* Persistent top chrome: update restart bar (when ready) stacked cleanly above 3-zone header */}
-        <div className="sticky top-0 z-30">
+        <div className="sticky top-0 z-30" data-testid="app-sticky-chrome">
           <UpdateRestartBanner
             variant="sticky-bar"
             pendingVersion={updateStatus?.pendingRestartVersion ?? null}
@@ -1471,13 +1560,13 @@ export default function App() {
 
         {/* Strict 3-Zone Top Navigation Bar: Brand | Browse, Followed, Search | Twitch Login Icon & Settings Icon */}
         <header className="bg-[#0B0E14]/92 backdrop-blur-md border-b border-white/8">
-        <div className="max-w-[1640px] mx-auto px-6 lg:px-8 h-18 flex items-center justify-between gap-6">
+        <div className="max-w-[1640px] mx-auto px-4 sm:px-6 lg:px-8 py-2.5 sm:py-0 sm:h-18 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-4 gap-y-2 sm:gap-6">
           {/* Zone 1: Non-clickable Brand Wordmark & Version */}
           <div
             data-testid="nav-brand"
-            className="inline-flex items-baseline gap-2.5 whitespace-nowrap shrink-0 select-none"
+            className="inline-flex items-baseline gap-2 sm:gap-2.5 whitespace-nowrap shrink-0 select-none"
           >
-            <span className="font-display text-xl font-bold tracking-tight text-white">
+            <span className="font-display text-lg sm:text-xl font-bold tracking-tight text-white">
               CouchCast
             </span>
             <span
@@ -1489,7 +1578,10 @@ export default function App() {
           </div>
 
           {/* Zone 2: Middle Tabs (Followed, Browse, Search) */}
-          <nav aria-label="Primary navigation" className="flex items-center gap-8 text-sm font-medium">
+          <nav
+            aria-label="Primary navigation"
+            className="order-3 w-full sm:order-none sm:w-auto flex items-center justify-around sm:justify-center gap-4 sm:gap-8 pt-1.5 sm:pt-0 border-t border-white/8 sm:border-t-0 text-sm font-medium"
+          >
             <button
               type="button"
               onClick={() => setView('followed')}
@@ -1599,16 +1691,15 @@ export default function App() {
       </div>
 
         <div className="flex-1 flex flex-col lg:flex-row min-w-0 max-w-[1640px] w-full mx-auto">
-          {sidebarSettings.showSidebar ? (
+          {sidebarSettings.showSidebar && (
             <ChannelSidebar
               pinnedChannels={sidebarChannels.pinned}
               followedLiveChannels={sidebarChannels.followedLive}
               suggestedChannels={sidebarChannels.suggestions}
               pinnedLogins={pinnedLogins}
-              followedLogins={followedLogins}
+              followedLogins={effectiveFollowedLogins}
               sidebarSettings={sidebarSettings}
               pinLimitNotice={pinLimitNotice}
-              onCloseSidebar={() => handleUpdateSidebarSettings({ showSidebar: false })}
               onToggleMinimize={() =>
                 handleUpdateSidebarSettings({ minimized: !sidebarSettings.minimized })
               }
@@ -1618,27 +1709,13 @@ export default function App() {
               onToggleFollow={handleToggleFollow}
               onResizeWidth={handleResizeSidebar}
             />
-          ) : (
-            <div className="px-4 pt-4 lg:pt-6 lg:pl-4 lg:pr-0 shrink-0">
-              <button
-                type="button"
-                data-testid="sidebar-reopen-btn"
-                onClick={() => handleUpdateSidebarSettings({ showSidebar: true })}
-                aria-label="Open channels sidebar"
-                title="Open channels sidebar"
-                className="tv-focusable inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-[#10141D] hover:bg-white/10 border border-white/10 text-xs font-medium text-slate-200 hover:text-white transition-colors lg:sticky lg:top-24"
-              >
-                <PanelLeftOpen className="w-4 h-4 text-[#A78BFA]" aria-hidden="true" />
-                <span className="lg:sr-only">Channels</span>
-              </button>
-            </div>
           )}
 
           <div className="flex-1 min-w-0">
             {view === 'browse' && (
               <BrowseView
                 channels={visibleDirectoryChannels}
-                followedLogins={followedLogins}
+                followedLogins={effectiveFollowedLogins}
                 pinnedLogins={pinnedLogins}
                 hiddenCount={hiddenLogins.length}
                 pinLimitNotice={pinLimitNotice}
@@ -1674,7 +1751,7 @@ export default function App() {
               <SearchView
                 directoryChannels={directoryChannels}
                 followedChannels={followedChannels}
-                followedLogins={followedLogins}
+                followedLogins={effectiveFollowedLogins}
                 pinnedLogins={pinnedLogins}
                 pinLimitNotice={pinLimitNotice}
                 videoPreview={videoPreview}
@@ -1756,7 +1833,12 @@ export default function App() {
           vod={playerVod}
           mode={playerMode}
           hasOpenModal={hasOpenModal}
-          isFollowed={followedLogins.includes(playerChannel.login)}
+          isFollowed={isChannelFollowed(
+            playerChannel,
+            followedLogins,
+            accountFollowedEntries,
+            unfollowedAccountLogins
+          )}
           signedInUser={effectiveAuthSession.login}
           oauthSessionToken={oauthSessionToken}
           canSendIrc={effectiveAuthSession.canSendIrc}
@@ -1766,7 +1848,7 @@ export default function App() {
           followedLiveChannels={sidebarChannels.followedLive}
           suggestedChannels={sidebarChannels.suggestions}
           pinnedLogins={pinnedLogins}
-          followedLogins={followedLogins}
+          followedLogins={effectiveFollowedLogins}
           sidebarSettings={sidebarSettings}
           pinLimitNotice={pinLimitNotice}
           isMuted={playerMuted}
@@ -1807,9 +1889,14 @@ export default function App() {
       <ChannelInfoModal
         channel={inspectedChannel}
         isOpen={Boolean(inspectedChannel)}
-        isFollowed={Boolean(inspectedChannel && followedLogins.includes(inspectedChannel.login))}
-        isPinned={Boolean(inspectedChannel && pinnedLogins.includes(inspectedChannel.login))}
-        isHidden={Boolean(inspectedChannel && hiddenLogins.includes(inspectedChannel.login.toLowerCase()))}
+        isFollowed={isChannelFollowed(
+          inspectedChannel,
+          followedLogins,
+          accountFollowedEntries,
+          unfollowedAccountLogins
+        )}
+        isPinned={Boolean(inspectedChannel && isLoginInList(pinnedLogins, inspectedChannel.login))}
+        isHidden={Boolean(inspectedChannel && isLoginInList(hiddenLogins, inspectedChannel.login))}
         onClose={() => setInspectedChannel(null)}
         onWatchLive={handleSelectChannel}
         onWatchVod={handleWatchVod}

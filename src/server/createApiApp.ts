@@ -32,6 +32,7 @@ import {
   stripTwitchAdSlateSegments,
 } from '../utils/twitchHlsFilter.ts';
 import { createUpdateManager, UpdateManagerError } from './updateManager.ts';
+import { markUpdateHandoffReady } from './updateHandoff.ts';
 import {
   clearUserPreferences,
   loadUserPreferences,
@@ -1786,7 +1787,7 @@ async function fetchHelixFollowedStreams(session: OAuthSessionRecord): Promise<u
   try {
     const url = new URL('https://api.twitch.tv/helix/streams/followed');
     url.searchParams.set('user_id', session.userId);
-    url.searchParams.set('first', '30');
+    url.searchParams.set('first', '100');
 
     const res = await fetch(url.toString(), {
       signal: controller.signal,
@@ -1820,7 +1821,7 @@ async function fetchHelixFollowedStreams(session: OAuthSessionRecord): Promise<u
     if (rawItems.length > 0) {
       try {
         const usersUrl = new URL('https://api.twitch.tv/helix/users');
-        for (const item of rawItems.slice(0, 30)) {
+        for (const item of rawItems.slice(0, 100)) {
           if (item.user_login) {
             usersUrl.searchParams.append('login', item.user_login.toLowerCase());
           }
@@ -1894,6 +1895,49 @@ async function fetchHelixFollowedStreams(session: OAuthSessionRecord): Promise<u
   }
 }
 
+async function fetchHelixFollowedLogins(session: OAuthSessionRecord): Promise<string[]> {
+  const valid = await ensureFreshSessionToken(session);
+  if (!valid) return [];
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5500);
+  try {
+    const url = new URL('https://api.twitch.tv/helix/channels/followed');
+    url.searchParams.set('user_id', session.userId);
+    url.searchParams.set('first', '100');
+
+    const res = await fetch(url.toString(), {
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${session.accessToken}`,
+        'Client-Id': session.clientId,
+      },
+    });
+    if (!res.ok) {
+      return [];
+    }
+
+    const payload = (await res.json()) as {
+      data?: Array<{ broadcaster_login?: string }>;
+    };
+
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of payload.data ?? []) {
+      const login = (item.broadcaster_login || '').trim().toLowerCase();
+      if (CHANNEL_LOGIN_RE.test(login) && !seen.has(login)) {
+        seen.add(login);
+        out.push(login);
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export interface CreateApiAppOptions {
   flatpakDir: string;
   linuxAppImagePath?: string;
@@ -1904,6 +1948,8 @@ export interface CreateApiAppOptions {
   builtinRepo?: string;
   supportsHotSwap?: boolean;
   onRequestRelaunch?: () => void;
+  onBeforeProcessExitRelaunch?: () => Promise<void> | void;
+  onHandoffAck?: () => void;
 }
 
 const execFileAsync = promisify(execFile);
@@ -1940,6 +1986,8 @@ export function createApiApp(options: CreateApiAppOptions): express.Express {
     builtinRepo,
     supportsHotSwap,
     onRequestRelaunch,
+    onBeforeProcessExitRelaunch,
+    onHandoffAck,
   } = options;
   loadPersistedSessions();
   const app = express();
@@ -1954,6 +2002,7 @@ export function createApiApp(options: CreateApiAppOptions): express.Express {
     builtinRepo,
     supportsHotSwap,
     onRequestRelaunch,
+    onBeforeProcessExitRelaunch,
   });
 
   const resolveConfiguredAppImagePath = async (): Promise<string> => {
@@ -2554,9 +2603,20 @@ export function createApiApp(options: CreateApiAppOptions): express.Express {
           .json({ error: 'Twitch OAuth sign-in required for account follows.', channels: [] });
         return;
       }
-      const channels = await fetchHelixFollowedStreams(session);
+      const [channels, helixFollowedLogins] = await Promise.all([
+        fetchHelixFollowedStreams(session),
+        fetchHelixFollowedLogins(session),
+      ]);
+      const mergedLogins = Array.from(
+        new Set([
+          ...helixFollowedLogins,
+          ...channels
+            .map((c) => ((c as { login?: string }).login || '').toLowerCase())
+            .filter(Boolean),
+        ])
+      );
       res.setHeader('Cache-Control', 'no-store');
-      res.json({ count: channels.length, channels });
+      res.json({ count: channels.length, channels, followedLogins: mergedLogins });
     } catch (error: unknown) {
       logOperationError('api.twitch.followed', error);
       res.status(500).json({ error: 'Failed to fetch followed live streams.', channels: [] });
@@ -3112,6 +3172,17 @@ export function createApiApp(options: CreateApiAppOptions): express.Express {
     } catch (error: unknown) {
       logOperationError('api.updates.restart', error);
       res.status(500).json({ error: 'Unable to restart CouchCast.' });
+    }
+  });
+
+  app.post('/api/updates/handoff-ack', (_req, res) => {
+    try {
+      const marked = markUpdateHandoffReady();
+      onHandoffAck?.();
+      res.json({ ok: true, marked });
+    } catch (error: unknown) {
+      logOperationError('api.updates.handoffAck', error);
+      res.status(500).json({ error: 'Unable to acknowledge update handoff.' });
     }
   });
 

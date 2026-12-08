@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Eye, EyeOff, Heart, Pin, PinOff, Play } from 'lucide-react';
 import type { StreamChannel, VideoPreviewSettings } from '../types/twitch';
 import { formatViewerCount } from '../utils/bttvParser';
+import { isLoginInList } from '../utils/followState';
 import { useChannelHold } from '../hooks/useChannelHold';
 import { LiveStreamPreview } from './LiveStreamPreview';
 
@@ -52,8 +53,8 @@ export function BrowseView({
       ? channels
       : channels.filter((ch) => ch.category === selectedCategory);
 
-  const isFeaturedFollowed = featured ? followedLogins.includes(featured.login) : false;
-  const isFeaturedPinned = featured ? pinnedLogins.includes(featured.login) : false;
+  const isFeaturedFollowed = featured ? isLoginInList(followedLogins, featured.login) : false;
+  const isFeaturedPinned = featured ? isLoginInList(pinnedLogins, featured.login) : false;
 
   return (
     <main className="px-6 lg:px-8 py-8 space-y-10">
@@ -235,8 +236,8 @@ export function BrowseView({
         ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
           {filteredChannels.map((channel) => {
-            const followed = followedLogins.includes(channel.login);
-            const pinned = pinnedLogins.includes(channel.login);
+            const followed = isLoginInList(followedLogins, channel.login);
+            const pinned = isLoginInList(pinnedLogins, channel.login);
             const cardKey = `grid-${channel.login}`;
             return (
               <article

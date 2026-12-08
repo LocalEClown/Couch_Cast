@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { SidebarSettings, StreamChannel } from '../types/twitch';
 import { formatViewerCount } from '../utils/bttvParser';
+import { isLoginInList } from '../utils/followState';
 import { useChannelHold } from '../hooks/useChannelHold';
 import {
   clampSidebarWidth,
@@ -504,7 +505,7 @@ export function ChannelSidebar({
               ) : (
                 <ul className="space-y-1">
                   {followedLiveChannels.map((channel) => {
-                    const isPinned = pinnedLogins.includes(channel.login);
+                    const isPinned = isLoginInList(pinnedLogins, channel.login);
                     return (
                       <li key={`fol-${channel.login}`} className="flex items-center gap-1">
                         <button
@@ -575,8 +576,8 @@ export function ChannelSidebar({
           ) : (
             <ul className="space-y-1">
               {suggestedChannels.map((channel) => {
-                const isFollowed = followedLogins.includes(channel.login);
-                const isPinned = pinnedLogins.includes(channel.login);
+                const isFollowed = isLoginInList(followedLogins, channel.login);
+                const isPinned = isLoginInList(pinnedLogins, channel.login);
                 return (
                   <li key={`sug-${channel.login}`} className="flex items-center gap-1">
                     <button

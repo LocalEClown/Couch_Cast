@@ -1,10 +1,17 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computeContainerScrollDelta,
+  computeSafeScrollDelta,
+  computeZoneFallbackOrder,
   cycleTabOrder,
+  findColumnTransitionCandidate,
   findCrossZoneCandidate,
   findNextSpatialCandidate,
+  resolvePlayerNavIntent,
   resolvePlayerVerticalShortcut,
+  selectFocusFallbackCandidate,
+  type FocusFallbackCandidate,
   type SpatialCandidate,
 } from './spatialNav';
 
@@ -72,7 +79,6 @@ describe('findNextSpatialCandidate', () => {
       { id: 'seg-hidden', rect: rect(1039, 394, 140, 36) },
     ];
 
-    // Pressing ArrowDown from Top Bar Settings must land on Settings section tabs, not skip 256px down to Overlay
     const topSettings = settingsLayout.find((c) => c.id === 'top-settings')!;
     assert.equal(
       findNextSpatialCandidate(
@@ -83,7 +89,6 @@ describe('findNextSpatialCandidate', () => {
       'tab-playback'
     );
 
-    // Pressing ArrowRight from rightmost tab must NOT jump up to Top Bar Watch
     const tabFlatpak = settingsLayout.find((c) => c.id === 'tab-flatpak')!;
     assert.equal(
       findNextSpatialCandidate(
@@ -94,7 +99,6 @@ describe('findNextSpatialCandidate', () => {
       null
     );
 
-    // Pressing ArrowRight from rightmost segmented option must NOT jump 256px up to Fedora Flatpak tab
     const segHidden = settingsLayout.find((c) => c.id === 'seg-hidden')!;
     assert.equal(
       findNextSpatialCandidate(
@@ -115,7 +119,6 @@ describe('findNextSpatialCandidate', () => {
       { id: 'chip-row2', rect: rect(312, 659, 200, 38) },
     ];
 
-    // Left from leftmost hero CTA must return null (allowing zone exit to Sidebar), NOT jump down to chip-wow
     assert.equal(
       findNextSpatialCandidate(
         heroAndChips[0].rect,
@@ -125,7 +128,6 @@ describe('findNextSpatialCandidate', () => {
       null
     );
 
-    // Right from rightmost chip on row 1 must return null, NOT jump up to hero-pin
     assert.equal(
       findNextSpatialCandidate(
         heroAndChips[3].rect,
@@ -135,7 +137,6 @@ describe('findNextSpatialCandidate', () => {
       null
     );
 
-    // Right from sole chip on row 2 must return null, NOT jump up to row 1
     assert.equal(
       findNextSpatialCandidate(
         heroAndChips[4].rect,
@@ -168,7 +169,6 @@ describe('findNextSpatialCandidate', () => {
       );
     }
 
-    // Pressing ArrowLeft from row 2 or row 3 must return null (returning cleanly to Settings rail), not jump up to row 1
     const prevOn = settingsRows.find((c) => c.id === 'prev-on')!;
     assert.equal(
       findNextSpatialCandidate(
@@ -179,7 +179,6 @@ describe('findNextSpatialCandidate', () => {
       null
     );
 
-    // Pressing ArrowUp from far-left Followed card must NOT leap 760px sideways to Refresh Live Status
     const followedMain: Array<SpatialCandidate<string>> = [
       { id: 'refresh-btn', rect: rect(1220, 133, 160, 40) },
       { id: 'card1-open', rect: rect(333, 529, 127, 40) },
@@ -192,17 +191,13 @@ describe('findNextSpatialCandidate', () => {
 
   it('never drifts sideways onto uneven same-row controls or out of sidebar columns on Up/Down', () => {
     const unevenLayout: Array<SpatialCandidate<string>> = [
-      // Header row with tall logo/button + shorter right button aligned near bottom of header
       { id: 'row1-left', rect: rect(60, 20, 120, 44) },
       { id: 'row1-right-offset', rect: rect(240, 34, 90, 32) },
-      // Row 2 directly below row1-left
       { id: 'row2-left', rect: rect(60, 96, 140, 42) },
-      // Sidebar rows with [Watch] [Pin]
       { id: 'side-0-watch', rect: rect(20, 200, 170, 52) },
       { id: 'side-0-pin', rect: rect(196, 210, 32, 32) },
       { id: 'side-1-watch', rect: rect(20, 260, 170, 52) },
       { id: 'side-1-pin', rect: rect(196, 270, 32, 32) },
-      // Adjacent main grid card close on X, slightly offset vertically
       { id: 'grid-0-card', rect: rect(300, 218, 360, 240) },
     ];
 
@@ -291,6 +286,216 @@ describe('findCrossZoneCandidate', () => {
   });
 });
 
+describe('computeZoneFallbackOrder', () => {
+  const desktopSettingsLayout = {
+    hasTopBanner: true,
+    hasHeader: true,
+    hasFloatingPill: false,
+    hasSidebar: true,
+    hasSettingsNav: true,
+    hasMain: true,
+    sidebarStackedAboveMain: false,
+    settingsNavHorizontal: false,
+  };
+
+  it('routes desktop sidebar -> settings-nav -> main horizontally and header <-> top-banner vertically', () => {
+    assert.deepEqual(
+      computeZoneFallbackOrder('header', 'ArrowUp', desktopSettingsLayout),
+      ['top-banner']
+    );
+    assert.deepEqual(
+      computeZoneFallbackOrder('top-banner', 'ArrowDown', desktopSettingsLayout),
+      ['header', 'settings-nav', 'main', 'sidebar']
+    );
+    assert.deepEqual(
+      computeZoneFallbackOrder('sidebar', 'ArrowRight', desktopSettingsLayout),
+      ['settings-nav', 'main']
+    );
+    assert.deepEqual(
+      computeZoneFallbackOrder('settings-nav', 'ArrowLeft', desktopSettingsLayout),
+      ['sidebar']
+    );
+    assert.deepEqual(
+      computeZoneFallbackOrder('settings-nav', 'ArrowRight', desktopSettingsLayout),
+      ['main']
+    );
+  });
+
+  it('routes mobile stacked layout cleanly (Header -> Sidebar -> Quick-Jump Strip -> Main)', () => {
+    const mobileSettingsLayout = {
+      hasTopBanner: false,
+      hasHeader: true,
+      hasFloatingPill: false,
+      hasSidebar: true,
+      hasSettingsNav: true,
+      hasMain: true,
+      sidebarStackedAboveMain: true,
+      settingsNavHorizontal: true,
+    };
+
+    assert.deepEqual(
+      computeZoneFallbackOrder('sidebar', 'ArrowDown', mobileSettingsLayout),
+      ['settings-nav', 'main']
+    );
+    assert.deepEqual(
+      computeZoneFallbackOrder('settings-nav', 'ArrowUp', mobileSettingsLayout),
+      ['sidebar', 'header']
+    );
+    assert.deepEqual(
+      computeZoneFallbackOrder('settings-nav', 'ArrowDown', mobileSettingsLayout),
+      ['main']
+    );
+    assert.deepEqual(
+      computeZoneFallbackOrder('main', 'ArrowUp', mobileSettingsLayout),
+      ['settings-nav', 'sidebar', 'header']
+    );
+  });
+});
+
+describe('findColumnTransitionCandidate', () => {
+  it('handles both desktop side-by-side columns and mobile stacked columns cleanly', () => {
+    const leftCol = rect(20, 120, 360, 300);
+    const rightColStacked = rect(20, 440, 360, 300);
+    const leftBtn = rect(40, 360, 160, 42);
+    const rightBtn = rect(40, 470, 180, 42);
+
+    assert.equal(
+      findColumnTransitionCandidate(
+        leftBtn,
+        leftCol,
+        [{ rect: rightColStacked, items: [{ id: 'col2-btn', rect: rightBtn }] }],
+        'ArrowDown'
+      ),
+      'col2-btn'
+    );
+    assert.equal(
+      findColumnTransitionCandidate(
+        rightBtn,
+        rightColStacked,
+        [{ rect: leftCol, items: [{ id: 'col1-btn', rect: leftBtn }] }],
+        'ArrowUp'
+      ),
+      'col1-btn'
+    );
+  });
+});
+
+describe('computeSafeScrollDelta & computeContainerScrollDelta', () => {
+  it('scrolls focused elements out from under sticky top chrome without over-scrolling', () => {
+    // Sticky header bottom is at 72px; element top is at 50px -> scroll up by -38px to leave 16px breathing room (72 + 16 - 50)
+    assert.equal(
+      computeSafeScrollDelta({
+        targetTop: 50,
+        targetBottom: 90,
+        viewportHeight: 900,
+        stickyTopBottom: 72,
+      }),
+      -38
+    );
+
+    // Element comfortably inside safe zone -> 0 scroll
+    assert.equal(
+      computeSafeScrollDelta({
+        targetTop: 150,
+        targetBottom: 400,
+        viewportHeight: 900,
+        stickyTopBottom: 112,
+      }),
+      0
+    );
+
+    // Element partially below bottom of viewport -> scroll down just enough
+    assert.equal(
+      computeSafeScrollDelta({
+        targetTop: 720,
+        targetBottom: 920,
+        viewportHeight: 900,
+        stickyTopBottom: 72,
+      }),
+      44
+    );
+
+    // Sub-pane container scroll
+    assert.equal(
+      computeContainerScrollDelta({
+        targetTop: 185,
+        targetBottom: 235,
+        containerTop: 200,
+        containerBottom: 600,
+      }),
+      -25
+    );
+  });
+});
+
+describe('selectFocusFallbackCandidate', () => {
+  const pool: Array<FocusFallbackCandidate<string>> = [
+    {
+      id: 'nav-playback',
+      testId: 'settings-nav-playback',
+      zone: 'settings-nav',
+      rect: rect(40, 200, 180, 36),
+    },
+    {
+      id: 'updates-btn',
+      focusKey: 'updates-primary-action',
+      testId: 'settings-install-update-btn',
+      groupId: 'updates-card',
+      zone: 'main',
+      rect: rect(360, 260, 160, 36),
+    },
+    {
+      id: 'check-btn',
+      testId: 'settings-check-updates-btn',
+      groupId: 'updates-card',
+      zone: 'main',
+      rect: rect(540, 260, 130, 36),
+    },
+    {
+      id: 'search-input',
+      focusKey: 'search-query-input',
+      testId: 'search-channels-input',
+      groupId: 'search-form',
+      zone: 'main',
+      rect: rect(300, 180, 420, 48),
+    },
+  ];
+
+  it('recovers focus via focusKey / fallbackKey / group instead of jumping back to settings left tabs', () => {
+    // Swapping Check for Updates -> Install Update keeps focus on the Updates primary action
+    assert.equal(
+      selectFocusFallbackCandidate(
+        {
+          focusKey: 'updates-primary-action',
+          testId: 'settings-check-updates-btn',
+          groupId: 'updates-card',
+          indexInGroup: 0,
+          zone: 'main',
+          rect: rect(360, 260, 150, 36),
+        },
+        pool
+      ),
+      'updates-btn'
+    );
+
+    // Clearing Search input unmounts Clear X -> jumps directly back to Search input via fallbackKey
+    assert.equal(
+      selectFocusFallbackCandidate(
+        {
+          testId: 'search-clear-btn',
+          fallbackKey: 'search-query-input',
+          groupId: 'search-form',
+          indexInGroup: 1,
+          zone: 'main',
+          rect: rect(690, 190, 28, 28),
+        },
+        pool
+      ),
+      'search-input'
+    );
+  });
+});
+
 describe('cycleTabOrder', () => {
   it('wraps around forward and backward cleanly for LB/RB controller bumpers across 5 tabs starting with Followed', () => {
     const tabs = ['followed', 'browse', 'search', 'login', 'settings'] as const;
@@ -301,7 +506,7 @@ describe('cycleTabOrder', () => {
   });
 });
 
-describe('resolvePlayerVerticalShortcut', () => {
+describe('resolvePlayerVerticalShortcut & resolvePlayerNavIntent', () => {
   it('routes ArrowUp from left bottom bar controls to top-left Back and Channels Sidebar tab', () => {
     assert.deepEqual(
       resolvePlayerVerticalShortcut('ArrowUp', { zone: 'bottom-left', control: 'play' }),
@@ -322,6 +527,63 @@ describe('resolvePlayerVerticalShortcut', () => {
     assert.deepEqual(
       resolvePlayerVerticalShortcut('ArrowDown', { zone: 'top-header', control: 'channels-tab' }),
       { zone: 'bottom-left', control: 'live' }
+    );
+  });
+
+  it('wakes OSD on any D-Pad press when hidden and transitions symmetrically between bottom-right OSD, Follow, and Chat', () => {
+    assert.deepEqual(
+      resolvePlayerNavIntent('ArrowDown', {
+        osdVisible: false,
+        hasOpenModal: false,
+        hasOpenMenu: false,
+        chatMode: 'overlay',
+        chatLayoutEditing: false,
+        isScrollPaused: false,
+        focusedArea: 'none',
+      }),
+      { kind: 'wake-osd' }
+    );
+
+    assert.deepEqual(
+      resolvePlayerNavIntent('ArrowUp', {
+        osdVisible: true,
+        hasOpenModal: false,
+        hasOpenMenu: false,
+        chatMode: 'hidden',
+        chatLayoutEditing: false,
+        isScrollPaused: false,
+        focusedArea: 'osd-bottom',
+        focusedControl: 'quality',
+      }),
+      { kind: 'focus-target', target: 'follow' }
+    );
+
+    assert.deepEqual(
+      resolvePlayerNavIntent('ArrowDown', {
+        osdVisible: true,
+        hasOpenModal: false,
+        hasOpenMenu: false,
+        chatMode: 'overlay',
+        chatLayoutEditing: false,
+        isScrollPaused: false,
+        focusedArea: 'osd-top',
+        focusedControl: 'follow',
+      }),
+      { kind: 'focus-target', target: 'quality' }
+    );
+
+    assert.deepEqual(
+      resolvePlayerNavIntent('ArrowUp', {
+        osdVisible: true,
+        hasOpenModal: false,
+        hasOpenMenu: false,
+        chatMode: 'overlay',
+        chatLayoutEditing: false,
+        isScrollPaused: false,
+        focusedArea: 'osd-bottom',
+        focusedControl: 'quality',
+      }),
+      { kind: 'focus-target', target: 'chat-input' }
     );
   });
 });

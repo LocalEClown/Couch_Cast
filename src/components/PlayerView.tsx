@@ -29,7 +29,8 @@ import {
   MIN_OVERLAY_WIDTH_PCT,
 } from '../utils/chatOverlayGeometry';
 import {
-  resolvePlayerVerticalShortcut,
+  resolvePlayerNavIntent,
+  type PlayerNavSnapshot,
   type SpatialDirection,
 } from '../utils/spatialNav';
 import {
@@ -193,6 +194,7 @@ export function PlayerView({
   const liveSyncBtnRef = useRef<HTMLButtonElement>(null);
   const backBtnRef = useRef<HTMLButtonElement>(null);
   const channelsTabBtnRef = useRef<HTMLButtonElement>(null);
+  const followBtnRef = useRef<HTMLButtonElement>(null);
   const volumeBtnRef = useRef<HTMLButtonElement>(null);
   const chatModeBtnRef = useRef<HTMLButtonElement>(null);
   const overlayBtnRef = useRef<HTMLButtonElement>(null);
@@ -457,85 +459,6 @@ export function PlayerView({
       },
       beforeSpatialMove: (direction: SpatialDirection) => {
         const chatControls = chatOverlayControlsRef.current;
-
-        // 1. Lock D-Pad/Arrow keys to moving or resizing the chat overlay while layout editor is active
-        if (chatControls?.isEditingLayout()) {
-          return chatControls.nudgeLayout(direction);
-        }
-
-        // 2. Navigating UP inside chat:
-        //    composer (no picker) -> Pause banner (if paused) -> Whole chat overlay (if overlay mode)
-        if (direction === 'ArrowUp') {
-          if (chatControls?.isInComposerWithoutPicker()) {
-            if (chatControls.isScrollPaused() && chatControls.focusScrollPausedBtn()) {
-              return true;
-            }
-            chatControls.selectOverlayContainer();
-            return true;
-          }
-          if (chatControls?.isScrollPausedBtnFocused()) {
-            chatControls.selectOverlayContainer();
-            return true;
-          }
-          if (chatControls?.isOverlayContainerFocused()) {
-            return true;
-          }
-          if (chatControls?.isInsideChatPanel()) {
-            return false;
-          }
-          const activeEl = document.activeElement as HTMLElement | null;
-          if (
-            activeEl?.closest('[data-testid="pinned-live-pill"], [data-testid="update-restart-banner"]')
-          ) {
-            if (!remoteStateRef.current.showOsd) {
-              setShowOsd(true);
-              setOsdActivityNonce((n) => n + 1);
-            }
-            return false;
-          }
-          if (!remoteStateRef.current.showOsd) {
-            revealOsd(true);
-            return true;
-          }
-        }
-
-        // 3. Navigating DOWN from selected whole chat overlay or pause banner:
-        //    Whole chat overlay -> Pause banner (if paused) -> Chat input
-        if (direction === 'ArrowDown') {
-          if (chatControls?.isOverlayContainerFocused()) {
-            if (chatControls.isScrollPaused() && chatControls.focusScrollPausedBtn()) {
-              return true;
-            }
-            return chatControls.focusChatInput();
-          }
-          if (chatControls?.isScrollPausedBtnFocused()) {
-            return chatControls.focusChatInput();
-          }
-        }
-
-        // 4. Pressing Left from emoji icon, pause banner, or selected whole chat overlay opens OSD & focuses rightmost bottom icon
-        if (direction === 'ArrowLeft') {
-          const active = document.activeElement as HTMLElement | null;
-          if (
-            active?.closest('[data-testid="chat-emoji-toggle-btn"]') ||
-            chatControls?.isScrollPausedBtnFocused() ||
-            chatControls?.isOverlayContainerFocused()
-          ) {
-            setShowOsd(true);
-            setOsdActivityNonce((n) => n + 1);
-            if (remoteStateRef.current.showOsd && qualityBtnRef.current) {
-              qualityBtnRef.current.focus({ preventScroll: true });
-            } else {
-              window.setTimeout(() => {
-                qualityBtnRef.current?.focus({ preventScroll: true });
-              }, 30);
-            }
-            return true;
-          }
-        }
-
-        // 5. Pressing Up from left lower-bar controls goes straight to top-left Back / Channels Sidebar tab (never diagonally across to chat),
-        //    and pressing Down from top-left Back / Channels Sidebar tab returns cleanly to the lower bar.
         const curState = remoteStateRef.current;
         const curOpenMenu =
           curState.showChannelsSidebar ||
@@ -544,64 +467,153 @@ export function PlayerView({
           curState.showOverlaySettings ||
           curState.showQualityMenu;
 
-        if ((direction === 'ArrowUp' || direction === 'ArrowDown') && !curOpenMenu) {
-          const active = document.activeElement as HTMLElement | null;
-          const shortcutSource =
-            active === playBtnRef.current
-              ? ({ zone: 'bottom-left', control: 'play' } as const)
-              : active === liveSyncBtnRef.current
-                ? ({ zone: 'bottom-left', control: 'live' } as const)
-                : active === volumeBtnRef.current
-                  ? ({ zone: 'bottom-left', control: 'volume' } as const)
-                  : active === backBtnRef.current
-                    ? ({ zone: 'top-header', control: 'back' } as const)
-                    : active === channelsTabBtnRef.current
-                      ? ({ zone: 'top-header', control: 'channels-tab' } as const)
-                      : null;
+        // 1. Lock D-Pad/Arrow keys to moving or resizing the chat overlay while layout editor is active
+        if (chatControls?.isEditingLayout()) {
+          return chatControls.nudgeLayout(direction);
+        }
 
-          if (shortcutSource) {
-            if (direction === 'ArrowDown' && shortcutSource.zone === 'top-header') {
-              const livePill = document.querySelector<HTMLElement>('[data-testid="pinned-live-pill"]');
-              if (livePill) {
+        const activeEl = document.activeElement as HTMLElement | null;
+        const focusedArea: PlayerNavSnapshot['focusedArea'] =
+          chatControls?.isOverlayContainerFocused()
+            ? 'chat-overlay-box'
+            : chatControls?.isScrollPausedBtnFocused()
+              ? 'chat-scroll-paused'
+              : activeEl?.closest('[data-testid="chat-emoji-toggle-btn"]')
+                ? 'chat-emoji-btn'
+                : chatControls?.isInComposerWithoutPicker()
+                  ? 'chat-composer'
+                  : chatControls?.isInsideChatPanel()
+                    ? 'chat-panel'
+                    : activeEl?.closest('[data-testid="pinned-live-pill"]')
+                      ? 'floating-pill'
+                      : activeEl?.closest('[data-testid="update-restart-banner"]')
+                        ? 'top-banner'
+                        : activeEl && topOsdRef.current?.contains(activeEl)
+                          ? 'osd-top'
+                          : activeEl && bottomOsdRef.current?.contains(activeEl)
+                            ? 'osd-bottom'
+                            : 'none';
+
+        const focusedControl: PlayerNavSnapshot['focusedControl'] =
+          activeEl === playBtnRef.current
+            ? 'play'
+            : activeEl === liveSyncBtnRef.current
+              ? 'live'
+              : activeEl === volumeBtnRef.current
+                ? 'volume'
+                : activeEl === chatModeBtnRef.current
+                  ? 'chat-mode'
+                  : activeEl === overlayBtnRef.current
+                    ? 'overlay'
+                    : activeEl === qualityBtnRef.current
+                      ? 'quality'
+                      : activeEl === backBtnRef.current
+                        ? 'back'
+                        : activeEl === channelsTabBtnRef.current
+                          ? 'channels-tab'
+                          : activeEl === followBtnRef.current
+                            ? 'follow'
+                            : null;
+
+        const hasFloatingPill = Boolean(
+          document.querySelector('[data-testid="pinned-live-pill"]')
+        );
+
+        const intent = resolvePlayerNavIntent(direction, {
+          osdVisible: curState.showOsd,
+          hasOpenModal: false,
+          hasOpenMenu: curOpenMenu,
+          chatMode: activeVod ? 'hidden' : chatSettings.mode,
+          chatLayoutEditing: Boolean(chatControls?.isEditingLayout()),
+          isScrollPaused: Boolean(chatControls?.isScrollPaused()),
+          focusedArea,
+          focusedControl,
+          hasFloatingPill,
+        });
+
+        if (intent.kind === 'wake-osd') {
+          revealOsd(true);
+          return true;
+        }
+
+        if (intent.kind === 'stay') {
+          return true;
+        }
+
+        if (intent.kind === 'focus-target') {
+          const focusControlEl = (el: HTMLElement | null) => {
+            if (!el) return false;
+            setShowOsd(true);
+            setOsdActivityNonce((n) => n + 1);
+            try {
+              document.documentElement.dataset.inputMode = 'remote';
+            } catch {
+              // ignore
+            }
+            el.focus({ preventScroll: true });
+            return true;
+          };
+
+          switch (intent.target) {
+            case 'chat-overlay-box':
+              return Boolean(chatControls?.selectOverlayContainer());
+            case 'chat-scroll-paused':
+              return Boolean(chatControls?.focusScrollPausedBtn());
+            case 'chat-input': {
+              if (chatControls?.focusChatInput()) {
+                return true;
+              }
+              return focusControlEl(followBtnRef.current);
+            }
+            case 'floating-pill': {
+              const livePill = document.querySelector<HTMLElement>(
+                '[data-testid="pinned-live-pill"]'
+              );
+              return focusControlEl(livePill);
+            }
+            case 'quality': {
+              if (!curState.showOsd) {
                 setShowOsd(true);
                 setOsdActivityNonce((n) => n + 1);
-                try {
-                  document.documentElement.dataset.inputMode = 'remote';
-                } catch {
-                  // ignore
-                }
-                livePill.focus({ preventScroll: true });
+                window.setTimeout(() => {
+                  qualityBtnRef.current?.focus({ preventScroll: true });
+                }, 30);
                 return true;
               }
+              return focusControlEl(qualityBtnRef.current);
             }
-            const target = resolvePlayerVerticalShortcut(direction, shortcutSource);
-            if (target) {
-              setShowOsd(true);
-              setOsdActivityNonce((n) => n + 1);
-              const nextEl =
-                target.zone === 'top-header'
-                  ? target.control === 'back'
-                    ? backBtnRef.current
-                    : channelsTabBtnRef.current
-                  : target.control === 'play'
-                    ? playBtnRef.current
-                    : target.control === 'live'
-                      ? liveSyncBtnRef.current
-                      : volumeBtnRef.current;
-              if (nextEl) {
-                try {
-                  document.documentElement.dataset.inputMode = 'remote';
-                } catch {
-                  // ignore
-                }
-                nextEl.focus({ preventScroll: true });
-                return true;
-              }
-            }
+            case 'back':
+              return focusControlEl(backBtnRef.current);
+            case 'channels-tab':
+              return focusControlEl(channelsTabBtnRef.current);
+            case 'follow':
+              return focusControlEl(followBtnRef.current);
+            case 'play':
+              return focusControlEl(playBtnRef.current);
+            case 'live':
+              return focusControlEl(liveSyncBtnRef.current);
+            case 'volume':
+              return focusControlEl(volumeBtnRef.current);
+            case 'overlay':
+              return focusControlEl(overlayBtnRef.current);
           }
         }
 
-        if (remoteStateRef.current.showOsd) {
+        if (
+          (focusedArea === 'floating-pill' || focusedArea === 'top-banner') &&
+          !curState.showOsd
+        ) {
+          setShowOsd(true);
+          setOsdActivityNonce((n) => n + 1);
+          if (direction === 'ArrowUp' || direction === 'ArrowDown') {
+            window.setTimeout(() => {
+              const targetBtn =
+                direction === 'ArrowUp' ? backBtnRef.current : playBtnRef.current;
+              targetBtn?.focus({ preventScroll: true });
+            }, 25);
+            return true;
+          }
+        } else if (curState.showOsd) {
           setOsdActivityNonce((n) => n + 1);
         }
         return false;
@@ -951,6 +963,7 @@ export function PlayerView({
             </div>
 
             <button
+              ref={followBtnRef}
               type="button"
               data-testid="player-follow-btn"
               data-followed={isFollowed ? 'true' : 'false'}
@@ -991,6 +1004,7 @@ export function PlayerView({
           <div
             data-testid="player-channels-drawer"
             data-open={showChannelsSidebar ? 'true' : 'false'}
+            data-tv-scope={showChannelsSidebar ? 'true' : undefined}
             aria-hidden={!showChannelsSidebar}
             inert={!showChannelsSidebar ? true : undefined}
             className={`absolute inset-0 z-30 flex overflow-hidden ${
@@ -1603,6 +1617,7 @@ export function PlayerView({
                         role="group"
                         aria-label="Chat Layout Options"
                         data-testid="chat-mode-inline-menu"
+                        data-tv-scope="true"
                         className="flex items-center gap-1 rounded-lg bg-white/10 border border-white/15 p-1"
                       >
                         {CHAT_MODE_OPTIONS.map((opt) => (

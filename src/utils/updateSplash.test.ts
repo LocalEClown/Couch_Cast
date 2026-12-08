@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildNativeUpdateSplashHtml,
   buildUpdatedQueryString,
   consumeCompletedUpdateSplash,
+  injectUpdateSplashHtml,
   sanitizeSplashVersion,
 } from './updateSplash.ts';
 
@@ -22,4 +24,36 @@ test('buildUpdatedQueryString encodes clean source and target versions', () => {
 
 test('consumeCompletedUpdateSplash returns null cleanly in non-DOM Node environment', () => {
   assert.equal(consumeCompletedUpdateSplash(), null);
+});
+
+test('buildNativeUpdateSplashHtml includes sanitized versions and orbital splash UI', () => {
+  const html = buildNativeUpdateSplashHtml({
+    fromVersion: 'v1.0.5',
+    toVersion: '1.0.6',
+    phase: 'applying',
+  });
+  assert.equal(html.includes('Updating CouchCast'), true);
+  assert.equal(html.includes('v1.0.5'), true);
+  assert.equal(html.includes('v1.0.6'), true);
+  assert.equal(html.includes('#0B0E14'), true);
+
+  const sanitized = buildNativeUpdateSplashHtml({
+    fromVersion: '<script>x</script>',
+    toVersion: '2.0.0',
+  });
+  assert.equal(sanitized.includes('<script>x</script>'), false);
+  assert.equal(sanitized.includes('v1.0.0'), true);
+});
+
+test('injectUpdateSplashHtml embeds window handoff payload and instant boot cover', () => {
+  const baseHtml =
+    '<!doctype html><html><head><title>CouchCast</title></head><body><div id="root"></div></body></html>';
+  const injected = injectUpdateSplashHtml(baseHtml, {
+    fromVersion: 'v1.2.0',
+    toVersion: 'v1.2.1',
+  });
+  assert.equal(injected.includes('window.__COUCHCAST_UPDATE_SPLASH__='), true);
+  assert.equal(injected.includes('"fromVersion":"1.2.0"'), true);
+  assert.equal(injected.includes('"toVersion":"1.2.1"'), true);
+  assert.equal(injected.includes('id="cc-boot-splash"'), true);
 });

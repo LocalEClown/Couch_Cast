@@ -584,9 +584,14 @@ export function LoginView({
                     type="button"
                     data-testid="start-device-code-btn"
                     data-tv-autofocus={!isSignedIn ? 'true' : undefined}
-                    disabled={deviceState.status === 'requesting'}
-                    onClick={() => void handleStartDeviceFlow()}
-                    className="tv-focusable inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-[#7C5CFF] hover:bg-[#6D4AEF] disabled:opacity-60 text-sm font-semibold text-white whitespace-nowrap"
+                    aria-busy={deviceState.status === 'requesting'}
+                    onClick={() => {
+                      if (deviceState.status === 'requesting') return;
+                      void handleStartDeviceFlow();
+                    }}
+                    className={`tv-focusable inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-[#7C5CFF] hover:bg-[#6D4AEF] text-sm font-semibold text-white whitespace-nowrap ${
+                      deviceState.status === 'requesting' ? 'opacity-60 cursor-wait' : ''
+                    }`}
                   >
                     {deviceState.status === 'pending' ? (
                       <>
@@ -606,9 +611,14 @@ export function LoginView({
                   <button
                     type="button"
                     data-testid="browser-oauth-btn"
-                    disabled={popupPending}
-                    onClick={() => void handleOpenBrowserOAuth()}
-                    className="tv-focusable inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-white/8 hover:bg-white/12 border border-white/12 disabled:opacity-60 text-sm font-medium text-slate-100 whitespace-nowrap"
+                    aria-busy={popupPending}
+                    onClick={() => {
+                      if (popupPending) return;
+                      void handleOpenBrowserOAuth();
+                    }}
+                    className={`tv-focusable inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-white/8 hover:bg-white/12 border border-white/12 text-sm font-medium text-slate-100 whitespace-nowrap ${
+                      popupPending ? 'opacity-60 cursor-wait' : ''
+                    }`}
                   >
                     <ExternalLink className="w-4 h-4" aria-hidden="true" />
                     {popupPending ? 'Waiting for Twitch...' : 'Browser Login Popup'}
