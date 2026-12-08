@@ -317,6 +317,7 @@ export function useGamepadNav({
         axisCalibration.seenCenteredAxesByPad.delete(index);
         axisCalibration.observedAxesByPad.delete(index);
         axisCalibration.triggerAxesByPad.delete(index);
+        axisCalibration.centerIdleStreakByPad?.delete(index);
       }
     };
 

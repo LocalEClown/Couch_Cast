@@ -471,6 +471,13 @@ export function parseIrcMessage(
   };
 }
 
+function truncateBannerText(value: string | undefined, maxLen: number): string | undefined {
+  const cleaned = (value || '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return undefined;
+  if (cleaned.length <= maxLen) return cleaned;
+  return `${cleaned.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+}
+
 /**
  * Parses live Twitch IRCv3 USERNOTICE and special PRIVMSG lines into collapsible top-of-chat banner events
  * (gift subs, subs/resubs, bits cheers, hype train notices, raids, announcements, pinned paid comments,
@@ -509,11 +516,12 @@ export function parseIrcChatEvent(
         id: eventId,
         kind: 'gift-sub',
         badgeText: `${count} GIFTED`,
-        title: `${displayName} gifted ${count} ${tier ? `${tier} ` : ''}Sub${count === 1 ? '' : 's'}!`,
-        subtitle:
-          totalGifted > count
-            ? `${totalGifted.toLocaleString()} total subs gifted in #${channel}`
-            : systemMsg || undefined,
+        title:
+          truncateBannerText(
+            `${displayName} gifted ${count} ${tier ? `${tier} ` : ''}Sub${count === 1 ? '' : 's'}!`,
+            64
+          ) || `${displayName} gifted ${count}!`,
+        subtitle: totalGifted > count ? `${totalGifted.toLocaleString()} total gifted` : undefined,
         createdAt: now,
         expiresAt: now + 18_000,
         source: 'irc',
@@ -538,10 +546,14 @@ export function parseIrcChatEvent(
         id: eventId,
         kind: 'gift-sub',
         badgeText: 'GIFT SUB',
-        title: recipient
-          ? `${gifter} gifted a ${tier ? `${tier} ` : ''}sub to ${recipient}`
-          : systemMsg || `${gifter} gifted a sub!`,
-        subtitle: userMessage || undefined,
+        title:
+          truncateBannerText(
+            recipient
+              ? `${gifter} gifted ${tier ? `${tier} ` : ''}to ${recipient}`
+              : `${gifter} gifted a sub!`,
+            64
+          ) || `${gifter} gifted a sub!`,
+        subtitle: truncateBannerText(userMessage, 64),
         createdAt: now,
         expiresAt: now + 14_000,
         source: 'irc',
@@ -560,11 +572,13 @@ export function parseIrcChatEvent(
         kind: 'sub',
         badgeText: months > 1 ? `${months}M SUB` : 'SUB',
         title:
-          systemMsg ||
-          (months > 1
-            ? `${displayName} subscribed${tier ? ` (${tier})` : ''} for ${months} months!`
-            : `${displayName} subscribed${tier ? ` (${tier})` : ''}!`),
-        subtitle: userMessage || undefined,
+          truncateBannerText(
+            months > 1
+              ? `${displayName} resubbed (${months}m${tier ? ` · ${tier}` : ''})`
+              : `${displayName} subscribed${tier ? ` (${tier})` : ''}!`,
+            64
+          ) || `${displayName} subscribed!`,
+        subtitle: truncateBannerText(userMessage, 64),
         createdAt: now,
         expiresAt: now + 12_000,
         source: 'irc',
@@ -577,8 +591,14 @@ export function parseIrcChatEvent(
         id: eventId,
         kind: 'cheer',
         badgeText: threshold > 0 ? `${threshold.toLocaleString()} BITS` : 'BITS BADGE',
-        title: systemMsg || `${displayName} unlocked a Bits badge!`,
-        subtitle: userMessage || undefined,
+        title:
+          truncateBannerText(
+            threshold > 0
+              ? `${displayName} hit ${threshold.toLocaleString()} Bits!`
+              : `${displayName} Bits badge!`,
+            64
+          ) || `${displayName} Bits badge!`,
+        subtitle: truncateBannerText(userMessage, 64),
         createdAt: now,
         expiresAt: now + 12_000,
         source: 'irc',
@@ -594,10 +614,11 @@ export function parseIrcChatEvent(
         kind: 'raid',
         badgeText: 'RAID',
         title:
-          viewers > 0
-            ? `${raider} is raiding with ${viewers.toLocaleString()} viewers!`
-            : systemMsg || `${raider} is raiding!`,
-        subtitle: userMessage || undefined,
+          truncateBannerText(
+            viewers > 0 ? `${raider} raided (${viewers.toLocaleString()})` : `${raider} is raiding!`,
+            64
+          ) || `${raider} is raiding!`,
+        subtitle: undefined,
         createdAt: now,
         expiresAt: now + 20_000,
         source: 'irc',
@@ -609,8 +630,9 @@ export function parseIrcChatEvent(
         id: eventId,
         kind: 'announcement',
         badgeText: 'ANNOUNCEMENT',
-        title: userMessage || systemMsg || `Announcement from ${displayName}`,
-        subtitle: userMessage ? `Announcement by ${displayName}` : undefined,
+        title:
+          truncateBannerText(userMessage || systemMsg || displayName, 64) || displayName,
+        subtitle: userMessage ? truncateBannerText(displayName, 40) : undefined,
         createdAt: now,
         expiresAt: now + 24_000,
         source: 'irc',
@@ -623,8 +645,10 @@ export function parseIrcChatEvent(
         id: eventId,
         kind: 'hype-train',
         badgeText: levelMatch ? `HYPE LVL ${levelMatch[1]}` : 'HYPE TRAIN',
-        title: systemMsg || `Hype Train active in #${channel}!`,
-        subtitle: userMessage || undefined,
+        title:
+          truncateBannerText(systemMsg || `Hype Train active in #${channel}!`, 64) ||
+          'Hype Train active!',
+        subtitle: truncateBannerText(userMessage, 64),
         progressPercent: 65,
         createdAt: now,
         expiresAt: now + 60_000,
@@ -660,10 +684,14 @@ export function parseIrcChatEvent(
         id: `mention-${eventId}`,
         kind: 'mention',
         badgeText: mentionCheck.isDirectReply ? 'REPLY TO YOU' : '@MENTION',
-        title: mentionCheck.isDirectReply
-          ? `${displayName} replied to you`
-          : `${displayName} mentioned you`,
-        subtitle: text || undefined,
+        title:
+          truncateBannerText(
+            mentionCheck.isDirectReply
+              ? `${displayName} replied to you`
+              : `${displayName} mentioned you`,
+            64
+          ) || `${displayName} mentioned you`,
+        subtitle: truncateBannerText(text, 64),
         createdAt: now,
         expiresAt: now + 9_000,
         source: 'irc',
@@ -677,8 +705,8 @@ export function parseIrcChatEvent(
       id: eventId,
       kind: 'pinned',
       badgeText: amountLabel ? `PINNED · ${amountLabel}` : 'PINNED',
-      title: text || `Pinned message from ${displayName}`,
-      subtitle: `Pinned comment by ${displayName}`,
+      title: truncateBannerText(text || displayName, 64) || displayName,
+      subtitle: truncateBannerText(displayName, 40),
       createdAt: now,
       expiresAt: now + 45_000,
       source: 'irc',
@@ -691,8 +719,12 @@ export function parseIrcChatEvent(
       id: eventId,
       kind: 'cheer',
       badgeText: `${bits.toLocaleString()} BIT${bits === 1 ? '' : 'S'}`,
-      title: `${displayName} cheered ${bits.toLocaleString()} Bit${bits === 1 ? '' : 's'}!`,
-      subtitle: text || undefined,
+      title:
+        truncateBannerText(
+          `${displayName} cheered ${bits.toLocaleString()} Bit${bits === 1 ? '' : 's'}!`,
+          64
+        ) || `${displayName} cheered!`,
+      subtitle: truncateBannerText(text, 64),
       createdAt: now,
       expiresAt: now + 12_000,
       source: 'irc',

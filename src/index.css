@@ -170,8 +170,8 @@ html[data-input-mode='remote'] a.tv-focusable:focus {
 
 @keyframes cc-tooltip-pop {
   0% {
-    opacity: 0;
-    transform: translateX(-6px) scale(0.96);
+    opacity: 0.92;
+    transform: translateX(-4px) scale(0.98);
   }
   100% {
     opacity: 1;

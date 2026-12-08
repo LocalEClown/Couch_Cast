@@ -246,4 +246,14 @@ test('isMentioningUser, parseIrcMessage, and parseIrcChatEvent detect username, 
   );
   assert.ok(sharedGiftEvt);
   assert.equal(sharedGiftEvt.kind, 'gift-sub');
+
+  const verboseResubEvt = parseIrcChatEvent(
+    '@display-name=LongSub;id=rs-long;msg-id=resub;msg-param-cumulative-months=36;msg-param-sub-plan=1000;system-msg=LongSub\\ssubscribed\\sat\\sTier\\s1.\\sThey\\shave\\ssubscribed\\sfor\\s36\\smonths,\\scurrently\\son\\sa\\s36\\smonth\\sstreak! :tmi.twitch.tv USERNOTICE #xqc :This is an extremely long celebratory resub message that keeps going well past sixty four characters to test clean ellipsis truncation!',
+    now
+  );
+  assert.ok(verboseResubEvt);
+  assert.equal(verboseResubEvt.badgeText, '36M SUB');
+  assert.equal(verboseResubEvt.title, 'LongSub resubbed (36m · Tier 1)');
+  assert.ok((verboseResubEvt.subtitle?.length ?? 0) <= 64);
+  assert.ok(verboseResubEvt.subtitle?.endsWith('…'));
 });

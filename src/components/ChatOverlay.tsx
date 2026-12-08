@@ -1065,12 +1065,12 @@ export function ChatOverlay({
                   ? renderedTopEvent.pollChoices.reduce((sum, c) => sum + Math.max(0, c.votes), 0)
                   : 0;
                 return (
-                  <div className="p-2.5 pb-2 border-b border-white/10 bg-[#0A0D13]/65">
+                  <div className="px-2.5 py-1.5 border-b border-white/10 bg-[#0A0D13]/65">
                     <div
                       key={renderedTopEvent.id}
                       data-testid="chat-event-banner"
                       data-event-kind={renderedTopEvent.kind}
-                      className={`relative overflow-hidden rounded-xl border bg-gradient-to-br from-[#1A2132]/96 via-[#141926]/96 to-[#0E121C]/98 px-3.5 py-2.5 pl-4 shadow-[0_10px_28px_rgba(0,0,0,0.48)] backdrop-blur-md cc-chat-banner-in ${style.cardBorder}`}
+                      className={`relative overflow-hidden rounded-xl border bg-gradient-to-br from-[#1A2132]/96 via-[#141926]/96 to-[#0E121C]/98 px-2.5 py-2 pl-3.5 shadow-[0_10px_28px_rgba(0,0,0,0.48)] backdrop-blur-md cc-chat-banner-in ${style.cardBorder}`}
                     >
                       {/* Colored left edge rail & subtle radial highlight */}
                       <span
@@ -1086,11 +1086,11 @@ export function ChatOverlay({
                         className="pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/10 to-transparent cc-chat-alert-sheen"
                       />
 
-                      <div className="relative z-10 flex items-start gap-2.5">
+                      <div className="relative z-10 flex items-start gap-2">
                         <div
-                          className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 mt-0.5 ${style.medallion}`}
+                          className={`w-6 h-6 rounded-md border flex items-center justify-center shrink-0 mt-0.5 ${style.medallion}`}
                         >
-                          <EventIcon className="w-4 h-4" aria-hidden="true" />
+                          <EventIcon className="w-3.5 h-3.5" aria-hidden="true" />
                         </div>
 
                         <div className="min-w-0 flex-1">
@@ -1108,18 +1108,18 @@ export function ChatOverlay({
                                 data-testid="chat-event-dismiss-btn"
                                 onClick={() => onDismissTopEvent(renderedTopEvent.id)}
                                 aria-label="Dismiss chat banner"
-                                className="p-1 -mr-1 -mt-0.5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition-colors shrink-0"
+                                className="p-0.5 -mr-0.5 -mt-0.5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition-colors shrink-0"
                               >
                                 <X className="w-3.5 h-3.5" aria-hidden="true" />
                               </button>
                             )}
                           </div>
 
-                          <p className="text-[13px] font-semibold text-white leading-snug break-words mt-0.5">
+                          <p className="text-xs font-semibold text-white leading-tight truncate mt-0.5">
                             {renderedTopEvent.title}
                           </p>
                           {renderedTopEvent.subtitle && (
-                            <p className="text-xs text-slate-300 leading-snug break-words line-clamp-2 mt-0.5">
+                            <p className="text-[11px] text-slate-300/90 leading-tight truncate mt-0.5">
                               {renderedTopEvent.subtitle}
                             </p>
                           )}
@@ -1244,7 +1244,9 @@ export function ChatOverlay({
                 ? msg.isDirectReply
                   ? 'REPLY TO YOU'
                   : '@MENTION'
-                : msg.highlightLabel;
+                : msg.highlightLabel === 'Highlighted Message'
+                  ? 'Highlighted'
+                  : msg.highlightLabel;
 
               return (
                 <div

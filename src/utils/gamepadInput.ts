@@ -61,6 +61,7 @@ export interface GamepadAxisCalibrationState {
   seenCenteredAxesByPad: Map<number, Set<number>>;
   observedAxesByPad: Map<number, Set<number>>;
   triggerAxesByPad: Map<number, Set<number>>;
+  centerIdleStreakByPad?: Map<number, Map<number, number>>;
 }
 
 export function createGamepadAxisCalibrationState(): GamepadAxisCalibrationState {
@@ -68,6 +69,7 @@ export function createGamepadAxisCalibrationState(): GamepadAxisCalibrationState
     seenCenteredAxesByPad: new Map<number, Set<number>>(),
     observedAxesByPad: new Map<number, Set<number>>(),
     triggerAxesByPad: new Map<number, Set<number>>(),
+    centerIdleStreakByPad: new Map<number, Map<number, number>>(),
   };
 }
 
@@ -94,6 +96,7 @@ export function detectGamepadMappingProfile(
 
   const id = (pad.id || '').toLowerCase();
   const btnCount = pad.buttons?.length ?? 0;
+  const axesCount = pad.axes?.length ?? 0;
 
   if (/054c|sony|dualsense|dualshock|playstation/i.test(id)) {
     return 'playstation-raw';
@@ -108,7 +111,7 @@ export function detectGamepadMappingProfile(
   }
 
   if (
-    btnCount >= 14 ||
+    (btnCount >= 14 && axesCount >= 6) ||
     (/xbox|045e|8bitdo|2dc8|stadia|18d1|luna|0171/i.test(id) && btnCount >= 12)
   ) {
     return 'linux-hid';
@@ -305,8 +308,13 @@ export function extractAggregatedGamepadState(
           seenCenteredAxesByPad: calibrationOrCentered,
           observedAxesByPad: new Map<number, Set<number>>(),
           triggerAxesByPad: new Map<number, Set<number>>(),
+          centerIdleStreakByPad: new Map<number, Map<number, number>>(),
         }
-      : calibrationOrCentered;
+      : {
+          ...calibrationOrCentered,
+          centerIdleStreakByPad:
+            calibrationOrCentered.centerIdleStreakByPad ?? new Map<number, Map<number, number>>(),
+        };
 
   const pressedButtonsSet = new Set<number>();
 
@@ -375,29 +383,70 @@ export function extractAggregatedGamepadState(
       triggerAxes = new Set<number>();
       calibration.triggerAxesByPad.set(padKey, triggerAxes);
     }
+    let idleStreaks = calibration.centerIdleStreakByPad!.get(padKey);
+    if (!idleStreaks) {
+      idleStreaks = new Map<number, number>();
+      calibration.centerIdleStreakByPad!.set(padKey, idleStreaks);
+    }
 
     const axes = pad.axes ?? [];
     const buttons = normalizeGamepadButtons(pad, resolvedProfile);
     const triggerBtnActive = isAnyTriggerButtonActive(buttons);
+    const hasHatAxesXY = pad.mapping !== 'standard' && axes.length >= 8;
 
     // Calibrate axes safely:
-    // Any axis whose initial resting reading is <= -0.82 (like Linux evdev LT/RT resting at -1.0)
-    // is permanently classified as an analog trigger axis so pressing/releasing triggers
-    // NEVER marks it as a centered right-stick axis and NEVER causes infinite upward scrolling.
+    // 1. Standard W3C controllers and non-standard D-Pad hat axes (6, 7, 9) NEVER classify as analog triggers.
+    // 2. Non-standard axes [2..5] resting <= -0.82 (like Linux evdev LT/RT at -1.0) are marked as triggerAxes
+    //    so trigger sweeps through 0.0 never cause infinite upward scrolling.
+    // 3. If the user woke the controller by pushing Right Stick Up (-1.0), once the stick rests at center
+    //    (within ±0.08 with triggers idle for >= 4 consecutive frames) it recovers cleanly into centeredAxes.
     for (let axisIdx = 0; axisIdx < axes.length; axisIdx += 1) {
       const val = axes[axisIdx];
       if (typeof val !== 'number' || !Number.isFinite(val)) continue;
 
+      const isKnownHatAxis =
+        pad.mapping !== 'standard' &&
+        ((axes.length >= 8 && (axisIdx === 6 || axisIdx === 7)) ||
+          (axes.length >= 10 && axisIdx === 9));
+
+      if (isKnownHatAxis) {
+        observedAxes.add(axisIdx);
+        triggerAxes.delete(axisIdx);
+        if (Math.abs(val) < AXIS_CENTER_TOLERANCE) {
+          centeredAxes.add(axisIdx);
+        }
+        continue;
+      }
+
+      if (pad.mapping === 'standard') {
+        observedAxes.add(axisIdx);
+        triggerAxes.delete(axisIdx);
+        centeredAxes.add(axisIdx);
+        continue;
+      }
+
       if (!observedAxes.has(axisIdx)) {
         observedAxes.add(axisIdx);
-        if (axisIdx >= 2 && !centeredAxes.has(axisIdx) && val <= TRIGGER_REST_THRESHOLD) {
+        if (axisIdx >= 2 && axisIdx <= 5 && !centeredAxes.has(axisIdx) && val <= TRIGGER_REST_THRESHOLD) {
           triggerAxes.add(axisIdx);
           centeredAxes.delete(axisIdx);
+          idleStreaks.set(axisIdx, 0);
           continue;
         }
       }
 
       if (triggerAxes.has(axisIdx)) {
+        if (!triggerBtnActive && Math.abs(val) < 0.08) {
+          const streak = (idleStreaks.get(axisIdx) ?? 0) + 1;
+          idleStreaks.set(axisIdx, streak);
+          if (streak >= 4) {
+            triggerAxes.delete(axisIdx);
+            centeredAxes.add(axisIdx);
+            idleStreaks.delete(axisIdx);
+          }
+        } else {
+          idleStreaks.set(axisIdx, 0);
+        }
         continue;
       }
 
@@ -423,12 +472,31 @@ export function extractAggregatedGamepadState(
     const dpadBtnRight = isButtonDown(buttons[15]);
 
     // 2. Non-standard Linux evdev D-Pad axes (ABS_HAT0X=axes[6], ABS_HAT0Y=axes[7])
-    // Guarded by seenCenteredAxes AND !triggerAxes so analog triggers resting at -1.0 never misfire.
-    const hasHatAxesXY = pad.mapping !== 'standard' && axes.length >= 8;
-    const dpadAxisX =
-      hasHatAxesXY && centeredAxes.has(6) && !triggerAxes.has(6) ? (axes[6] ?? 0) : 0;
-    const dpadAxisY =
-      hasHatAxesXY && centeredAxes.has(7) && !triggerAxes.has(7) ? (axes[7] ?? 0) : 0;
+    // Guarded by centeredAxes AND !triggerAxes so analog triggers resting at -1.0 never misfire.
+    // Also support 6-axis digital-trigger Nintendo controllers that report HAT0X/HAT0Y on axes[4]/axes[5].
+    const hasNintendo6AxisHat =
+      pad.mapping !== 'standard' &&
+      resolvedProfile === 'nintendo-raw' &&
+      axes.length === 6 &&
+      !triggerAxes.has(2) &&
+      !triggerAxes.has(3) &&
+      !triggerAxes.has(4) &&
+      !triggerAxes.has(5);
+
+    const dpadAxisX = hasHatAxesXY
+      ? (centeredAxes.has(6) || centeredAxes.has(7)) && !triggerAxes.has(6)
+        ? (axes[6] ?? 0)
+        : 0
+      : hasNintendo6AxisHat && centeredAxes.has(4)
+        ? (axes[4] ?? 0)
+        : 0;
+    const dpadAxisY = hasHatAxesXY
+      ? (centeredAxes.has(7) || centeredAxes.has(6)) && !triggerAxes.has(7)
+        ? (axes[7] ?? 0)
+        : 0
+      : hasNintendo6AxisHat && centeredAxes.has(5)
+        ? (axes[5] ?? 0)
+        : 0;
 
     // 3. HID 8-way HAT switch (axes[9]) used by DualShock/DualSense/8BitDo/Switch drivers
     const hat9 = axes.length >= 10 && !triggerAxes.has(9) ? decodeHatSwitchAxis(axes[9]) : null;
@@ -473,18 +541,28 @@ export function extractAggregatedGamepadState(
     let rx = 0;
     let ry = 0;
     if (pad.mapping === 'standard') {
-      if (!triggerAxes.has(2)) rx = axes[2] ?? 0;
-      if (!triggerAxes.has(3)) ry = axes[3] ?? 0;
+      rx = axes[2] ?? 0;
+      ry = axes[3] ?? 0;
     } else {
-      if (centeredAxes.has(3) && !triggerAxes.has(3)) {
-        rx = axes[3] ?? 0;
-      } else if (centeredAxes.has(2) && !triggerAxes.has(2)) {
-        rx = axes[2] ?? 0;
-      }
-      if (centeredAxes.has(4) && !triggerAxes.has(4)) {
-        ry = axes[4] ?? 0;
-      } else if (centeredAxes.has(3) && !triggerAxes.has(3)) {
-        ry = axes[3] ?? 0;
+      const maxStickIdx = hasNintendo6AxisHat ? 3 : 5;
+      const stickRange = [2, 3, 4, 5].filter((idx) => idx <= maxStickIdx && idx < axes.length);
+      const nonTriggerAxes = stickRange.filter((idx) => !triggerAxes.has(idx));
+      const triggerCountInStickRange = stickRange.length - nonTriggerAxes.length;
+      const centeredStickAxes = nonTriggerAxes.filter((idx) => centeredAxes.has(idx));
+
+      if (triggerCountInStickRange >= 2 && nonTriggerAxes.length === 2) {
+        rx = axes[nonTriggerAxes[0]] ?? 0;
+        ry = axes[nonTriggerAxes[1]] ?? 0;
+      } else if (centeredStickAxes.length >= 2) {
+        rx = axes[centeredStickAxes[0]] ?? 0;
+        ry = axes[centeredStickAxes[1]] ?? 0;
+      } else if (centeredStickAxes.length === 1) {
+        const onlyIdx = centeredStickAxes[0];
+        if (onlyIdx === 2 || onlyIdx === 3) {
+          rx = axes[onlyIdx] ?? 0;
+        } else {
+          ry = axes[onlyIdx] ?? 0;
+        }
       }
     }
 

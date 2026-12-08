@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Heart,
   PanelLeftClose,
@@ -38,8 +39,13 @@ interface ChannelSidebarProps {
   onResizeWidth: (widthPx: number) => void;
 }
 
-interface SidebarHoverPreview {
+interface SidebarPreviewTarget {
+  login: string;
   channel: StreamChannel;
+  el: HTMLElement;
+}
+
+interface SidebarPreviewCoords {
   top: number;
   left: number;
 }
@@ -110,37 +116,129 @@ export function ChannelSidebar({
 }: ChannelSidebarProps) {
   const asideRef = useRef<HTMLElement>(null);
   const [isDragging, setIsDragging] = useState(false);
-  const [hoveredPreview, setHoveredPreview] = useState<SidebarHoverPreview | null>(null);
+  const [hoverTarget, setHoverTarget] = useState<SidebarPreviewTarget | null>(null);
+  const [focusTarget, setFocusTarget] = useState<SidebarPreviewTarget | null>(null);
+  const [previewCoords, setPreviewCoords] = useState<SidebarPreviewCoords | null>(null);
   const { getHoldHandlers } = useChannelHold(onSelectChannel, onInspectChannel);
 
   const isMinimized = Boolean(sidebarSettings.minimized);
   const closeHandler = embeddedInPlayer ? onClose : onCloseSidebar;
 
-  useEffect(() => {
-    if (!isMinimized || !drawerOpen) {
-      setHoveredPreview(null);
-    }
-  }, [isMinimized, drawerOpen]);
+  const channelsByLogin = useMemo(() => {
+    const map = new Map<string, StreamChannel>();
+    for (const ch of suggestedChannels) map.set(ch.login, ch);
+    for (const ch of followedLiveChannels) map.set(ch.login, ch);
+    for (const ch of pinnedChannels) map.set(ch.login, ch);
+    return map;
+  }, [pinnedChannels, followedLiveChannels, suggestedChannels]);
 
-  const showPreviewForElement = (channel: StreamChannel, el: HTMLElement | null) => {
-    if (!isMinimized || !el || typeof window === 'undefined') return;
+  const activeTarget = hoverTarget ?? focusTarget;
+  const activePreviewChannel = activeTarget
+    ? channelsByLogin.get(activeTarget.login) ?? activeTarget.channel
+    : null;
+
+  const computePreviewCoords = useCallback((): SidebarPreviewCoords | null => {
+    if (!isMinimized || !drawerOpen || !activeTarget || typeof window === 'undefined') {
+      return null;
+    }
+    const el = activeTarget.el;
+    if (!el.isConnected) return null;
     const rect = el.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return null;
+
+    const asideRect = asideRef.current?.getBoundingClientRect();
+    if (asideRect) {
+      if (rect.bottom < asideRect.top + 4 || rect.top > asideRect.bottom - 4) {
+        return null;
+      }
+    }
+
     const cardHeightEstimate = 86;
+    const isVerticalRail = asideRect ? asideRect.width <= 120 : true;
+    const anchorRight = isVerticalRail
+      ? Math.max(rect.right, Math.min(asideRect?.right ?? rect.right, rect.right + 14))
+      : rect.right;
+
     const idealTop = rect.top + rect.height / 2 - cardHeightEstimate / 2;
     const clampedTop = Math.max(
       16,
       Math.min(window.innerHeight - cardHeightEstimate - 16, Math.round(idealTop))
     );
-    const left = Math.min(window.innerWidth - 288, Math.round(rect.right + 10));
-    setHoveredPreview({
-      channel,
+    const left = Math.min(window.innerWidth - 288, Math.round(anchorRight + 10));
+    return {
       top: clampedTop,
       left: Math.max(12, left),
-    });
+    };
+  }, [isMinimized, drawerOpen, activeTarget]);
+
+  useEffect(() => {
+    if (!isMinimized || !drawerOpen) {
+      setHoverTarget(null);
+      setFocusTarget(null);
+      setPreviewCoords(null);
+      return;
+    }
+    if (!activeTarget) {
+      setPreviewCoords(null);
+      return;
+    }
+
+    const sync = () => {
+      const next = computePreviewCoords();
+      setPreviewCoords((prev) => {
+        if (!next && !prev) return prev;
+        if (next && prev && next.top === prev.top && next.left === prev.left) return prev;
+        return next;
+      });
+    };
+
+    sync();
+
+    const asideEl = asideRef.current;
+    const drawerPanelEl = asideEl?.parentElement ?? null;
+    asideEl?.addEventListener('scroll', sync, { passive: true });
+    asideEl?.addEventListener('transitionend', sync);
+    window.addEventListener('scroll', sync, { passive: true });
+    window.addEventListener('resize', sync, { passive: true });
+    drawerPanelEl?.addEventListener('transitionend', sync);
+
+    // Track slide-in animation frames smoothly when drawer opens or focus scrolls
+    let rafId = 0;
+    const startedAt = performance.now();
+    const pump = () => {
+      sync();
+      if (performance.now() - startedAt < 360) {
+        rafId = window.requestAnimationFrame(pump);
+      }
+    };
+    rafId = window.requestAnimationFrame(pump);
+
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      asideEl?.removeEventListener('scroll', sync);
+      asideEl?.removeEventListener('transitionend', sync);
+      window.removeEventListener('scroll', sync);
+      window.removeEventListener('resize', sync);
+      drawerPanelEl?.removeEventListener('transitionend', sync);
+    };
+  }, [isMinimized, drawerOpen, activeTarget, computePreviewCoords]);
+
+  const setHoveredElement = (channel: StreamChannel, el: HTMLElement | null) => {
+    if (!isMinimized || !el) return;
+    setHoverTarget({ login: channel.login, channel, el });
   };
 
-  const clearPreviewForChannel = (login: string) => {
-    setHoveredPreview((curr) => (curr?.channel.login === login ? null : curr));
+  const clearHoveredChannel = (login: string) => {
+    setHoverTarget((curr) => (curr?.login === login ? null : curr));
+  };
+
+  const setFocusedElement = (channel: StreamChannel, el: HTMLElement | null) => {
+    if (!isMinimized || !el) return;
+    setFocusTarget({ login: channel.login, channel, el });
+  };
+
+  const clearFocusedChannel = (login: string) => {
+    setFocusTarget((curr) => (curr?.login === login ? null : curr));
   };
 
   const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -180,7 +278,7 @@ export function ChannelSidebar({
       >
         {channels.map((channel) => {
           const isLive = channel.isLive !== false;
-          const isHighlighted = hoveredPreview?.channel.login === channel.login;
+          const isHighlighted = activePreviewChannel?.login === channel.login;
           const holdHandlers = getHoldHandlers(channel);
           return (
             <li key={`${keyPrefix}-${channel.login}`} className="shrink-0">
@@ -188,13 +286,13 @@ export function ChannelSidebar({
                 type="button"
                 {...holdHandlers}
                 data-testid={`sidebar-mini-item-${channel.login}`}
-                onMouseEnter={(e) => showPreviewForElement(channel, e.currentTarget)}
-                onMouseLeave={() => clearPreviewForChannel(channel.login)}
+                onMouseEnter={(e) => setHoveredElement(channel, e.currentTarget)}
+                onMouseLeave={() => clearHoveredChannel(channel.login)}
                 onFocus={(e) => {
-                  showPreviewForElement(channel, e.currentTarget);
+                  setFocusedElement(channel, e.currentTarget);
                 }}
                 onBlur={() => {
-                  clearPreviewForChannel(channel.login);
+                  clearFocusedChannel(channel.login);
                 }}
                 aria-label={`Watch ${roleNoun} channel ${channel.displayName} (${
                   isLive ? channel.category : 'Offline'
@@ -221,7 +319,6 @@ export function ChannelSidebar({
       data-minimized={isMinimized ? 'true' : 'false'}
       role={embeddedInPlayer && drawerOpen ? 'dialog' : undefined}
       aria-label="Followed and suggested channels"
-      onScroll={() => setHoveredPreview(null)}
       className={
         embeddedInPlayer
           ? `relative ${
@@ -569,47 +666,60 @@ export function ChannelSidebar({
         />
       )}
 
-      {/* Twitch-Style Floating Hover / Focus Preview Card when Minimized */}
-      {isMinimized && hoveredPreview && (
-        <div
-          role="tooltip"
-          data-testid="sidebar-hover-preview-card"
-          data-channel-login={hoveredPreview.channel.login}
-          style={{ top: hoveredPreview.top, left: hoveredPreview.left }}
-          className="pointer-events-none fixed z-[60] w-[276px] max-w-[calc(100vw-96px)] rounded-lg bg-[#1F1F23]/98 border border-white/12 px-3.5 py-2.5 shadow-[0_12px_32px_rgba(0,0,0,0.68)] backdrop-blur-md cc-tooltip-pop"
-        >
-          <div className="text-[13px] font-semibold text-[#B49BFF] truncate">
-            {hoveredPreview.channel.displayName}
-            <span aria-hidden="true"> · </span>
-            <span>
-              {hoveredPreview.channel.isLive !== false
-                ? hoveredPreview.channel.category
-                : 'Offline'}
-            </span>
-          </div>
-          <p className="text-[13px] font-medium text-[#F1F5F9] leading-snug line-clamp-2 mt-0.5">
-            {hoveredPreview.channel.title}
-          </p>
-          <div className="flex items-center gap-1.5 text-xs text-slate-300 mt-1.5 font-mono tabular-nums">
-            {hoveredPreview.channel.isLive !== false ? (
-              <>
-                <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" aria-hidden="true" />
-                <span>
-                  Live |{' '}
-                  {hoveredPreview.channel.viewers > 0
-                    ? `${formatViewerCount(hoveredPreview.channel.viewers)} viewers`
-                    : 'Live now'}
-                </span>
-              </>
-            ) : (
-              <>
-                <span className="w-2 h-2 rounded-full bg-slate-500 shrink-0" aria-hidden="true" />
-                <span className="text-slate-400">Offline</span>
-              </>
-            )}
-          </div>
-        </div>
-      )}
+      {/* Twitch-Style Floating Hover / Focus Preview Card when Minimized (portaled to escape drawer clipping) */}
+      {isMinimized &&
+        drawerOpen &&
+        activePreviewChannel &&
+        previewCoords &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="tooltip"
+            data-testid="sidebar-hover-preview-card"
+            data-channel-login={activePreviewChannel.login}
+            style={{ top: previewCoords.top, left: previewCoords.left }}
+            className="pointer-events-none fixed z-[70] w-[276px] max-w-[calc(100vw-96px)] rounded-lg bg-[#1F1F23]/98 border border-white/12 px-3.5 py-2.5 shadow-[0_12px_32px_rgba(0,0,0,0.72)] backdrop-blur-md cc-tooltip-pop"
+          >
+            <div className="text-[13px] font-semibold text-[#B49BFF] truncate">
+              {activePreviewChannel.displayName}
+              {activePreviewChannel.isLive !== false ? (
+                activePreviewChannel.category ? (
+                  <>
+                    <span aria-hidden="true"> · </span>
+                    <span>{activePreviewChannel.category}</span>
+                  </>
+                ) : null
+              ) : (
+                <>
+                  <span aria-hidden="true"> · </span>
+                  <span>Offline</span>
+                </>
+              )}
+            </div>
+            <p className="text-[13px] font-medium text-[#F1F5F9] leading-snug line-clamp-2 mt-0.5">
+              {activePreviewChannel.title || 'Live stream'}
+            </p>
+            <div className="flex items-center gap-1.5 text-xs text-slate-300 mt-1.5 font-mono tabular-nums">
+              {activePreviewChannel.isLive !== false ? (
+                <>
+                  <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" aria-hidden="true" />
+                  <span>
+                    Live |{' '}
+                    {activePreviewChannel.viewers > 0
+                      ? `${formatViewerCount(activePreviewChannel.viewers)} viewers`
+                      : 'Live now'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="w-2 h-2 rounded-full bg-slate-500 shrink-0" aria-hidden="true" />
+                  <span className="text-slate-400">Offline</span>
+                </>
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
     </aside>
   );
 }

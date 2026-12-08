@@ -295,5 +295,174 @@ describe('gamepadInput', () => {
     assert.equal(state.liveInput.triggers.rt, 0);
     assert.deepEqual(state.liveInput.pressedButtonIndices, [0, 14]);
   });
+
+  it('reads Right Stick Up/Down on DualSense axes[5] and Xbox BLE axes[2,3] accurately', () => {
+    const calibration1 = {
+      seenCenteredAxesByPad: new Map<number, Set<number>>(),
+      observedAxesByPad: new Map<number, Set<number>>(),
+      triggerAxesByPad: new Map<number, Set<number>>(),
+    };
+    const psButtons = Array.from({ length: 14 }, () => ({ pressed: false, value: 0 }));
+
+    // DualSense layout: [LX, LY, RX, LT(-1), RT(-1), RY, HAT0X, HAT0Y]
+    const psUp = extractAggregatedGamepadState(
+      [
+        {
+          index: 0,
+          id: 'Sony Interactive Entertainment DualSense (054c:0ce6)',
+          mapping: '',
+          axes: [0, 0, 0.25, -1, -1, -0.9, 0, -1],
+          buttons: psButtons,
+        },
+      ],
+      calibration1
+    );
+    assert.equal(psUp.liveInput.dpad.up, true);
+    assert.equal(psUp.directions.ArrowUp, true);
+    // Note: first frame axes[5]=-0.9 needs release+center recovery if pressed on frame 1; test normal rest -> up/down:
+    const calibration2 = {
+      seenCenteredAxesByPad: new Map<number, Set<number>>(),
+      observedAxesByPad: new Map<number, Set<number>>(),
+      triggerAxesByPad: new Map<number, Set<number>>(),
+    };
+    extractAggregatedGamepadState(
+      [
+        {
+          index: 0,
+          id: 'Sony Interactive Entertainment DualSense (054c:0ce6)',
+          mapping: '',
+          axes: [0, 0, 0, -1, -1, 0, 0, 0],
+          buttons: psButtons,
+        },
+      ],
+      calibration2
+    );
+    const psStickUp = extractAggregatedGamepadState(
+      [
+        {
+          index: 0,
+          id: 'Sony Interactive Entertainment DualSense (054c:0ce6)',
+          mapping: '',
+          axes: [0, 0, 0.25, -1, -1, -0.9, 0, -1],
+          buttons: psButtons,
+        },
+      ],
+      calibration2
+    );
+    assert.deepEqual(psStickUp.liveInput.rightStick, { x: 0.25, y: -0.9 });
+    assert.equal(psStickUp.liveInput.dpad.up, true);
+    assert.equal(psStickUp.scrollDeltaY < 0, true);
+
+    const psStickDown = extractAggregatedGamepadState(
+      [
+        {
+          index: 0,
+          id: 'Sony Interactive Entertainment DualSense (054c:0ce6)',
+          mapping: '',
+          axes: [0, 0, -0.35, -1, -1, 0.85, 0, 1],
+          buttons: psButtons,
+        },
+      ],
+      calibration2
+    );
+    assert.deepEqual(psStickDown.liveInput.rightStick, { x: -0.35, y: 0.85 });
+    assert.equal(psStickDown.liveInput.dpad.down, true);
+    assert.equal(psStickDown.scrollDeltaY > 0, true);
+
+    // Xbox BLE layout: [LX, LY, RX, RY, LT(-1), RT(-1), HAT0X, HAT0Y]
+    const xboxCal = {
+      seenCenteredAxesByPad: new Map<number, Set<number>>(),
+      observedAxesByPad: new Map<number, Set<number>>(),
+      triggerAxesByPad: new Map<number, Set<number>>(),
+    };
+    const xboxState = extractAggregatedGamepadState(
+      [
+        {
+          index: 0,
+          id: 'Xbox Wireless Controller (Vendor: 045e Product: 0b13)',
+          mapping: '',
+          axes: [0, 0, 0.6, -0.75, -1, -1, 0, 0],
+          buttons: Array.from({ length: 16 }, () => ({ pressed: false, value: 0 })),
+        },
+      ],
+      xboxCal
+    );
+    assert.deepEqual(xboxState.liveInput.rightStick, { x: 0.6, y: -0.75 });
+  });
+
+  it('recovers D-Pad Up/Down and Right Stick Up/Down even if controller was woken by holding Up (-1.0) on frame 1', () => {
+    const cal = {
+      seenCenteredAxesByPad: new Map<number, Set<number>>(),
+      observedAxesByPad: new Map<number, Set<number>>(),
+      triggerAxesByPad: new Map<number, Set<number>>(),
+      centerIdleStreakByPad: new Map<number, Map<number, number>>(),
+    };
+    const buttons = Array.from({ length: 16 }, () => ({ pressed: false, value: 0 }));
+
+    // Frame 1: user wakes 10-axis pad by pressing D-Pad Up on axes[7] AND axes[9] AND pushing Right Stick Up on axes[5]
+    const wakeFrame = extractAggregatedGamepadState(
+      [
+        {
+          index: 0,
+          id: '8BitDo Ultimate Wireless (Vendor: 2dc8)',
+          mapping: '',
+          axes: [0, 0, 0, -1, -1, -1, 0, -1, 0, -1.0],
+          buttons,
+        },
+      ],
+      cal
+    );
+    assert.equal(wakeFrame.liveInput.dpad.up, true);
+
+    // Frames 2..5: user releases to neutral center (while LT/RT remain at -1)
+    for (let f = 0; f < 4; f += 1) {
+      extractAggregatedGamepadState(
+        [
+          {
+            index: 0,
+            id: '8BitDo Ultimate Wireless (Vendor: 2dc8)',
+            mapping: '',
+            axes: [0, 0, 0, -1, -1, 0, 0, 0, 0, 3.2857],
+            buttons,
+          },
+        ],
+        cal
+      );
+    }
+
+    // Now test D-Pad Down (axes[7]=1) and Right Stick Up (axes[5]=-0.85)
+    const testDownUp = extractAggregatedGamepadState(
+      [
+        {
+          index: 0,
+          id: '8BitDo Ultimate Wireless (Vendor: 2dc8)',
+          mapping: '',
+          axes: [0, 0, 0, -1, -1, -0.85, 0, 1, 0, 3.2857],
+          buttons,
+        },
+      ],
+      cal
+    );
+    assert.equal(testDownUp.liveInput.dpad.down, true);
+    assert.equal(testDownUp.directions.ArrowDown, true);
+    assert.deepEqual(testDownUp.liveInput.rightStick, { x: 0, y: -0.85 });
+
+    // Now test D-Pad Up again (axes[7]=-1) and Right Stick Down (axes[5]=0.9)
+    const testUpDown = extractAggregatedGamepadState(
+      [
+        {
+          index: 0,
+          id: '8BitDo Ultimate Wireless (Vendor: 2dc8)',
+          mapping: '',
+          axes: [0, 0, 0, -1, -1, 0.9, 0, -1, 0, 3.2857],
+          buttons,
+        },
+      ],
+      cal
+    );
+    assert.equal(testUpDown.liveInput.dpad.up, true);
+    assert.equal(testUpDown.directions.ArrowUp, true);
+    assert.deepEqual(testUpDown.liveInput.rightStick, { x: 0, y: 0.9 });
+  });
 });
 
