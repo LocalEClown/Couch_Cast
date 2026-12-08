@@ -88,6 +88,20 @@ function getPrimarySidebarEntries(sidebarEls: HTMLElement[]): HTMLElement[] {
   return primaries.length > 0 ? primaries : sidebarEls;
 }
 
+function getTopSidebarChannelTarget(sidebarEls: HTMLElement[]): HTMLElement | null {
+  if (sidebarEls.length === 0) return null;
+  const pinnedChannel = sidebarEls.find((el) =>
+    Boolean(el.closest('[data-testid="sidebar-pinned-section"]') && el.hasAttribute('data-channel-login'))
+  );
+  if (pinnedChannel) return pinnedChannel;
+
+  const firstChannel = sidebarEls.find((el) => el.hasAttribute('data-channel-login'));
+  if (firstChannel) return firstChannel;
+
+  const primaries = getPrimarySidebarEntries(sidebarEls);
+  return primaries[0] ?? sidebarEls[0] ?? null;
+}
+
 function isTextInput(el: Element | null): el is HTMLInputElement | HTMLTextAreaElement {
   if (!el) return false;
   if (el.tagName === 'TEXTAREA') return true;
@@ -147,13 +161,47 @@ export function useSpatialNavigation({
     onShortcutX,
     onShortcutY,
   };
+  const lastFocusedRef = useRef<{
+    el: HTMLElement | null;
+    testId: string | null;
+    zone: PageZone;
+    rect: DOMRect | null;
+  }>({
+    el: null,
+    testId: null,
+    zone: 'other',
+    rect: null,
+  });
+
+  // Track last focused .tv-focusable so if a button temporarily blurs/swaps on click,
+  // focus stays anchored where the user was instead of jumping back to the left tabs.
+  useEffect(() => {
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target || !target.classList?.contains('tv-focusable')) return;
+      lastFocusedRef.current = {
+        el: target,
+        testId: target.getAttribute('data-testid'),
+        zone: getElementPageZone(target),
+        rect: target.getBoundingClientRect(),
+      };
+    };
+    document.addEventListener('focusin', onFocusIn, true);
+    return () => document.removeEventListener('focusin', onFocusIn, true);
+  }, []);
 
   const focusElement = useCallback((el: HTMLElement | null): boolean => {
     if (!el) return false;
     try {
       setRemoteInputMode(true);
       el.focus({ preventScroll: true });
-      el.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
+      const insidePlayerStage = Boolean(el.closest('[data-testid="player-stage"]'));
+      const insideScrollableSubPane = Boolean(
+        el.closest('.tv-scroll, [data-testid="channel-sidebar"]')
+      );
+      if (!insidePlayerStage || insideScrollableSubPane) {
+        el.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
+      }
       return true;
     } catch (error: unknown) {
       logOperationError('spatialNav.focusElement', error);
@@ -219,38 +267,73 @@ export function useSpatialNavigation({
         const focusables = getFocusableElements(scope, activeInPip);
         if (focusables.length === 0) return false;
 
-        if (!active || !focusables.includes(active)) {
-          return focusFirstInScope();
+        let resolvedActive = active;
+        if (!resolvedActive || !focusables.includes(resolvedActive)) {
+          const last = lastFocusedRef.current;
+          const bySameEl = last.el && focusables.includes(last.el) ? last.el : null;
+          const byTestId =
+            !bySameEl && last.testId
+              ? focusables.find((el) => el.getAttribute('data-testid') === last.testId) ?? null
+              : null;
+          const recovered = bySameEl ?? byTestId;
+          if (recovered) {
+            resolvedActive = recovered;
+          } else if (last.rect) {
+            const sameZonePool = focusables.filter((el) => getElementPageZone(el) === last.zone);
+            const fallbackPool = sameZonePool.length > 0 ? sameZonePool : focusables;
+            const nearest =
+              findNextSpatialCandidate(
+                last.rect,
+                fallbackPool.map((el) => ({ id: el, rect: el.getBoundingClientRect() })),
+                direction
+              ) ?? fallbackPool[0];
+            if (nearest) {
+              return focusElement(nearest);
+            }
+          } else {
+            return focusFirstInScope();
+          }
         }
 
-        if (isRangeInput(active)) {
-          const usesVerticalAdjust = active.dataset.tvRangeKeys === 'vertical';
+        if (!resolvedActive) {
+          return focusFirstInScope();
+        }
+        const currentActive: HTMLElement = resolvedActive;
+
+        if (isRangeInput(currentActive)) {
+          const usesVerticalAdjust = currentActive.dataset.tvRangeKeys === 'vertical';
           if (usesVerticalAdjust && (direction === 'ArrowUp' || direction === 'ArrowDown')) {
-            adjustRangeSlider(active, direction === 'ArrowUp' ? 1 : -1);
+            adjustRangeSlider(currentActive, direction === 'ArrowUp' ? 1 : -1);
             return true;
           }
           if (!usesVerticalAdjust && (direction === 'ArrowLeft' || direction === 'ArrowRight')) {
-            const min = Number(active.min) || 0;
-            const max = Number(active.max) || 100;
-            const cur = Number(active.value) || 0;
+            const min = Number(currentActive.min) || 0;
+            const max = Number(currentActive.max) || 100;
+            const cur = Number(currentActive.value) || 0;
             const atBoundary =
               (direction === 'ArrowLeft' && cur <= min) ||
               (direction === 'ArrowRight' && cur >= max);
             if (!atBoundary) {
-              adjustRangeSlider(active, direction === 'ArrowRight' ? 1 : -1);
+              adjustRangeSlider(currentActive, direction === 'ArrowRight' ? 1 : -1);
               return true;
             }
             // At min/max edge: fall through to spatial navigation so user can escape cleanly
           }
         }
 
-        const currentRect = active.getBoundingClientRect();
+        const currentRect = currentActive.getBoundingClientRect();
         const toCandidates = (els: HTMLElement[]) =>
-          els.filter((el) => el !== active).map((el) => ({ id: el, rect: el.getBoundingClientRect() }));
+          els
+            .filter((el) => el !== currentActive)
+            .map((el) => ({ id: el, rect: el.getBoundingClientRect() }));
 
         // Zone-aware navigation in the primary document shell (Header | Sidebar | Settings Rail | Main)
-        if (scope === document && !activeInPip && !active.closest('[data-testid="player-stage"]')) {
-          const zone = getElementPageZone(active);
+        if (
+          scope === document &&
+          !activeInPip &&
+          !currentActive.closest('[data-testid="player-stage"]')
+        ) {
+          const zone = getElementPageZone(currentActive);
           if (zone !== 'other') {
             const byZone: Record<PageZone, HTMLElement[]> = {
               header: [],
@@ -270,13 +353,22 @@ export function useSpatialNavigation({
                   toCandidates(byZone.header),
                   direction
                 );
-                return nextInHeader ? focusElement(nextInHeader) : false;
+                if (nextInHeader) {
+                  return focusElement(nextInHeader);
+                }
+                if (direction === 'ArrowLeft' && byZone.sidebar.length > 0) {
+                  const topChannel = getTopSidebarChannelTarget(byZone.sidebar);
+                  if (topChannel) {
+                    return focusElement(topChannel);
+                  }
+                }
+                return false;
               }
               if (direction === 'ArrowUp') {
                 return false;
               }
               if (direction === 'ArrowDown') {
-                if (active.closest('nav[aria-label="Primary navigation"]')) {
+                if (currentActive.closest('nav[aria-label="Primary navigation"]')) {
                   const activeSettingsCat = byZone['settings-nav'].find(
                     (el) => el.getAttribute('aria-current') === 'page'
                   );
@@ -379,7 +471,7 @@ export function useSpatialNavigation({
             }
 
             if (zone === 'main') {
-              const columnEl = active.closest<HTMLElement>('[data-tv-column]');
+              const columnEl = currentActive.closest<HTMLElement>('[data-tv-column]');
               const columnsWrap = columnEl?.closest<HTMLElement>('[data-tv-columns="true"]');
 
               if (columnEl && columnsWrap) {
@@ -518,8 +610,19 @@ export function useSpatialNavigation({
         if (deltaY < 0) {
           chatList.dataset.userScrollIntentUntil = String(Date.now() + 750);
         }
-        chatList.scrollTop += deltaY;
-        chatList.dispatchEvent(new Event('scroll', { bubbles: true }));
+        const maxScrollTop = Math.max(0, chatList.scrollHeight - chatList.clientHeight);
+        const nextTop = Math.max(0, Math.min(maxScrollTop, chatList.scrollTop + deltaY));
+        if (nextTop !== chatList.scrollTop) {
+          chatList.scrollTop = nextTop;
+          chatList.dispatchEvent(new Event('scroll', { bubbles: true }));
+        }
+        return;
+      }
+      const fullscreenStage = document.querySelector<HTMLElement>(
+        '[data-testid="player-stage"][data-player-mode="fullscreen"]'
+      );
+      if (fullscreenStage && isElementVisible(fullscreenStage)) {
+        // Never scroll the hidden background document while watching fullscreen
         return;
       }
       window.scrollBy({ top: deltaY, behavior: 'auto' });
@@ -530,6 +633,7 @@ export function useSpatialNavigation({
 
   // Automatically restore clear 10-foot focus when switching top-level views
   useEffect(() => {
+    lastFocusedRef.current = { el: null, testId: null, zone: 'other', rect: null };
     const timer = window.setTimeout(() => {
       const active = document.activeElement as HTMLElement | null;
       const inRemoteMode = document.documentElement.dataset.inputMode === 'remote';

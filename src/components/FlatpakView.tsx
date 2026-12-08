@@ -199,9 +199,13 @@ export function FlatpakView({ embedded = false }: { embedded?: boolean }) {
           {linuxStatus.available && (
             <button
               type="button"
-              disabled={downloadProgress !== null}
-              onClick={handleDownloadAppImage}
-              className="tv-focusable inline-flex items-center gap-2.5 px-6 py-3.5 rounded-xl bg-[#7C5CFF] hover:bg-[#6D4AEF] disabled:opacity-75 text-white font-semibold text-sm whitespace-nowrap shrink-0"
+              aria-busy={downloadProgress !== null}
+              onClick={() => {
+                if (downloadProgress === null) void handleDownloadAppImage();
+              }}
+              className={`tv-focusable inline-flex items-center gap-2.5 px-6 py-3.5 rounded-xl bg-[#7C5CFF] hover:bg-[#6D4AEF] text-white font-semibold text-sm whitespace-nowrap shrink-0 ${
+                downloadProgress !== null ? 'opacity-75 cursor-wait' : ''
+              }`}
             >
               <Download className="w-4 h-4" aria-hidden="true" />
               {downloadProgress !== null

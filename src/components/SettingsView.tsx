@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpCircle,
   CheckCircle2,
   Download,
   Eye,
+  Gamepad2,
   MessageSquare,
   MonitorPlay,
   PanelLeft,
@@ -41,12 +42,24 @@ import {
   MAX_CHAT_DELAY_SEC,
   MIN_CHAT_DELAY_SEC,
 } from '../utils/chatDelayQueue';
+import {
+  assignGamepadBinding,
+  COMMON_GAMEPAD_BUTTON_OPTIONS,
+  formatGamepadButtonLabel,
+  GAMEPAD_BINDING_DESCRIPTORS,
+  getDefaultGamepadBindings,
+  type GamepadBindableAction,
+  type GamepadBindingsConfig,
+} from '../utils/gamepadBindings';
 
 interface SettingsViewProps {
   quality: VideoQuality;
   chatSettings: ChatOverlaySettings;
   videoPreview: VideoPreviewSettings;
   sidebarSettings: SidebarSettings;
+  gamepadBindings: GamepadBindingsConfig;
+  connectedGamepad: string | null;
+  capturingAction: GamepadBindableAction | null;
   hiddenLogins?: string[];
   updateStatus: AppUpdateStatus | null;
   isCheckingUpdates: boolean;
@@ -57,6 +70,8 @@ interface SettingsViewProps {
   onUpdateChatSettings: (patch: Partial<ChatOverlaySettings>) => void;
   onUpdateVideoPreview: (patch: Partial<VideoPreviewSettings>) => void;
   onUpdateSidebarSettings: (patch: Partial<SidebarSettings>) => void;
+  onUpdateGamepadBindings: (next: GamepadBindingsConfig) => void;
+  onSetCapturingAction: (action: GamepadBindableAction | null) => void;
   onUnhideChannel?: (login: string) => void;
   onUnhideAllChannels?: () => void;
   onCheckForUpdates: () => Promise<void>;
@@ -67,7 +82,7 @@ interface SettingsViewProps {
   onDeleteAllSavedInfo: () => Promise<void> | void;
 }
 
-type SettingsCategoryId = 'playback' | 'chat' | 'sidebar' | 'updates' | 'danger';
+type SettingsCategoryId = 'playback' | 'chat' | 'sidebar' | 'controller' | 'updates' | 'danger';
 
 const SETTINGS_NAV_ITEMS: Array<{
   id: SettingsCategoryId;
@@ -77,6 +92,7 @@ const SETTINGS_NAV_ITEMS: Array<{
   { id: 'playback', label: 'Playback & Previews', icon: MonitorPlay },
   { id: 'chat', label: 'Chat & Emotes', icon: MessageSquare },
   { id: 'sidebar', label: 'Channel Sidebar', icon: PanelLeft },
+  { id: 'controller', label: 'Controller', icon: Gamepad2 },
   { id: 'updates', label: 'App Updates', icon: ArrowUpCircle },
   { id: 'danger', label: 'Saved Data', icon: Trash2 },
 ];
@@ -106,6 +122,9 @@ export function SettingsView({
   chatSettings,
   videoPreview,
   sidebarSettings,
+  gamepadBindings,
+  connectedGamepad,
+  capturingAction,
   hiddenLogins = [],
   updateStatus,
   isCheckingUpdates,
@@ -116,6 +135,8 @@ export function SettingsView({
   onUpdateChatSettings,
   onUpdateVideoPreview,
   onUpdateSidebarSettings,
+  onUpdateGamepadBindings,
+  onSetCapturingAction,
   onUnhideChannel,
   onUnhideAllChannels,
   onCheckForUpdates,
@@ -130,13 +151,48 @@ export function SettingsView({
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleteSuccess, setDeleteSuccess] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const updatesSectionRef = useRef<HTMLElement>(null);
+  const preserveUpdatesFocusTestIdRef = useRef<string | null>(null);
 
   const selectCategory = (id: SettingsCategoryId) => {
+    if (capturingAction) {
+      onSetCapturingAction(null);
+    }
+    preserveUpdatesFocusTestIdRef.current = null;
     setActiveCategory(id);
   };
 
+  useEffect(() => {
+    return () => {
+      onSetCapturingAction(null);
+    };
+  }, [onSetCapturingAction]);
+
+  // Preserve button focus in App Updates if updateStatus swaps conditional UI branches after Check/Install
+  useEffect(() => {
+    const wantedTestId = preserveUpdatesFocusTestIdRef.current;
+    if (!wantedTestId || activeCategory !== 'updates') return;
+    const activeEl = document.activeElement as HTMLElement | null;
+    const container = updatesSectionRef.current;
+    if (!container) return;
+    if (activeEl && container.contains(activeEl) && activeEl.getAttribute('data-testid') === wantedTestId) {
+      return;
+    }
+    if (!activeEl || activeEl === document.body) {
+      const target =
+        container.querySelector<HTMLElement>(`[data-testid="${wantedTestId}"]`) ??
+        container.querySelector<HTMLElement>('[data-testid="settings-check-updates-btn"]') ??
+        container.querySelector<HTMLElement>('[data-testid="settings-install-update-btn"]') ??
+        container.querySelector<HTMLElement>('[data-testid="settings-restart-update-btn"]');
+      if (target) {
+        target.focus({ preventScroll: true });
+      }
+    }
+  }, [activeCategory, updateStatus, isCheckingUpdates, isInstallingUpdate, isRestartingForUpdate]);
+
   const handleDeleteAllSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isDeleting) return;
     if (deleteConfirmInput.trim().toLowerCase() !== 'delete all') {
       setDeleteSuccess(null);
       setDeleteError('Type "delete all" in the field before deleting saved info.');
@@ -164,7 +220,7 @@ export function SettingsView({
         <div className="space-y-1">
           <h1 className="text-2xl lg:text-3xl font-semibold text-white tracking-tight">Settings</h1>
           <p className="text-sm text-slate-400">
-            Playback, chat overlay, channel sidebar, updates, and Linux packaging.
+            Playback, chat overlay, channel sidebar, controller keybinds, and updates.
           </p>
         </div>
       </div>
@@ -827,9 +883,183 @@ export function SettingsView({
             </section>
           )}
 
-          {/* 4. App Updates + Embedded Linux & Fedora Flatpak */}
+          {/* 4. Controller Keybinds & Shortcuts */}
+          {activeCategory === 'controller' && (
+            <section
+              id="settings-cat-controller"
+              aria-label="Controller keybinds and shortcuts"
+              data-testid="settings-controller-section"
+              className="space-y-5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold text-white">Controller Keybinds &amp; Shortcuts</h2>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Customize gamepad button shortcuts for navigation, tab switching, chat, and playback.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="controller-bindings-reset-btn"
+                  onClick={() => {
+                    onSetCapturingAction(null);
+                    onUpdateGamepadBindings(getDefaultGamepadBindings());
+                  }}
+                  className="tv-focusable inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/10 border border-white/10 text-xs font-medium text-slate-200 whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  Reset Controller Defaults
+                </button>
+              </div>
+
+              <div className="rounded-xl bg-[#111620] border border-white/8 divide-y divide-white/8">
+                {/* Active Controller + Right Stick Toggle */}
+                <div className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex items-center gap-2 text-sm font-medium text-slate-100">
+                      <Gamepad2
+                        className={`w-4 h-4 shrink-0 ${
+                          connectedGamepad ? 'text-emerald-400' : 'text-slate-500'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">
+                        {connectedGamepad ? connectedGamepad : 'No controller active yet'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400">
+                      {capturingAction
+                        ? 'Listening — press any button on your controller to bind it (or Escape to cancel).'
+                        : 'Press any button on your controller to connect, or choose buttons from the list below.'}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-3 shrink-0">
+                    <span className="text-xs text-slate-300 whitespace-nowrap">Right Stick Scroll</span>
+                    <div
+                      role="group"
+                      aria-label="Toggle right stick scrolling"
+                      className="inline-flex items-center gap-1 p-1 rounded-lg bg-white/[0.04] border border-white/8"
+                    >
+                      <button
+                        type="button"
+                        data-testid="controller-right-stick-on"
+                        onClick={() =>
+                          onUpdateGamepadBindings({
+                            ...gamepadBindings,
+                            enableRightStickScroll: true,
+                          })
+                        }
+                        className={`tv-focusable px-3 py-1 text-xs font-medium rounded-md ${
+                          gamepadBindings.enableRightStickScroll
+                            ? 'bg-[#7C5CFF] text-white'
+                            : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        On
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="controller-right-stick-off"
+                        onClick={() =>
+                          onUpdateGamepadBindings({
+                            ...gamepadBindings,
+                            enableRightStickScroll: false,
+                          })
+                        }
+                        className={`tv-focusable px-3 py-1 text-xs font-medium rounded-md ${
+                          !gamepadBindings.enableRightStickScroll
+                            ? 'bg-[#7C5CFF] text-white'
+                            : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        Off
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* All Bindable Actions */}
+                {GAMEPAD_BINDING_DESCRIPTORS.map((desc) => {
+                  const boundIndex = gamepadBindings.buttons[desc.action];
+                  const isCapturingThis = capturingAction === desc.action;
+                  const selectOptions =
+                    boundIndex !== null &&
+                    !COMMON_GAMEPAD_BUTTON_OPTIONS.some((opt) => opt.index === boundIndex)
+                      ? [
+                          ...COMMON_GAMEPAD_BUTTON_OPTIONS,
+                          { index: boundIndex, label: formatGamepadButtonLabel(boundIndex) },
+                        ]
+                      : COMMON_GAMEPAD_BUTTON_OPTIONS;
+
+                  return (
+                    <div
+                      key={desc.action}
+                      data-testid={`controller-binding-row-${desc.action}`}
+                      className={`px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                        isCapturingThis ? 'bg-[#7C5CFF]/15' : ''
+                      }`}
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="text-sm font-medium text-slate-100">{desc.label}</div>
+                        <p className="text-xs text-slate-400">{desc.description}</p>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          data-testid={`rebind-btn-${desc.action}`}
+                          onClick={() =>
+                            onSetCapturingAction(isCapturingThis ? null : desc.action)
+                          }
+                          className={`tv-focusable px-3 py-1.5 rounded-lg border text-xs font-semibold whitespace-nowrap ${
+                            isCapturingThis
+                              ? 'bg-[#7C5CFF] border-[#7C5CFF] text-white animate-pulse'
+                              : 'bg-white/[0.06] hover:bg-white/12 border-white/12 text-slate-100'
+                          }`}
+                        >
+                          {isCapturingThis
+                            ? 'Press Button...'
+                            : formatGamepadButtonLabel(boundIndex)}
+                        </button>
+
+                        <select
+                          aria-label={`Choose button for ${desc.label}`}
+                          data-testid={`rebind-select-${desc.action}`}
+                          value={boundIndex === null ? '' : String(boundIndex)}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            const nextIdx = raw === '' ? null : Number(raw);
+                            onSetCapturingAction(null);
+                            onUpdateGamepadBindings(
+                              assignGamepadBinding(
+                                gamepadBindings,
+                                desc.action,
+                                Number.isInteger(nextIdx) ? nextIdx : null
+                              )
+                            );
+                          }}
+                          className="tv-focusable rounded-lg bg-[#0B0E14] border border-white/12 px-2.5 py-1.5 text-xs text-slate-200 focus:border-[#7C5CFF]"
+                        >
+                          <option value="">Unassigned</option>
+                          {selectOptions.map((opt) => (
+                            <option key={opt.index} value={String(opt.index)}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* 5. App Updates + Embedded Linux & Fedora Flatpak */}
           {activeCategory === 'updates' && (
             <section
+              ref={updatesSectionRef}
               id="settings-cat-updates"
               aria-label="App updates"
               data-testid="settings-updates-section"
@@ -900,9 +1130,15 @@ export function SettingsView({
                     <button
                       type="button"
                       data-testid="settings-restart-update-btn"
-                      disabled={isRestartingForUpdate}
-                      onClick={() => void onRestartToUpdate()}
-                      className="tv-focusable inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#7C5CFF] hover:bg-[#6B4AF0] disabled:opacity-60 text-xs font-semibold text-white whitespace-nowrap shrink-0"
+                      aria-busy={isRestartingForUpdate}
+                      onClick={() => {
+                        if (isRestartingForUpdate) return;
+                        preserveUpdatesFocusTestIdRef.current = 'settings-restart-update-btn';
+                        void onRestartToUpdate();
+                      }}
+                      className={`tv-focusable inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#7C5CFF] hover:bg-[#6B4AF0] text-xs font-semibold text-white whitespace-nowrap shrink-0 ${
+                        isRestartingForUpdate ? 'opacity-60 cursor-wait' : ''
+                      }`}
                     >
                       <RefreshCw
                         className={`w-3.5 h-3.5 ${isRestartingForUpdate ? 'animate-spin' : ''}`}
@@ -949,9 +1185,15 @@ export function SettingsView({
                         <button
                           type="button"
                           data-testid="settings-install-update-btn"
-                          disabled={isInstallingUpdate}
-                          onClick={() => void onInstallUpdate()}
-                          className="tv-focusable inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#7C5CFF] hover:bg-[#6B4AF0] disabled:opacity-55 text-xs font-semibold text-white whitespace-nowrap"
+                          aria-busy={isInstallingUpdate}
+                          onClick={() => {
+                            if (isInstallingUpdate) return;
+                            preserveUpdatesFocusTestIdRef.current = 'settings-install-update-btn';
+                            void onInstallUpdate();
+                          }}
+                          className={`tv-focusable inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#7C5CFF] hover:bg-[#6B4AF0] text-xs font-semibold text-white whitespace-nowrap ${
+                            isInstallingUpdate ? 'opacity-55 cursor-wait' : ''
+                          }`}
                         >
                           <Download className="w-3.5 h-3.5" aria-hidden="true" />
                           {isInstallingUpdate
@@ -963,9 +1205,15 @@ export function SettingsView({
                       <button
                         type="button"
                         data-testid="settings-check-updates-btn"
-                        disabled={isCheckingUpdates}
-                        onClick={() => void onCheckForUpdates()}
-                        className="tv-focusable inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/14 border border-white/12 text-xs font-semibold text-slate-200 whitespace-nowrap"
+                        aria-busy={isCheckingUpdates}
+                        onClick={() => {
+                          if (isCheckingUpdates) return;
+                          preserveUpdatesFocusTestIdRef.current = 'settings-check-updates-btn';
+                          void onCheckForUpdates();
+                        }}
+                        className={`tv-focusable inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/14 border border-white/12 text-xs font-semibold text-slate-200 whitespace-nowrap ${
+                          isCheckingUpdates ? 'opacity-60 cursor-wait' : ''
+                        }`}
                       >
                         <RefreshCw
                           className={`w-3.5 h-3.5 ${isCheckingUpdates ? 'animate-spin' : ''}`}
@@ -1006,9 +1254,15 @@ export function SettingsView({
                       <button
                         type="button"
                         data-testid="settings-check-updates-btn"
-                        disabled={isCheckingUpdates}
-                        onClick={() => void onCheckForUpdates()}
-                        className="tv-focusable inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#7C5CFF] hover:bg-[#6B4AF0] disabled:opacity-60 text-xs font-semibold text-white whitespace-nowrap"
+                        aria-busy={isCheckingUpdates}
+                        onClick={() => {
+                          if (isCheckingUpdates) return;
+                          preserveUpdatesFocusTestIdRef.current = 'settings-check-updates-btn';
+                          void onCheckForUpdates();
+                        }}
+                        className={`tv-focusable inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#7C5CFF] hover:bg-[#6B4AF0] text-xs font-semibold text-white whitespace-nowrap ${
+                          isCheckingUpdates ? 'opacity-60 cursor-wait' : ''
+                        }`}
                       >
                         <RefreshCw
                           className={`w-3.5 h-3.5 ${isCheckingUpdates ? 'animate-spin' : ''}`}
@@ -1049,9 +1303,15 @@ export function SettingsView({
                       <button
                         type="button"
                         data-testid="settings-check-updates-btn"
-                        disabled={isCheckingUpdates}
-                        onClick={() => void onCheckForUpdates()}
-                        className="tv-focusable inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#7C5CFF] hover:bg-[#6B4AF0] disabled:opacity-60 text-xs font-semibold text-white whitespace-nowrap"
+                        aria-busy={isCheckingUpdates}
+                        onClick={() => {
+                          if (isCheckingUpdates) return;
+                          preserveUpdatesFocusTestIdRef.current = 'settings-check-updates-btn';
+                          void onCheckForUpdates();
+                        }}
+                        className={`tv-focusable inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#7C5CFF] hover:bg-[#6B4AF0] text-xs font-semibold text-white whitespace-nowrap ${
+                          isCheckingUpdates ? 'opacity-60 cursor-wait' : ''
+                        }`}
                       >
                         <RefreshCw
                           className={`w-3.5 h-3.5 ${isCheckingUpdates ? 'animate-spin' : ''}`}
@@ -1157,8 +1417,10 @@ export function SettingsView({
                         <button
                           type="submit"
                           data-testid="delete-all-submit-btn"
-                          disabled={isDeleting}
-                          className="tv-focusable inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-xs font-semibold text-white whitespace-nowrap shrink-0"
+                          aria-busy={isDeleting}
+                          className={`tv-focusable inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white whitespace-nowrap shrink-0 ${
+                            isDeleting ? 'opacity-60 cursor-wait' : ''
+                          }`}
                         >
                           <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                           {isDeleting ? 'Deleting...' : 'Delete All Saved Info'}

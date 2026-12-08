@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { buildBttvLookupMap, DEFAULT_BTTV_EMOTES } from '../data/bttvCatalog';
-import type { BttvEmote, ChatMessage, StreamChannel } from '../types/twitch';
-import { parseIrcMessage, tokenizeChatMessage } from '../utils/bttvParser';
+import type { BttvEmote, ChatMessage, ChatTopEvent, StreamChannel } from '../types/twitch';
+import { parseIrcChatEvent, parseIrcMessage, tokenizeChatMessage } from '../utils/bttvParser';
 import {
   clampChatDelaySeconds,
   partitionDueChatEntries,
@@ -50,6 +50,14 @@ export function useTwitchChat({
   const [ircState, setIrcState] = useState<'connecting' | 'connected' | 'error'>('connecting');
   const [ircAuthMode, setIrcAuthMode] = useState<'authenticated' | 'anonymous'>('anonymous');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [ircTopEvent, setIrcTopEvent] = useState<ChatTopEvent | null>(null);
+  const [apiEvents, setApiEvents] = useState<{
+    poll: ChatTopEvent | null;
+    hypeTrain: ChatTopEvent | null;
+    pinnedMessage: ChatTopEvent | null;
+  }>({ poll: null, hypeTrain: null, pinnedMessage: null });
+  const [dismissedEventIds, setDismissedEventIds] = useState<string[]>([]);
+  const [eventClockTick, setEventClockTick] = useState(0);
 
   const wsRef = useRef<WebSocket | null>(null);
   const activeChannelLoginRef = useRef(channel.login.toLowerCase());
@@ -232,6 +240,63 @@ export function useTwitchChat({
   const channelDisplayRef = useRef(channel.displayName);
   channelDisplayRef.current = channel.displayName;
 
+  // Poll active channel poll / hype train / pinned message on channel change and every 30s
+  useEffect(() => {
+    let cancelled = false;
+    setIrcTopEvent(null);
+    setApiEvents({ poll: null, hypeTrain: null, pinnedMessage: null });
+    setDismissedEventIds([]);
+
+    const fetchEvents = async () => {
+      try {
+        const res = await fetch(`/api/twitch/channel/${encodeURIComponent(channel.login)}/events`, {
+          cache: 'no-store',
+        });
+        if (!res.ok || cancelled) return;
+        const data = await readJsonResponse<{
+          poll?: ChatTopEvent | null;
+          hypeTrain?: ChatTopEvent | null;
+          pinnedMessage?: ChatTopEvent | null;
+        }>(res);
+        if (cancelled || !data) return;
+        setApiEvents({
+          poll: data.poll ?? null,
+          hypeTrain: data.hypeTrain ?? null,
+          pinnedMessage: data.pinnedMessage ?? null,
+        });
+      } catch (error: unknown) {
+        if (!cancelled) {
+          logOperationError('chat.fetchChannelEvents', error, { channel: channel.login });
+        }
+      }
+    };
+
+    void fetchEvents();
+    const pollTimer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void fetchEvents();
+    }, 30_000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(pollTimer);
+    };
+  }, [channel.login]);
+
+  // Allow live UI / controller events to push a chat top banner cleanly
+  useEffect(() => {
+    const onCustomChatEvent = (evt: Event) => {
+      const detail = (evt as CustomEvent<ChatTopEvent | null>).detail;
+      if (!detail || typeof detail !== 'object') {
+        setIrcTopEvent(null);
+        return;
+      }
+      setIrcTopEvent(detail);
+    };
+    window.addEventListener('couchcast:chat-event', onCustomChatEvent);
+    return () => window.removeEventListener('couchcast:chat-event', onCustomChatEvent);
+  }, []);
+
   // Re-tokenize existing messages immediately when channel emotes finish loading or toggles change
   useEffect(() => {
     setMessages((prev) =>
@@ -389,6 +454,10 @@ export function useTwitchChat({
                 socket.close();
                 return;
               }
+              const chatEvent = parseIrcChatEvent(line);
+              if (chatEvent) {
+                setIrcTopEvent(chatEvent);
+              }
               const parsed = parseIrcMessage(line);
               if (!parsed) continue;
               incoming.push({
@@ -509,6 +578,67 @@ export function useTwitchChat({
     [signedInUser, ircAuthMode]
   );
 
+  const dismissTopEvent = useCallback((id: string) => {
+    setDismissedEventIds((prev) => (prev.includes(id) ? prev : [...prev.slice(-30), id]));
+    setIrcTopEvent((prev) => (prev && prev.id === id ? null : prev));
+  }, []);
+
+  const topEvent = useMemo<ChatTopEvent | null>(() => {
+    void eventClockTick;
+    const now = Date.now();
+    const isAlive = (evt: ChatTopEvent | null): evt is ChatTopEvent => {
+      if (!evt) return false;
+      if (dismissedEventIds.includes(evt.id)) return false;
+      if (typeof evt.expiresAt === 'number' && evt.expiresAt <= now) return false;
+      return true;
+    };
+
+    const candidates: ChatTopEvent[] = [];
+    if (isAlive(apiEvents.poll)) candidates.push(apiEvents.poll);
+    if (isAlive(apiEvents.hypeTrain)) candidates.push(apiEvents.hypeTrain);
+    if (isAlive(apiEvents.pinnedMessage)) candidates.push(apiEvents.pinnedMessage);
+    if (isAlive(ircTopEvent)) candidates.push(ircTopEvent);
+    if (candidates.length === 0) return null;
+
+    const priorityOf = (kind: ChatTopEvent['kind']): number => {
+      switch (kind) {
+        case 'poll':
+          return 5;
+        case 'hype-train':
+          return 4;
+        case 'pinned':
+        case 'announcement':
+          return 3;
+        case 'gift-sub':
+        case 'raid':
+          return 2;
+        default:
+          return 1;
+      }
+    };
+
+    candidates.sort((a, b) => {
+      const diff = priorityOf(b.kind) - priorityOf(a.kind);
+      if (diff !== 0) return diff;
+      return b.createdAt - a.createdAt;
+    });
+    return candidates[0];
+  }, [apiEvents, ircTopEvent, dismissedEventIds, eventClockTick]);
+
+  // Schedule exact cleanup when a timed top banner event expires so the banner slides smoothly closed
+  useEffect(() => {
+    if (!topEvent || typeof topEvent.expiresAt !== 'number') return undefined;
+    const remainingMs = topEvent.expiresAt - Date.now();
+    if (remainingMs <= 0) {
+      setEventClockTick((t) => t + 1);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      setEventClockTick((t) => t + 1);
+    }, remainingMs + 40);
+    return () => window.clearTimeout(timer);
+  }, [topEvent]);
+
   return {
     messages,
     allEmotes,
@@ -517,6 +647,8 @@ export function useTwitchChat({
     badgeLookup,
     ircState,
     ircAuthMode,
+    topEvent,
+    dismissTopEvent,
     sendLocalMessage,
   };
 }

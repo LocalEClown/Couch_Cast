@@ -12,6 +12,11 @@ import {
   MIN_OVERLAY_WIDTH_PCT,
 } from './chatOverlayGeometry';
 import { logOperationError } from './errorLogger';
+import {
+  getDefaultGamepadBindings,
+  sanitizeGamepadBindings,
+  type GamepadBindingsConfig,
+} from './gamepadBindings';
 
 export const MAX_PINNED_CHANNELS = 3;
 
@@ -28,6 +33,9 @@ export const LOCAL_STORAGE_KEYS = {
   sidebar: 'couchcast.sidebar.v1',
   playerVolume: 'couchcast.playerVolume.v1',
   playerMuted: 'couchcast.playerMuted.v1',
+  gamepadBindings: 'couchcast.gamepadBindings.v1',
+  lowLatencyMode: 'couchcast.lowLatencyMode.v1',
+  showVideoStats: 'couchcast.showVideoStats.v1',
 } as const;
 
 export const MIN_STREAM_OFFSET_PCT = -35;
@@ -92,6 +100,9 @@ export interface LocalAccountSnapshot {
   sidebarSettings: SidebarSettings;
   playerVolume?: number;
   playerMuted?: boolean;
+  gamepadBindings?: GamepadBindingsConfig;
+  lowLatencyMode?: boolean;
+  showVideoStats?: boolean;
 }
 
 export function clampPlayerVolume(value: unknown): number {
@@ -114,6 +125,9 @@ export function getDefaultLocalSnapshot(): LocalAccountSnapshot {
     sidebarSettings: { ...DEFAULT_SIDEBAR_SETTINGS },
     playerVolume: 80,
     playerMuted: false,
+    gamepadBindings: getDefaultGamepadBindings(),
+    lowLatencyMode: true,
+    showVideoStats: false,
   };
 }
 
@@ -258,6 +272,9 @@ export function sanitizeLocalAccountSnapshot(raw: unknown): LocalAccountSnapshot
   const playerVolume =
     rec.playerVolume !== undefined ? clampPlayerVolume(rec.playerVolume) : 80;
   const playerMuted = typeof rec.playerMuted === 'boolean' ? rec.playerMuted : false;
+  const gamepadBindings = sanitizeGamepadBindings(rec.gamepadBindings);
+  const lowLatencyMode = typeof rec.lowLatencyMode === 'boolean' ? rec.lowLatencyMode : true;
+  const showVideoStats = typeof rec.showVideoStats === 'boolean' ? rec.showVideoStats : false;
 
   return {
     user: validUser,
@@ -272,6 +289,9 @@ export function sanitizeLocalAccountSnapshot(raw: unknown): LocalAccountSnapshot
     sidebarSettings,
     playerVolume,
     playerMuted,
+    gamepadBindings,
+    lowLatencyMode,
+    showVideoStats,
   };
 }
 
@@ -548,6 +568,15 @@ export function loadLocalAccountSnapshot(explicitStorage?: Storage | null): Loca
     const playerVolume = rawVol !== null ? clampPlayerVolume(Number(rawVol)) : 80;
     const rawMuted = storage.getItem(LOCAL_STORAGE_KEYS.playerMuted);
     const playerMuted = rawMuted === 'true';
+    let gamepadBindings = getDefaultGamepadBindings();
+    const rawBindings = storage.getItem(LOCAL_STORAGE_KEYS.gamepadBindings);
+    if (rawBindings) {
+      gamepadBindings = sanitizeGamepadBindings(JSON.parse(rawBindings));
+    }
+    const rawLowLatency = storage.getItem(LOCAL_STORAGE_KEYS.lowLatencyMode);
+    const lowLatencyMode = rawLowLatency === null ? true : rawLowLatency !== 'false';
+    const rawVideoStats = storage.getItem(LOCAL_STORAGE_KEYS.showVideoStats);
+    const showVideoStats = rawVideoStats === 'true';
 
     return {
       user: validUser,
@@ -562,6 +591,9 @@ export function loadLocalAccountSnapshot(explicitStorage?: Storage | null): Loca
       sidebarSettings,
       playerVolume,
       playerMuted,
+      gamepadBindings,
+      lowLatencyMode,
+      showVideoStats,
     };
   } catch (error: unknown) {
     logOperationError('storage.loadLocalAccountSnapshot', error);
@@ -619,6 +651,24 @@ export function saveLocalAccountSnapshot(
     }
     if (snapshot.playerMuted !== undefined) {
       storage.setItem(LOCAL_STORAGE_KEYS.playerMuted, snapshot.playerMuted ? 'true' : 'false');
+    }
+    if (snapshot.gamepadBindings) {
+      storage.setItem(
+        LOCAL_STORAGE_KEYS.gamepadBindings,
+        JSON.stringify(sanitizeGamepadBindings(snapshot.gamepadBindings))
+      );
+    }
+    if (snapshot.lowLatencyMode !== undefined) {
+      storage.setItem(
+        LOCAL_STORAGE_KEYS.lowLatencyMode,
+        snapshot.lowLatencyMode ? 'true' : 'false'
+      );
+    }
+    if (snapshot.showVideoStats !== undefined) {
+      storage.setItem(
+        LOCAL_STORAGE_KEYS.showVideoStats,
+        snapshot.showVideoStats ? 'true' : 'false'
+      );
     }
   } catch (error: unknown) {
     logOperationError('storage.saveLocalAccountSnapshot', error);

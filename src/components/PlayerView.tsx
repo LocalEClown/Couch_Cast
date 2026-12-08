@@ -57,6 +57,8 @@ export interface PlayerRemoteControls {
   toggleMute: () => void;
   cycleChatMode: () => void;
   toggleOverlaySettings: () => void;
+  toggleChatLayoutEdit: () => void;
+  toggleQualityMenu: () => void;
   toggleOsd: () => void;
   beforeSpatialMove: (direction: SpatialDirection) => boolean;
   beforeSpatialActivate: () => boolean;
@@ -94,6 +96,10 @@ interface PlayerViewProps {
   onToggleFollow: (channel: StreamChannel) => void;
   onRequestUnfollow?: (channel: StreamChannel) => void;
   onChangeQuality: (quality: VideoQuality) => void;
+  lowLatencyMode?: boolean;
+  showVideoStats?: boolean;
+  onChangeLowLatencyMode?: (enabled: boolean) => void;
+  onChangeShowVideoStats?: (enabled: boolean) => void;
   onUpdateChatSettings: (patch: Partial<ChatOverlaySettings>) => void;
   onRegisterRemoteControls?: (controls: PlayerRemoteControls | null) => void;
 }
@@ -170,6 +176,10 @@ export function PlayerView({
   onToggleFollow,
   onRequestUnfollow,
   onChangeQuality,
+  lowLatencyMode = true,
+  showVideoStats = false,
+  onChangeLowLatencyMode,
+  onChangeShowVideoStats,
   onUpdateChatSettings,
   onRegisterRemoteControls,
 }: PlayerViewProps) {
@@ -234,16 +244,25 @@ export function PlayerView({
 
   const chatDelaySeconds = clampChatDelaySeconds(chatSettings.chatDelaySeconds);
 
-  const { messages, allEmotes, bttvCount, badgeLookup, ircState, ircAuthMode, sendLocalMessage } =
-    useTwitchChat({
-      channel,
-      enableBttvGlobal: chatSettings.enableBttvGlobal,
-      enableBttvChannel: chatSettings.enableBttvChannel,
-      chatDelaySeconds,
-      signedInUser,
-      oauthSessionToken,
-      canSendIrc,
-    });
+  const {
+    messages,
+    allEmotes,
+    bttvCount,
+    badgeLookup,
+    ircState,
+    ircAuthMode,
+    topEvent,
+    dismissTopEvent,
+    sendLocalMessage,
+  } = useTwitchChat({
+    channel,
+    enableBttvGlobal: chatSettings.enableBttvGlobal,
+    enableBttvChannel: chatSettings.enableBttvChannel,
+    chatDelaySeconds,
+    signedInUser,
+    oauthSessionToken,
+    canSendIrc,
+  });
 
   const handleSyncToLiveEdge = useCallback(() => {
     setIsPlaying(true);
@@ -301,6 +320,19 @@ export function PlayerView({
       setOsdActivityNonce((n) => n + 1);
     }
   }, [isPip, closeAllMenus]);
+
+  // Lock page-level overflow while watching fullscreen so scrolling chat or focusing bottom controls can never shift the viewport/overlay
+  useEffect(() => {
+    if (isPip || typeof document === 'undefined') return undefined;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    const prevBodyOverflow = document.body.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.body.style.overflow = prevBodyOverflow;
+    };
+  }, [isPip]);
 
   useEffect(() => {
     if (!isPlaying) return;
@@ -395,6 +427,24 @@ export function PlayerView({
         setShowVolumeSlider(false);
         setShowChatModeMenu(false);
         setShowQualityMenu(false);
+      },
+      toggleChatLayoutEdit: () => {
+        const chatControls = chatOverlayControlsRef.current;
+        if (!chatControls) return;
+        if (chatControls.isEditingLayout()) {
+          chatControls.exitLayoutEdit(true);
+        } else {
+          closeAllMenus();
+          chatControls.enterLayoutEdit();
+        }
+      },
+      toggleQualityMenu: () => {
+        revealOsd(false);
+        setShowQualityMenu((prev) => !prev);
+        setShowChannelsSidebar(false);
+        setShowVolumeSlider(false);
+        setShowChatModeMenu(false);
+        setShowOverlaySettings(false);
       },
       toggleOsd: () => {
         if (remoteStateRef.current.showOsd) {
@@ -568,7 +618,7 @@ export function PlayerView({
       },
     });
     return () => onRegisterRemoteControls(null);
-  }, [onRegisterRemoteControls, hideOsd, revealOsd]);
+  }, [onRegisterRemoteControls, closeAllMenus, hideOsd, revealOsd]);
 
   // Auto-focus open drawers/inline chat menu and restore focus cleanly to their trigger icon when closed
   useEffect(() => {
@@ -729,7 +779,7 @@ export function PlayerView({
       data-quality={quality}
       data-osd-visible={!isPip && showOsd ? 'true' : 'false'}
       data-live-sync-count={String(liveSyncNonce)}
-      className={`fixed z-40 flex overflow-hidden select-none transition-[width,height,right,bottom,border-radius,box-shadow] duration-300 ease-out ${
+      className={`fixed z-40 flex overflow-clip select-none transition-[width,height,right,bottom,border-radius,box-shadow] duration-300 ease-out ${
         isPip
           ? 'flex-col right-5 bottom-5 w-[336px] sm:w-[376px] h-[244px] sm:h-[268px] max-w-[calc(100vw-2.5rem)] rounded-xl bg-[#111620] border border-white/15 shadow-[0_20px_50px_rgba(0,0,0,0.75)]'
           : 'flex-row right-0 bottom-0 w-screen h-screen rounded-none bg-[#05070B]'
@@ -737,7 +787,7 @@ export function PlayerView({
     >
       {/* Main 1080p HLS Video Viewport (preserved DOM node across Fullscreen <-> PiP transitions) */}
       <div
-        className={`relative isolate flex-1 min-w-0 min-h-0 overflow-hidden bg-black ${
+        className={`relative isolate flex-1 min-w-0 min-h-0 overflow-clip bg-black ${
           isPip ? 'group w-full' : 'h-full'
         }`}
         onMouseMove={handleVideoViewportMouseMove}
@@ -755,6 +805,8 @@ export function PlayerView({
           volume={volume}
           showOsd={!isPip && showOsd}
           compact={isPip}
+          lowLatencyMode={lowLatencyMode}
+          showVideoStats={showVideoStats}
           streamOffsetPercent={
             !isPip && chatSettings.mode === 'fullscreen-docked' ? streamOffsetPercent : 0
           }
@@ -993,6 +1045,8 @@ export function PlayerView({
             ircState={ircState}
             ircAuthMode={ircAuthMode}
             osdVisible={showOsd}
+            topEvent={topEvent}
+            onDismissTopEvent={dismissTopEvent}
             onSendLocalMessage={sendLocalMessage}
             onUpdateSettings={onUpdateChatSettings}
             onRegisterControls={(controls) => {
@@ -1379,6 +1433,42 @@ export function PlayerView({
                 </button>
               ))}
             </div>
+
+            <div className="mt-3 pt-2.5 border-t border-white/10 space-y-2 px-1">
+              {!activeVod && (
+                <label className="flex items-center justify-between gap-3 cursor-pointer py-1">
+                  <div className="min-w-0">
+                    <span className="block text-xs font-medium text-slate-100">Low Latency</span>
+                    <span className="block text-[10px] text-slate-400">
+                      Minimize live stream delay
+                    </span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    data-testid="hd-low-latency-toggle"
+                    checked={lowLatencyMode}
+                    onChange={(e) => onChangeLowLatencyMode?.(e.target.checked)}
+                    className="tv-focusable w-4 h-4 accent-[#7C5CFF] rounded shrink-0"
+                  />
+                </label>
+              )}
+
+              <label className="flex items-center justify-between gap-3 cursor-pointer py-1">
+                <div className="min-w-0">
+                  <span className="block text-xs font-medium text-slate-100">Video Stats</span>
+                  <span className="block text-[10px] text-slate-400">
+                    Show live resolution, latency &amp; frames
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  data-testid="hd-video-stats-toggle"
+                  checked={showVideoStats}
+                  onChange={(e) => onChangeShowVideoStats?.(e.target.checked)}
+                  className="tv-focusable w-4 h-4 accent-[#7C5CFF] rounded shrink-0"
+                />
+              </label>
+            </div>
           </div>
         )}
 
@@ -1635,6 +1725,8 @@ export function PlayerView({
             ircState={ircState}
             ircAuthMode={ircAuthMode}
             osdVisible={showOsd}
+            topEvent={topEvent}
+            onDismissTopEvent={dismissTopEvent}
             onSendLocalMessage={sendLocalMessage}
             onRegisterControls={(controls) => {
               chatOverlayControlsRef.current = controls;

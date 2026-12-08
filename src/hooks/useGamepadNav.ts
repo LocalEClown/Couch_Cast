@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { logOperationError } from '../utils/errorLogger';
 import {
+  DEFAULT_GAMEPAD_BINDINGS,
+  type GamepadBindableAction,
+  type GamepadBindingsConfig,
+} from '../utils/gamepadBindings';
+import {
+  createGamepadAxisCalibrationState,
   extractAggregatedGamepadState,
   type GamepadAction,
 } from '../utils/gamepadInput';
@@ -9,6 +15,9 @@ import type { SpatialDirection } from '../utils/spatialNav';
 export type { GamepadAction };
 
 interface UseGamepadNavOptions {
+  bindings?: GamepadBindingsConfig;
+  captureRawButton?: boolean;
+  onRawButtonCaptured?: (buttonIndex: number) => void;
   onAction: (action: GamepadAction) => void;
   onRightStickScroll?: (deltaY: number) => void;
   onConfirmHoldChange?: (held: boolean) => void;
@@ -18,12 +27,27 @@ const INITIAL_REPEAT_MS = 260;
 const HOLD_REPEAT_MS = 125;
 const CHANNEL_HOLD_MS = 450;
 
+const DISCRETE_ACTIONS: ReadonlyArray<GamepadBindableAction> = [
+  'back',
+  'actionX',
+  'actionY',
+  'bumperLeft',
+  'bumperRight',
+  'menu',
+  'playPause',
+  'toggleChatLayout',
+  'toggleQuality',
+];
+
 /**
  * Polls W3C Gamepad API (Xbox / DualSense / 8BitDo / Steam Deck controllers on Fedora Linux)
  * supporting standard & Linux non-standard D-Pad axes/hats, Left Analog Stick (with hold repeat),
- * Right Analog Stick scroll, A/B/X/Y face buttons, hold-A actions, LB/RB bumpers, and Start/Menu.
+ * Right Analog Stick scroll (trigger-safe), customizable button bindings, hold-A actions, and live capture.
  */
 export function useGamepadNav({
+  bindings = DEFAULT_GAMEPAD_BINDINGS,
+  captureRawButton = false,
+  onRawButtonCaptured,
   onAction,
   onRightStickScroll,
   onConfirmHoldChange,
@@ -35,6 +59,12 @@ export function useGamepadNav({
   scrollRef.current = onRightStickScroll;
   const holdChangeRef = useRef(onConfirmHoldChange);
   holdChangeRef.current = onConfirmHoldChange;
+  const bindingsRef = useRef(bindings);
+  bindingsRef.current = bindings;
+  const captureModeRef = useRef(captureRawButton);
+  captureModeRef.current = captureRawButton;
+  const onCaptureRef = useRef(onRawButtonCaptured);
+  onCaptureRef.current = onRawButtonCaptured;
 
   useEffect(() => {
     if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
@@ -44,8 +74,9 @@ export function useGamepadNav({
     let rafId = 0;
     let errorLogged = false;
     const prevPressed = new Set<string>();
+    const prevRawButtons = new Set<number>();
     const holdTimestamps = new Map<string, number>();
-    const seenCenteredAxesByPad = new Map<number, Set<number>>();
+    const axisCalibration = createGamepadAxisCalibrationState();
     let confirmHeld = false;
     let confirmMode: 'normal' | 'hold-confirm' | 'channel-hold' = 'normal';
     let confirmChannelEl: HTMLElement | null = null;
@@ -106,15 +137,53 @@ export function useGamepadNav({
     const poll = (now: number) => {
       try {
         const pads = navigator.getGamepads();
-        const aggregated = extractAggregatedGamepadState(pads, seenCenteredAxesByPad);
+        const aggregated = extractAggregatedGamepadState(
+          pads,
+          axisCalibration,
+          bindingsRef.current
+        );
 
         if (!aggregated.activeName) {
           prevPressed.clear();
+          prevRawButtons.clear();
           holdTimestamps.clear();
           releaseConfirmHold(false);
           setConnectedGamepad((prev) => (prev ? null : prev));
           rafId = 0;
           return;
+        }
+
+        setConnectedGamepad((prev) => (prev === aggregated.activeName ? prev : aggregated.activeName));
+
+        // Live controller button capture mode for the Settings -> Controller Keybinds menu
+        if (captureModeRef.current) {
+          releaseConfirmHold(false);
+          const currentRaw = new Set(aggregated.pressedButtonIndices);
+          for (const btnIdx of aggregated.pressedButtonIndices) {
+            // Skip D-Pad buttons 12..15 from accidental binding capture if stick/dpad was just held
+            if (!prevRawButtons.has(btnIdx) && (btnIdx < 12 || btnIdx > 15)) {
+              prevRawButtons.add(btnIdx);
+              // Also mark as already pressed in prevPressed so releasing/exiting capture doesn't double-fire
+              for (const act of DISCRETE_ACTIONS) {
+                prevPressed.add(`btn-${act}`);
+              }
+              onCaptureRef.current?.(btnIdx);
+              break;
+            }
+          }
+          for (const oldIdx of Array.from(prevRawButtons)) {
+            if (!currentRaw.has(oldIdx)) {
+              prevRawButtons.delete(oldIdx);
+            }
+          }
+          rafId = window.requestAnimationFrame(poll);
+          return;
+        }
+
+        // Keep prevRawButtons synced while not capturing so entering capture ignores already-held buttons
+        prevRawButtons.clear();
+        for (const btnIdx of aggregated.pressedButtonIndices) {
+          prevRawButtons.add(btnIdx);
         }
 
         triggerDirectional('dir-up', 'ArrowUp', aggregated.directions.ArrowUp, now);
@@ -156,15 +225,20 @@ export function useGamepadNav({
           releaseConfirmHold(true);
         }
 
-        triggerDiscrete('btn-1', 'back', aggregated.buttons.back);
-        triggerDiscrete('btn-2', 'actionX', aggregated.buttons.actionX);
-        triggerDiscrete('btn-3', 'actionY', aggregated.buttons.actionY);
-        triggerDiscrete('btn-4', 'bumperLeft', aggregated.buttons.bumperLeft);
-        triggerDiscrete('btn-5', 'bumperRight', aggregated.buttons.bumperRight);
-        triggerDiscrete('btn-9', 'menu', aggregated.buttons.menu);
+        for (const action of DISCRETE_ACTIONS) {
+          triggerDiscrete(`btn-${action}`, action, aggregated.buttons[action]);
+        }
 
-        if (aggregated.scrollDeltaY !== 0 && scrollRef.current) {
-          scrollRef.current(aggregated.scrollDeltaY);
+        // Optional button-bound smooth scrolling (e.g. if user binds Scroll Up / Down to buttons)
+        let combinedScrollDelta = aggregated.scrollDeltaY;
+        if (aggregated.buttons.scrollUp) {
+          combinedScrollDelta = -14;
+        } else if (aggregated.buttons.scrollDown) {
+          combinedScrollDelta = 14;
+        }
+
+        if (combinedScrollDelta !== 0 && scrollRef.current) {
+          scrollRef.current(combinedScrollDelta);
         }
       } catch (error: unknown) {
         if (!errorLogged) {
@@ -186,17 +260,21 @@ export function useGamepadNav({
       }
     };
 
-    const handleConnected = (e: GamepadEvent) => {
-      if (typeof e.gamepad?.index === 'number') {
-        seenCenteredAxesByPad.delete(e.gamepad.index);
+    const clearPadCalibration = (index?: number) => {
+      if (typeof index === 'number') {
+        axisCalibration.seenCenteredAxesByPad.delete(index);
+        axisCalibration.observedAxesByPad.delete(index);
+        axisCalibration.triggerAxesByPad.delete(index);
       }
+    };
+
+    const handleConnected = (e: GamepadEvent) => {
+      clearPadCalibration(e.gamepad?.index);
       startPolling(e.gamepad?.id || 'Game Controller');
     };
 
     const handleDisconnected = (e: GamepadEvent) => {
-      if (typeof e.gamepad?.index === 'number') {
-        seenCenteredAxesByPad.delete(e.gamepad.index);
-      }
+      clearPadCalibration(e.gamepad?.index);
       releaseConfirmHold(false);
       try {
         const remaining = navigator.getGamepads().find(Boolean);
@@ -209,16 +287,27 @@ export function useGamepadNav({
     window.addEventListener('gamepadconnected', handleConnected);
     window.addEventListener('gamepaddisconnected', handleDisconnected);
 
-    try {
-      const existing = navigator.getGamepads().find(Boolean);
-      if (existing) {
-        startPolling(existing.id || 'Game Controller');
+    const checkExistingPads = () => {
+      if (rafId) return;
+      try {
+        const existing = navigator.getGamepads().find(Boolean);
+        if (existing) {
+          startPolling(existing.id || 'Game Controller');
+        }
+      } catch (error: unknown) {
+        if (!errorLogged) {
+          errorLogged = true;
+          logOperationError('gamepad.init', error);
+        }
       }
-    } catch (error: unknown) {
-      logOperationError('gamepad.init', error);
-    }
+    };
+
+    checkExistingPads();
+    // Lightweight fallback watcher for Linux/Electron controllers that wake without firing gamepadconnected
+    const wakeWatcherId = window.setInterval(checkExistingPads, 1500);
 
     return () => {
+      window.clearInterval(wakeWatcherId);
       window.removeEventListener('gamepadconnected', handleConnected);
       window.removeEventListener('gamepaddisconnected', handleDisconnected);
       releaseConfirmHold(false);

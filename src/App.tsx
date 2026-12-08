@@ -47,12 +47,17 @@ import { SettingsView } from './components/SettingsView';
 import { UnfollowHoldDialog } from './components/UnfollowHoldDialog';
 import { UpdateRestartBanner } from './components/UpdateRestartBanner';
 
+import {
+  assignGamepadBinding,
+  getDefaultGamepadBindings,
+  type GamepadBindableAction,
+  type GamepadBindingsConfig,
+} from './utils/gamepadBindings';
+
 const BROWSE_TABS: readonly Exclude<AppView, 'watch'>[] = [
   'followed',
   'browse',
   'search',
-  'login',
-  'settings',
 ];
 
 export default function App() {
@@ -82,6 +87,12 @@ export default function App() {
   const [unfollowTarget, setUnfollowTarget] = useState<StreamChannel | null>(null);
   const [playerMuted, setPlayerMuted] = useState<boolean>(Boolean(initialSnapshot.playerMuted));
   const [playerVolume, setPlayerVolume] = useState<number>(initialSnapshot.playerVolume ?? 80);
+  const [lowLatencyMode, setLowLatencyMode] = useState<boolean>(
+    initialSnapshot.lowLatencyMode ?? true
+  );
+  const [showVideoStats, setShowVideoStats] = useState<boolean>(
+    Boolean(initialSnapshot.showVideoStats)
+  );
   const playerControlsRef = useRef<PlayerRemoteControls | null>(null);
   const pinNoticeTimerRef = useRef<number | null>(null);
   const preferencesHydratedRef = useRef<boolean>(false);
@@ -105,6 +116,11 @@ export default function App() {
   const [sidebarSettings, setSidebarSettings] = useState<SidebarSettings>(
     initialSnapshot.sidebarSettings
   );
+  const [gamepadBindings, setGamepadBindings] = useState<GamepadBindingsConfig>(
+    initialSnapshot.gamepadBindings ?? getDefaultGamepadBindings()
+  );
+  const [capturingBindingAction, setCapturingBindingAction] =
+    useState<GamepadBindableAction | null>(null);
   const [signedInUser, setSignedInUser] = useState<string | null>(initialSnapshot.user);
 
   // Server-backed OAuth state (opaque session token restored from persistent storage)
@@ -176,6 +192,7 @@ export default function App() {
         capabilities?: AuthCapabilities;
         authenticated?: boolean;
         session?: AuthSession;
+        sessionToken?: string;
       }>(res);
       if (!data) return;
       if (data.capabilities) {
@@ -183,6 +200,10 @@ export default function App() {
       }
       if (data.authenticated && data.session?.mode === 'oauth') {
         setOauthSession(data.session);
+        if (data.sessionToken && data.sessionToken !== oauthSessionTokenRef.current) {
+          oauthSessionTokenRef.current = data.sessionToken;
+          setOauthSessionToken(data.sessionToken);
+        }
         if (data.session.login) {
           setSignedInUser(data.session.login);
         }
@@ -594,6 +615,9 @@ export default function App() {
           setQuality(saved.quality);
           setVideoPreview(saved.videoPreview);
           setSidebarSettings(saved.sidebarSettings);
+          setGamepadBindings(saved.gamepadBindings ?? getDefaultGamepadBindings());
+          setLowLatencyMode(saved.lowLatencyMode ?? true);
+          setShowVideoStats(Boolean(saved.showVideoStats));
           setPlayerVolume(saved.playerVolume ?? 80);
           setPlayerMuted(Boolean(saved.playerMuted));
           setSignedInUser(saved.user);
@@ -687,6 +711,9 @@ export default function App() {
       quality,
       videoPreview,
       sidebarSettings,
+      gamepadBindings,
+      lowLatencyMode,
+      showVideoStats,
       playerVolume,
       playerMuted,
     };
@@ -741,6 +768,9 @@ export default function App() {
     quality,
     videoPreview,
     sidebarSettings,
+    gamepadBindings,
+    lowLatencyMode,
+    showVideoStats,
     playerVolume,
     playerMuted,
   ]);
@@ -844,6 +874,10 @@ export default function App() {
     setChatSettings(defaults.chatSettings);
     setVideoPreview(defaults.videoPreview);
     setSidebarSettings(defaults.sidebarSettings);
+    setGamepadBindings(defaults.gamepadBindings ?? getDefaultGamepadBindings());
+    setLowLatencyMode(defaults.lowLatencyMode ?? true);
+    setShowVideoStats(Boolean(defaults.showVideoStats));
+    setCapturingBindingAction(null);
   }, []);
 
   const handleDeleteAllSavedInfo = useCallback(async () => {
@@ -900,6 +934,10 @@ export default function App() {
     setQuality(defaults.quality);
     setVideoPreview(defaults.videoPreview);
     setSidebarSettings(defaults.sidebarSettings);
+    setGamepadBindings(defaults.gamepadBindings ?? getDefaultGamepadBindings());
+    setLowLatencyMode(defaults.lowLatencyMode ?? true);
+    setShowVideoStats(Boolean(defaults.showVideoStats));
+    setCapturingBindingAction(null);
     setPlayerVolume(defaults.playerVolume ?? 80);
     setPlayerMuted(Boolean(defaults.playerMuted));
     setPinLimitNotice(null);
@@ -926,6 +964,10 @@ export default function App() {
         const nextIdx = (startIdx + delta + pool.length) % pool.length;
         setPlayerVod(null);
         setPlayerChannel(pool[nextIdx]);
+        return;
+      }
+      if (!BROWSE_TABS.includes(view)) {
+        setView(delta > 0 ? 'followed' : 'search');
         return;
       }
       const nextTab = cycleTabOrder(BROWSE_TABS, view, delta);
@@ -1082,6 +1124,24 @@ export default function App() {
               setView((prev) => (prev === 'settings' ? 'followed' : 'settings'));
             }
             break;
+          case 'playPause':
+            if (hasOpenModal) return;
+            if (isFullscreenPlayer) {
+              playerControlsRef.current?.togglePlay();
+            }
+            break;
+          case 'toggleChatLayout':
+            if (hasOpenModal) return;
+            if (isFullscreenPlayer) {
+              playerControlsRef.current?.toggleChatLayoutEdit();
+            }
+            break;
+          case 'toggleQuality':
+            if (hasOpenModal) return;
+            if (isFullscreenPlayer) {
+              playerControlsRef.current?.toggleQualityMenu();
+            }
+            break;
         }
       } catch (error: unknown) {
         logOperationError('gamepad.handleAction', error, { action });
@@ -1098,12 +1158,44 @@ export default function App() {
     ]
   );
 
+  // Cancel controller button capture if user leaves Settings or presses Escape
+  useEffect(() => {
+    if (view !== 'settings' && capturingBindingAction) {
+      setCapturingBindingAction(null);
+    }
+  }, [view, capturingBindingAction]);
+
+  useEffect(() => {
+    if (!capturingBindingAction) return undefined;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setCapturingBindingAction(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [capturingBindingAction]);
+
+  const handleRawButtonCaptured = useCallback(
+    (buttonIndex: number) => {
+      if (!capturingBindingAction) return;
+      setGamepadBindings((prev) => assignGamepadBinding(prev, capturingBindingAction, buttonIndex));
+      setCapturingBindingAction(null);
+    },
+    [capturingBindingAction]
+  );
+
   const handleGamepadConfirmHoldChange = useCallback((held: boolean) => {
     window.dispatchEvent(new CustomEvent(held ? 'couchcast:hold-start' : 'couchcast:hold-end'));
   }, []);
 
   // Full W3C Gamepad support (Xbox / DualSense / 8BitDo / Steam Deck)
   const { connectedGamepad } = useGamepadNav({
+    bindings: gamepadBindings,
+    captureRawButton: Boolean(capturingBindingAction),
+    onRawButtonCaptured: handleRawButtonCaptured,
     onAction: handleGamepadAction,
     onRightStickScroll: spatialNav.scrollActiveRegion,
     onConfirmHoldChange: handleGamepadConfirmHoldChange,
@@ -1516,6 +1608,9 @@ export default function App() {
                 chatSettings={chatSettings}
                 videoPreview={videoPreview}
                 sidebarSettings={sidebarSettings}
+                gamepadBindings={gamepadBindings}
+                connectedGamepad={connectedGamepad}
+                capturingAction={capturingBindingAction}
                 hiddenLogins={hiddenLogins}
                 updateStatus={updateStatus}
                 isCheckingUpdates={isCheckingUpdates}
@@ -1526,6 +1621,8 @@ export default function App() {
                 onUpdateChatSettings={handleUpdateChatSettings}
                 onUpdateVideoPreview={handleUpdateVideoPreview}
                 onUpdateSidebarSettings={handleUpdateSidebarSettings}
+                onUpdateGamepadBindings={setGamepadBindings}
+                onSetCapturingAction={setCapturingBindingAction}
                 onUnhideChannel={handleUnhideChannel}
                 onUnhideAllChannels={handleUnhideAllChannels}
                 onCheckForUpdates={handleCheckForUpdates}
@@ -1587,6 +1684,10 @@ export default function App() {
           onToggleFollow={handleToggleFollow}
           onRequestUnfollow={setUnfollowTarget}
           onChangeQuality={setQuality}
+          lowLatencyMode={lowLatencyMode}
+          showVideoStats={showVideoStats}
+          onChangeLowLatencyMode={setLowLatencyMode}
+          onChangeShowVideoStats={setShowVideoStats}
           onUpdateChatSettings={handleUpdateChatSettings}
           onRegisterRemoteControls={handleRegisterPlayerControls}
         />

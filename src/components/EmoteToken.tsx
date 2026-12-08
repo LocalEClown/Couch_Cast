@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { BttvEmote } from '../types/twitch';
 import { getEmoteProviderLabel } from '../utils/bttvParser';
@@ -9,10 +9,60 @@ interface TooltipCoords {
   placement: 'above' | 'below';
 }
 
+function buildEmoteCandidateUrls(emote: BttvEmote): string[] {
+  const list: string[] = [];
+  const pushUnique = (u?: string) => {
+    if (u && typeof u === 'string' && !list.includes(u)) {
+      list.push(u);
+    }
+  };
+
+  pushUnique(emote.url);
+  if (Array.isArray(emote.fallbackUrls)) {
+    for (const u of emote.fallbackUrls) {
+      pushUnique(u);
+    }
+  }
+
+  // Provider-specific resilient CDN fallbacks (handles WebP/AVIF/GIF/PNG & scale differences)
+  if (emote.provider === '7tv' && emote.url.startsWith('https://cdn.7tv.app/')) {
+    const base = emote.url.replace(/\/[^/]+$/, '');
+    pushUnique(`${base}/2x.webp`);
+    pushUnique(`${base}/2x.avif`);
+    pushUnique(`${base}/2x.gif`);
+    pushUnique(`${base}/2x.png`);
+    pushUnique(`${base}/1x.webp`);
+    pushUnique(`${base}/1x.gif`);
+    pushUnique(`${base}/1x.png`);
+  } else if (emote.provider === 'bttv' && emote.url.startsWith('https://cdn.betterttv.net/')) {
+    const base = emote.url.replace(/\/[123]x(?:\.[a-z]+)?$/i, '');
+    pushUnique(`${base}/2x.webp`);
+    pushUnique(`${base}/2x`);
+    pushUnique(`${base}/1x.webp`);
+    pushUnique(`${base}/1x`);
+  } else if (emote.provider === 'ffz' && emote.url.startsWith('https://cdn.frankerfacez.com/')) {
+    if (emote.url.endsWith('/2')) {
+      pushUnique(emote.url.replace(/\/2$/, '/1'));
+    }
+  }
+
+  return list;
+}
+
+function buildTwitchEmoteCandidateUrls(url: string): string[] {
+  const list: string[] = [url];
+  if (url.includes('/default/dark/2.0')) {
+    list.push(url.replace('/default/dark/2.0', '/static/dark/2.0'));
+    list.push(url.replace('/default/dark/2.0', '/default/dark/1.0'));
+  }
+  return list;
+}
+
 interface EmoteTooltipCardProps {
   coords: TooltipCoords;
   code: string;
   previewSrc: string;
+  fallbackSrc?: string;
   providerLabel: string;
   scopeLabel: string;
   channelLabel?: string;
@@ -23,13 +73,24 @@ function EmoteTooltipCard({
   coords,
   code,
   previewSrc,
+  fallbackSrc,
   providerLabel,
   scopeLabel,
   channelLabel,
   author,
 }: EmoteTooltipCardProps) {
-  const [imgErr, setImgErr] = useState(false);
+  const [srcIdx, setSrcIdx] = useState(0);
+  const sources = useMemo(() => {
+    const arr = [previewSrc];
+    if (fallbackSrc && fallbackSrc !== previewSrc) arr.push(fallbackSrc);
+    return arr;
+  }, [previewSrc, fallbackSrc]);
 
+  useEffect(() => {
+    setSrcIdx(0);
+  }, [previewSrc, fallbackSrc]);
+
+  const currentSrc = sources[srcIdx] ?? null;
   const clampedX = Math.max(120, Math.min(window.innerWidth - 120, coords.x));
 
   return createPortal(
@@ -47,12 +108,14 @@ function EmoteTooltipCard({
       }}
     >
       <div className="flex items-center justify-center mb-2 min-h-12">
-        {!imgErr ? (
+        {currentSrc ? (
           <img
-            src={previewSrc}
+            src={currentSrc}
             alt={code}
             referrerPolicy="no-referrer"
-            onError={() => setImgErr(true)}
+            loading="eager"
+            decoding="async"
+            onError={() => setSrcIdx((prev) => prev + 1)}
             className="max-h-16 max-w-28 w-auto h-auto object-contain"
           />
         ) : (
@@ -115,9 +178,16 @@ interface EmoteTokenProps {
 }
 
 export function EmoteToken({ emote, sizeClass = 'h-7' }: EmoteTokenProps) {
-  const [imgFailed, setImgFailed] = useState(false);
+  const candidateUrls = useMemo(() => buildEmoteCandidateUrls(emote), [emote]);
+  const [attemptIdx, setAttemptIdx] = useState(0);
   const { triggerRef, coords, open, close } = useTooltipPosition();
 
+  // Reset attempt counter whenever the emote URL changes (prevents stale failed state across reused nodes)
+  useEffect(() => {
+    setAttemptIdx(0);
+  }, [emote.url, emote.id]);
+
+  const activeUrl = candidateUrls[attemptIdx] ?? null;
   const providerLabel = getEmoteProviderLabel(emote.provider);
   const scopeLabel = emote.source === 'bttv-global' ? 'Global Emote' : 'Channel Emote';
   const channelLabel =
@@ -139,7 +209,7 @@ export function EmoteToken({ emote, sizeClass = 'h-7' }: EmoteTokenProps) {
       data-emote-provider={emote.provider}
       className="inline-flex items-center align-middle mx-0.5 cursor-pointer rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#7C5CFF]"
     >
-      {imgFailed ? (
+      {!activeUrl ? (
         <span
           className="inline-flex items-center px-1.5 py-0.5 rounded bg-white/10 border border-white/15 font-mono text-[11px] font-semibold tracking-tight text-white"
           style={{ borderColor: `${emote.fallbackColor}66`, color: emote.fallbackColor }}
@@ -148,11 +218,12 @@ export function EmoteToken({ emote, sizeClass = 'h-7' }: EmoteTokenProps) {
         </span>
       ) : (
         <img
-          src={emote.url}
+          src={activeUrl}
           alt={emote.code}
           referrerPolicy="no-referrer"
-          loading="lazy"
-          onError={() => setImgFailed(true)}
+          loading="eager"
+          decoding="async"
+          onError={() => setAttemptIdx((prev) => prev + 1)}
           className={`inline-block align-middle w-auto object-contain select-none ${sizeClass}`}
         />
       )}
@@ -161,7 +232,8 @@ export function EmoteToken({ emote, sizeClass = 'h-7' }: EmoteTokenProps) {
         <EmoteTooltipCard
           coords={coords}
           code={emote.code}
-          previewSrc={emote.previewUrl || emote.url}
+          previewSrc={emote.previewUrl || activeUrl || emote.url}
+          fallbackSrc={activeUrl || emote.url}
           providerLabel={providerLabel}
           scopeLabel={scopeLabel}
           channelLabel={channelLabel}
@@ -189,8 +261,15 @@ export function TwitchEmoteToken({
   channelName,
   sizeClass = 'h-7',
 }: TwitchEmoteTokenProps) {
-  const [imgFailed, setImgFailed] = useState(false);
+  const candidateUrls = useMemo(() => buildTwitchEmoteCandidateUrls(url), [url]);
+  const [attemptIdx, setAttemptIdx] = useState(0);
   const { triggerRef, coords, open, close } = useTooltipPosition();
+
+  useEffect(() => {
+    setAttemptIdx(0);
+  }, [url, id]);
+
+  const activeUrl = candidateUrls[attemptIdx] ?? null;
 
   // Numeric short IDs on Twitch are Global emotes; emotesv2_ or higher IDs are typically Channel/Sub emotes
   const isLikelyGlobal = /^\d+$/.test(id) && Number(id) < 1000000;
@@ -209,17 +288,18 @@ export function TwitchEmoteToken({
       data-emote-provider="twitch"
       className="inline-flex items-center align-middle mx-0.5 cursor-pointer rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#7C5CFF]"
     >
-      {imgFailed ? (
+      {!activeUrl ? (
         <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-white/10 font-mono text-[11px] font-semibold text-slate-200">
           {code}
         </span>
       ) : (
         <img
-          src={url}
+          src={activeUrl}
           alt={code}
           referrerPolicy="no-referrer"
-          loading="lazy"
-          onError={() => setImgFailed(true)}
+          loading="eager"
+          decoding="async"
+          onError={() => setAttemptIdx((prev) => prev + 1)}
           className={`inline-block align-middle w-auto object-contain select-none ${sizeClass}`}
         />
       )}
@@ -228,7 +308,8 @@ export function TwitchEmoteToken({
         <EmoteTooltipCard
           coords={coords}
           code={code}
-          previewSrc={previewUrl || url}
+          previewSrc={previewUrl || activeUrl || url}
+          fallbackSrc={activeUrl || url}
           providerLabel="Twitch"
           scopeLabel={scopeLabel}
           channelLabel={resolvedChannel}

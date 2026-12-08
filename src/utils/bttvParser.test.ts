@@ -4,6 +4,7 @@ import {
   computeNextGridIndex,
   formatViewerCount,
   getEmoteProviderLabel,
+  parseIrcChatEvent,
   parseIrcMessage,
   resolveLocalHlsManifestUrls,
   selectHlsLevelForQuality,
@@ -116,4 +117,43 @@ test('resolveLocalHlsManifestUrls resolves root-relative proxy URLs against orig
     resolved,
     '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=6000000\nhttps://example.run.app/api/twitch/variant?u=abc\n'
   );
+});
+
+test('parseIrcChatEvent parses mystery gift subs, resubs, announcements, hype trains, and pinned comments', () => {
+  const now = 1_700_000_000_000;
+
+  const giftSub = parseIrcChatEvent(
+    '@display-name=CouchFan;id=gift-1;msg-id=submysterygift;msg-param-mass-gift-count=10;msg-param-sender-count=50;msg-param-sub-plan=1000 :tmi.twitch.tv USERNOTICE #xqc',
+    now
+  );
+  assert.ok(giftSub);
+  assert.equal(giftSub.kind, 'gift-sub');
+  assert.equal(giftSub.badgeText, '10 GIFTED');
+  assert.match(giftSub.title, /CouchFan gifted 10 Tier 1 Subs!/);
+
+  const announcement = parseIrcChatEvent(
+    '@display-name=ModBot;id=ann-1;msg-id=announcement :tmi.twitch.tv USERNOTICE #xqc :Tournament finals start in 10 minutes!',
+    now
+  );
+  assert.ok(announcement);
+  assert.equal(announcement.kind, 'announcement');
+  assert.equal(announcement.title, 'Tournament finals start in 10 minutes!');
+
+  const hypeTrain = parseIrcChatEvent(
+    '@display-name=Twitch;id=ht-1;msg-id=hypetrain;system-msg=Hype\\sTrain\\sLevel\\s4\\shas\\sstarted! :tmi.twitch.tv USERNOTICE #xqc',
+    now
+  );
+  assert.ok(hypeTrain);
+  assert.equal(hypeTrain.kind, 'hype-train');
+  assert.equal(hypeTrain.badgeText, 'HYPE LVL 4');
+  assert.equal(hypeTrain.title, 'Hype Train Level 4 has started!');
+
+  const pinned = parseIrcChatEvent(
+    '@display-name=BigFan;id=pin-1;pinned-chat-paid-amount=500;pinned-chat-paid-currency=USD;pinned-chat-paid-exponent=2 :bigfan!bigfan@bigfan.tmi.twitch.tv PRIVMSG #xqc :Best stream all week!',
+    now
+  );
+  assert.ok(pinned);
+  assert.equal(pinned.kind, 'pinned');
+  assert.equal(pinned.title, 'Best stream all week!');
+  assert.match(pinned.badgeText || '', /\$5\.00/);
 });

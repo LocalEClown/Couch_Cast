@@ -19,11 +19,23 @@ interface HlsVideoPlayerProps {
   streamOffsetPercent?: number;
   liveSyncNonce?: number;
   compact?: boolean;
+  lowLatencyMode?: boolean;
+  showVideoStats?: boolean;
   onLiveSyncStateChange?: (syncing: boolean) => void;
   onMuteChange: (muted: boolean) => void;
   onPlaybackChange: (playing: boolean) => void;
   onBack: () => void;
   onResolutionDetected?: (label: string) => void;
+}
+
+interface LiveVideoStatsSnapshot {
+  resolution: string;
+  fps: string;
+  bitrate: string;
+  latency: string;
+  buffer: string;
+  droppedFrames: string;
+  codec: string;
 }
 
 type HlsStatus = 'loading' | 'playing' | 'offline' | 'error';
@@ -42,6 +54,8 @@ export function HlsVideoPlayer({
   streamOffsetPercent = 0,
   liveSyncNonce = 0,
   compact = false,
+  lowLatencyMode = true,
+  showVideoStats = false,
   onLiveSyncStateChange,
   onMuteChange,
   onPlaybackChange,
@@ -54,6 +68,7 @@ export function HlsVideoPlayer({
   const [statusMessage, setStatusMessage] = useState<string>('Connecting to Twitch 1080p60 HLS...');
   const [autoplayMutedNotice, setAutoplayMutedNotice] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [videoStats, setVideoStats] = useState<LiveVideoStatsSnapshot | null>(null);
 
   const qualityRef = useRef(quality);
   qualityRef.current = quality;
@@ -98,7 +113,9 @@ export function HlsVideoPlayer({
 
     const hlsUrl = vodId
       ? `/api/twitch/vod/${encodeURIComponent(vodId)}.m3u8?t=${Date.now()}`
-      : `/api/twitch/hls/${encodeURIComponent(channelLogin)}.m3u8?t=${Date.now()}&low_latency=1`;
+      : `/api/twitch/hls/${encodeURIComponent(channelLogin)}.m3u8?t=${Date.now()}&low_latency=${
+          lowLatencyMode ? '1' : '0'
+        }`;
 
     const cleanupHls = () => {
       try {
@@ -198,17 +215,28 @@ export function HlsVideoPlayer({
                   maxBufferLength: 30,
                   maxMaxBufferLength: 60,
                 }
-              : {
-                  enableWorker: true,
-                  lowLatencyMode: true,
-                  backBufferLength: 10,
-                  maxBufferLength: 8,
-                  maxMaxBufferLength: 16,
-                  liveSyncDurationCount: 1.5,
-                  liveMaxLatencyDurationCount: 3,
-                  maxLiveSyncPlaybackRate: 1.5,
-                  highBufferWatchdogPeriod: 1,
-                }
+              : lowLatencyMode
+                ? {
+                    enableWorker: true,
+                    lowLatencyMode: true,
+                    backBufferLength: 10,
+                    maxBufferLength: 8,
+                    maxMaxBufferLength: 16,
+                    liveSyncDurationCount: 1.5,
+                    liveMaxLatencyDurationCount: 3,
+                    maxLiveSyncPlaybackRate: 1.5,
+                    highBufferWatchdogPeriod: 1,
+                  }
+                : {
+                    enableWorker: true,
+                    lowLatencyMode: false,
+                    backBufferLength: 20,
+                    maxBufferLength: 24,
+                    maxMaxBufferLength: 45,
+                    liveSyncDurationCount: 3,
+                    liveMaxLatencyDurationCount: 6,
+                    maxLiveSyncPlaybackRate: 1.15,
+                  }
           );
           hlsRef.current = hls;
 
@@ -327,7 +355,70 @@ export function HlsVideoPlayer({
         // ignore video cleanup errors
       }
     };
-  }, [channelLogin, vodId, reloadNonce, liveSyncNonce]);
+  }, [channelLogin, vodId, reloadNonce, liveSyncNonce, lowLatencyMode]);
+
+  // Sample real live HLS & video playback telemetry only when user enables Video Stats in HD menu
+  useEffect(() => {
+    if (compact || !showVideoStats) {
+      setVideoStats(null);
+      return undefined;
+    }
+
+    const collectStats = () => {
+      const video = videoRef.current;
+      const hls = hlsRef.current;
+      const curLevel =
+        hls && hls.currentLevel >= 0 && hls.levels[hls.currentLevel]
+          ? hls.levels[hls.currentLevel]
+          : hls && hls.levels.length > 0
+            ? hls.levels[hls.levels.length - 1]
+            : null;
+
+      const width = video?.videoWidth || curLevel?.width || 0;
+      const height = video?.videoHeight || curLevel?.height || 0;
+      const resolution = width > 0 && height > 0 ? `${width}×${height}` : qualityRef.current;
+      const fpsNum = curLevel?.frameRate ? Math.round(curLevel.frameRate) : null;
+      const fps = fpsNum ? `${fpsNum} fps` : '—';
+
+      const levelBps = curLevel?.bitrate || hls?.bandwidthEstimate || 0;
+      const bitrate =
+        levelBps > 0
+          ? levelBps >= 1_000_000
+            ? `${(levelBps / 1_000_000).toFixed(2)} Mbps`
+            : `${Math.round(levelBps / 1000)} Kbps`
+          : '—';
+
+      let latency = vodId ? 'VOD' : '—';
+      if (!vodId && hls && typeof hls.latency === 'number' && Number.isFinite(hls.latency)) {
+        latency = `${Math.max(0, hls.latency).toFixed(2)}s`;
+      }
+
+      let bufferSec = 0;
+      if (video && video.buffered.length > 0) {
+        const cur = video.currentTime;
+        for (let i = 0; i < video.buffered.length; i += 1) {
+          if (video.buffered.start(i) <= cur + 0.5 && video.buffered.end(i) >= cur) {
+            bufferSec = Math.max(0, video.buffered.end(i) - cur);
+            break;
+          }
+        }
+      }
+      const buffer = `${bufferSec.toFixed(1)}s`;
+
+      let droppedFrames = '0';
+      if (video && typeof video.getVideoPlaybackQuality === 'function') {
+        const q = video.getVideoPlaybackQuality();
+        droppedFrames = `${q.droppedVideoFrames} / ${q.totalVideoFrames}`;
+      }
+
+      const codec = curLevel?.videoCodec ? curLevel.videoCodec.split('.')[0].toUpperCase() : 'HLS';
+      setVideoStats({ resolution, fps, bitrate, latency, buffer, droppedFrames, codec });
+    };
+
+    collectStats();
+    const timer = window.setInterval(collectStats, 1000);
+    return () => window.clearInterval(timer);
+  }, [compact, showVideoStats, vodId]);
 
   // Sync quality preference with active HLS levels
   useEffect(() => {
@@ -414,9 +505,46 @@ export function HlsVideoPlayer({
         </>
       )}
 
+      {/* Optional Live Video Stats HUD (toggled in HD Quality menu; off by default) */}
+      {!compact && showVideoStats && videoStats && (
+        <div
+          data-testid="video-stats-overlay"
+          className={`pointer-events-none absolute left-6 z-20 w-64 rounded-xl bg-[#0B0E14]/88 border border-white/15 backdrop-blur-md px-3.5 py-2.5 shadow-xl transition-[top] duration-300 ${
+            showOsd ? 'top-24' : 'top-5'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2 pb-1.5 mb-1.5 border-b border-white/10">
+            <span className="text-[11px] font-semibold text-white tracking-tight">Video Stats</span>
+            <span className="font-mono text-[10px] text-[#C4B5FD]">
+              {vodId ? 'VOD' : lowLatencyMode ? 'Low Latency' : 'Standard'}
+            </span>
+          </div>
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums">
+            <dt className="text-slate-400">Resolution</dt>
+            <dd className="text-right text-slate-100">{videoStats.resolution}</dd>
+            <dt className="text-slate-400">Frame Rate</dt>
+            <dd className="text-right text-slate-100">{videoStats.fps}</dd>
+            <dt className="text-slate-400">Bitrate</dt>
+            <dd className="text-right text-slate-100">{videoStats.bitrate}</dd>
+            <dt className="text-slate-400">Latency</dt>
+            <dd className="text-right text-emerald-300">{videoStats.latency}</dd>
+            <dt className="text-slate-400">Buffer</dt>
+            <dd className="text-right text-slate-100">{videoStats.buffer}</dd>
+            <dt className="text-slate-400">Dropped</dt>
+            <dd className="text-right text-slate-100">{videoStats.droppedFrames}</dd>
+            <dt className="text-slate-400">Codec</dt>
+            <dd className="text-right text-slate-300">{videoStats.codec}</dd>
+          </dl>
+        </div>
+      )}
+
       {/* Autoplay-muted helper button */}
       {!compact && status === 'playing' && autoplayMutedNotice && isMuted && (
-        <div className="absolute top-24 left-6 z-20">
+        <div
+          className={`absolute left-6 z-20 transition-[top] duration-300 ${
+            showVideoStats ? 'top-72' : 'top-24'
+          }`}
+        >
           <button
             type="button"
             onClick={() => {

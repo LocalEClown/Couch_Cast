@@ -33,6 +33,7 @@ export interface BttvEmote {
   author?: string;
   url: string;
   previewUrl?: string;
+  fallbackUrls?: string[];
   /** Built-in visual glyph fallback if CDN is blocked or offline */
   fallbackColor: string;
   fallbackLabel: string;
@@ -183,4 +184,36 @@ export interface PinnedLiveAlert {
   channel: StreamChannel;
   triggeredAt: number;
 }
+
+export type ChatTopEventKind =
+  | 'layout'
+  | 'poll'
+  | 'hype-train'
+  | 'pinned'
+  | 'gift-sub'
+  | 'sub'
+  | 'raid'
+  | 'cheer'
+  | 'announcement';
+
+export interface ChatPollChoice {
+  id: string;
+  title: string;
+  votes: number;
+}
+
+export interface ChatTopEvent {
+  id: string;
+  kind: ChatTopEventKind;
+  title: string;
+  subtitle?: string;
+  accentColor?: string;
+  progressPercent?: number;
+  pollChoices?: ChatPollChoice[];
+  badgeText?: string;
+  createdAt: number;
+  expiresAt?: number;
+  source?: 'irc' | 'channel-api' | 'ui';
+}
+
 

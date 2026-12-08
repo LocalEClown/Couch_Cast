@@ -1,6 +1,19 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowDown, Move, Maximize2, RotateCcw, Send, Smile } from 'lucide-react';
-import type { BttvEmote, ChatMessage, ChatOverlaySettings } from '../types/twitch';
+import {
+  ArrowDown,
+  BarChart3,
+  Flame,
+  Gift,
+  Maximize2,
+  Move,
+  Pin,
+  RotateCcw,
+  Send,
+  Smile,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import type { BttvEmote, ChatMessage, ChatOverlaySettings, ChatTopEvent } from '../types/twitch';
 import type { SpatialDirection } from '../utils/spatialNav';
 import {
   applyOsdClearanceToOverlayBox,
@@ -58,6 +71,8 @@ interface ChatOverlayProps {
   ircState: 'connecting' | 'connected' | 'error';
   ircAuthMode?: 'authenticated' | 'anonymous';
   osdVisible?: boolean;
+  topEvent?: ChatTopEvent | null;
+  onDismissTopEvent?: (id: string) => void;
   onSendLocalMessage: (text: string) => boolean;
   onUpdateSettings?: (patch: Partial<ChatOverlaySettings>) => void;
   onRegisterControls?: (controls: ChatOverlayControls | null) => void;
@@ -145,12 +160,11 @@ export function ChatOverlay({
   channelDisplayName,
   messages,
   settings,
-  bttvCount,
   quickEmotes,
   badgeLookup,
-  ircState,
-  ircAuthMode = 'anonymous',
   osdVisible = true,
+  topEvent = null,
+  onDismissTopEvent,
   onSendLocalMessage,
   onUpdateSettings,
   onRegisterControls,
@@ -170,6 +184,7 @@ export function ChatOverlay({
   const [isOverlayFocused, setIsOverlayFocused] = useState(false);
   const [isEditingLayout, setIsEditingLayout] = useState(false);
   const [editSubMode, setEditSubMode] = useState<'move' | 'resize'>('move');
+  const [renderedTopEvent, setRenderedTopEvent] = useState<ChatTopEvent | null>(topEvent);
 
   const isScrollPausedRef = useRef(false);
   const lastMsgIdRef = useRef<string | null>(null);
@@ -212,6 +227,18 @@ export function ChatOverlay({
   useEffect(() => {
     onLayoutEditChange?.(isOverlay && isEditingLayout);
   }, [isOverlay, isEditingLayout, onLayoutEditChange]);
+
+  // Preserve the last event briefly during the 300ms slide-up collapse animation
+  useEffect(() => {
+    if (topEvent) {
+      setRenderedTopEvent(topEvent);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      setRenderedTopEvent(null);
+    }, 320);
+    return () => window.clearTimeout(timer);
+  }, [topEvent]);
 
   const getCurrentBox = useCallback((): OverlayBoxPct => {
     const cur = settingsRef.current;
@@ -667,16 +694,17 @@ export function ChatOverlay({
     }
   };
 
-  const ircLabel =
-    ircState === 'connected'
-      ? ircAuthMode === 'authenticated'
-        ? 'Live IRC · Send Active'
-        : 'Live IRC'
-      : ircState === 'connecting'
-        ? 'Connecting...'
-        : 'IRC Reconnecting';
-
   const displayBox = isEditingLayout ? getCurrentBox() : effectiveBox;
+  const activeBannerKind: string =
+    isOverlay && isEditingLayout
+      ? 'layout-edit'
+      : isOverlay && isOverlayFocused
+        ? 'layout-selected'
+        : topEvent
+          ? topEvent.kind
+          : 'closed';
+  const isTopBannerOpen = activeBannerKind !== 'closed';
+  const activeDelaySec = clampChatDelaySeconds(settings.chatDelaySeconds);
 
   const overlayPositionStyle = isOverlay
     ? effectiveBox
@@ -707,6 +735,47 @@ export function ChatOverlay({
       ? 'border-[#7C5CFF] ring-2 ring-[#7C5CFF] shadow-[0_0_0_4px_rgba(124,92,255,0.30)]'
       : 'border-white/10';
 
+  const eventBannerAccent = (kind: ChatTopEvent['kind']) => {
+    switch (kind) {
+      case 'poll':
+        return {
+          bg: 'bg-sky-500/18 border-sky-400/35',
+          badge: 'bg-sky-500/30 text-sky-200 border-sky-400/40',
+          bar: 'bg-sky-400',
+          Icon: BarChart3,
+        };
+      case 'hype-train':
+        return {
+          bg: 'bg-amber-500/18 border-amber-400/40',
+          badge: 'bg-amber-500/30 text-amber-200 border-amber-400/40',
+          bar: 'bg-amber-400',
+          Icon: Flame,
+        };
+      case 'pinned':
+      case 'announcement':
+        return {
+          bg: 'bg-[#7C5CFF]/20 border-[#7C5CFF]/45',
+          badge: 'bg-[#7C5CFF]/35 text-violet-100 border-[#7C5CFF]/50',
+          bar: 'bg-[#7C5CFF]',
+          Icon: Pin,
+        };
+      case 'gift-sub':
+        return {
+          bg: 'bg-fuchsia-500/18 border-fuchsia-400/40',
+          badge: 'bg-fuchsia-500/30 text-fuchsia-100 border-fuchsia-400/40',
+          bar: 'bg-fuchsia-400',
+          Icon: Gift,
+        };
+      default:
+        return {
+          bg: 'bg-emerald-500/16 border-emerald-400/35',
+          badge: 'bg-emerald-500/28 text-emerald-100 border-emerald-400/40',
+          bar: 'bg-emerald-400',
+          Icon: Sparkles,
+        };
+    }
+  };
+
   return (
     <aside
       ref={panelRef}
@@ -735,148 +804,206 @@ export function ChatOverlay({
                 : `top-0 right-0 ${
                     osdVisible ? 'bottom-24 rounded-tl-xl' : 'bottom-0'
                   } rounded-l-xl border-r-0 transition-[bottom] duration-200`
-            } z-20 flex flex-col border ${overlayBorderClass} backdrop-blur-md overflow-hidden focus:outline-none`
+            } z-20 flex flex-col border ${overlayBorderClass} backdrop-blur-md overflow-clip focus:outline-none`
           : settings.mode === 'fullscreen-docked'
-            ? 'absolute top-0 right-0 bottom-0 z-20 h-full flex flex-col border-l border-white/10 bg-[#11151E] overflow-hidden'
-            : 'h-full flex flex-col border-l border-white/10 bg-[#11151E] overflow-hidden shrink-0'
+            ? 'absolute top-0 right-0 bottom-0 z-20 h-full flex flex-col border-l border-white/10 bg-[#11151E] overflow-clip'
+            : 'h-full flex flex-col border-l border-white/10 bg-[#11151E] overflow-clip shrink-0'
       }
       style={overlayPositionStyle}
     >
-      {/* Selected / Move & Resize Control Banner */}
-      {isOverlay && isEditingLayout && (
-        <div
-          data-testid="chat-layout-editor-bar"
-          className="px-3 py-2 bg-[#7C5CFF]/22 border-b border-[#7C5CFF]/50 space-y-1.5 shrink-0"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                data-testid="chat-layout-mode-move"
-                onClick={() => {
-                  setEditSubMode('move');
-                  panelRef.current?.focus({ preventScroll: true });
-                }}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold ${
-                  editSubMode === 'move'
-                    ? 'bg-[#7C5CFF] text-white'
-                    : 'bg-black/40 text-slate-200 hover:bg-black/60'
-                }`}
-              >
-                <Move className="w-3 h-3" aria-hidden="true" />
-                Move
-              </button>
-
-              <button
-                type="button"
-                data-testid="chat-layout-mode-resize"
-                onClick={() => {
-                  setEditSubMode('resize');
-                  panelRef.current?.focus({ preventScroll: true });
-                }}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold ${
-                  editSubMode === 'resize'
-                    ? 'bg-[#7C5CFF] text-white'
-                    : 'bg-black/40 text-slate-200 hover:bg-black/60'
-                }`}
-              >
-                <Maximize2 className="w-3 h-3" aria-hidden="true" />
-                Resize
-              </button>
-            </div>
-
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                data-testid="chat-layout-reset-btn"
-                onClick={() => {
-                  resetOverlayBox();
-                  panelRef.current?.focus({ preventScroll: true });
-                }}
-                title="Reset position & size"
-                aria-label="Reset chat overlay position and size"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-black/40 hover:bg-black/60 text-[11px] font-medium text-slate-200"
-              >
-                <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                Reset
-              </button>
-              <button
-                type="button"
-                data-testid="chat-layout-done-btn"
-                onClick={() => exitLayoutEdit(true)}
-                className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white"
-              >
-                Done
-              </button>
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-200">
-            <span className="truncate">
-              {editSubMode === 'move'
-                ? 'Arrows / D-Pad: Move · A / Enter: Resize · B: Done'
-                : 'Arrows / D-Pad: Resize · A / Enter: Move · B: Done'}
-            </span>
-            {displayBox && (
-              <span className="font-mono tabular-nums text-[10px] text-slate-300 shrink-0">
-                {Math.round(displayBox.widthPercent)}%×{Math.round(displayBox.heightPercent)}%
-              </span>
-            )}
-          </div>
-        </div>
-      )}
-
-      {isOverlay && !isEditingLayout && isOverlayFocused && (
-        <div
-          data-testid="chat-overlay-selected-banner"
-          className="px-3 py-1.5 bg-[#7C5CFF]/22 border-b border-[#7C5CFF]/40 text-[11px] font-medium text-white flex items-center justify-between gap-2 shrink-0"
-        >
-          <span className="truncate">
-            Chat Overlay Selected · Press A / Enter to Move &amp; Resize
-          </span>
-          <span className="font-mono text-[10px] text-slate-200 shrink-0">Down: Chat</span>
-        </div>
-      )}
-
-      {/* Clean Single-Line Header (also acts as drag handle while editing layout) */}
+      {/* Collapsible Sliding-Down Top Event & Overlay Control Banner (0px when idle so chat fills 100%) */}
       <div
-        onPointerDown={(e) => {
-          if (isEditingLayout) {
-            startPointerGesture(e, 'move');
-          }
-        }}
-        className={`shrink-0 flex items-center justify-between gap-3 px-4 py-3 border-b border-white/10 ${
-          isEditingLayout ? 'cursor-move' : ''
+        data-testid="chat-top-banner-shell"
+        data-banner-open={isTopBannerOpen ? 'true' : 'false'}
+        data-banner-kind={activeBannerKind}
+        aria-hidden={!isTopBannerOpen}
+        className={`shrink-0 grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          isTopBannerOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0 pointer-events-none'
         }`}
       >
-        <div className="min-w-0">
-          <div className="text-sm font-semibold text-white truncate">
-            #{channelName} Chat
-          </div>
-          <div className="flex items-center gap-1.5 text-xs text-slate-400 font-mono tabular-nums mt-0.5 whitespace-nowrap truncate">
-            <span className="shrink-0">BTTV · 7TV · FFZ ({bttvCount})</span>
-            <span aria-hidden="true">·</span>
-            <span
-              className={
-                ircState === 'connected'
-                  ? 'text-emerald-400 truncate'
-                  : 'text-slate-400 truncate'
-              }
+        <div className="overflow-hidden min-h-0">
+          {isOverlay && isEditingLayout ? (
+            <div
+              data-testid="chat-layout-editor-bar"
+              onPointerDown={(e) => {
+                if ((e.target as HTMLElement).closest('button')) return;
+                startPointerGesture(e, 'move');
+              }}
+              className="px-3 py-2.5 bg-[#7C5CFF]/24 border-b border-[#7C5CFF]/50 space-y-1.5 cursor-move"
             >
-              {ircLabel}
-            </span>
-            {clampChatDelaySeconds(settings.chatDelaySeconds) > 0 && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span
-                  data-testid="chat-delay-indicator"
-                  className="text-amber-300 shrink-0"
-                >
-                  {formatChatDelayLabel(clampChatDelaySeconds(settings.chatDelaySeconds))} delay
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="chat-layout-mode-move"
+                    onClick={() => {
+                      setEditSubMode('move');
+                      panelRef.current?.focus({ preventScroll: true });
+                    }}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold ${
+                      editSubMode === 'move'
+                        ? 'bg-[#7C5CFF] text-white'
+                        : 'bg-black/40 text-slate-200 hover:bg-black/60'
+                    }`}
+                  >
+                    <Move className="w-3 h-3" aria-hidden="true" />
+                    Move
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="chat-layout-mode-resize"
+                    onClick={() => {
+                      setEditSubMode('resize');
+                      panelRef.current?.focus({ preventScroll: true });
+                    }}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold ${
+                      editSubMode === 'resize'
+                        ? 'bg-[#7C5CFF] text-white'
+                        : 'bg-black/40 text-slate-200 hover:bg-black/60'
+                    }`}
+                  >
+                    <Maximize2 className="w-3 h-3" aria-hidden="true" />
+                    Resize
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="chat-layout-reset-btn"
+                    onClick={() => {
+                      resetOverlayBox();
+                      panelRef.current?.focus({ preventScroll: true });
+                    }}
+                    title="Reset position & size"
+                    aria-label="Reset chat overlay position and size"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-black/40 hover:bg-black/60 text-[11px] font-medium text-slate-200"
+                  >
+                    <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                    Reset
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="chat-layout-done-btn"
+                    onClick={() => exitLayoutEdit(true)}
+                    className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-200">
+                <span className="truncate">
+                  {editSubMode === 'move'
+                    ? 'Arrows / D-Pad: Move · A / Enter: Resize · B: Done'
+                    : 'Arrows / D-Pad: Resize · A / Enter: Move · B: Done'}
                 </span>
-              </>
-            )}
-          </div>
+                {displayBox && (
+                  <span className="font-mono tabular-nums text-[10px] text-slate-300 shrink-0">
+                    {Math.round(displayBox.widthPercent)}%×{Math.round(displayBox.heightPercent)}%
+                  </span>
+                )}
+              </div>
+            </div>
+          ) : isOverlay && isOverlayFocused ? (
+            <div
+              data-testid="chat-overlay-selected-banner"
+              className="px-3.5 py-2 bg-[#7C5CFF]/24 border-b border-[#7C5CFF]/45 text-[11px] font-medium text-white flex items-center justify-between gap-2"
+            >
+              <span className="truncate">
+                Chat Overlay Selected · Press A / Enter to Move &amp; Resize
+              </span>
+              <span className="font-mono text-[10px] text-slate-200 shrink-0">Down: Chat</span>
+            </div>
+          ) : renderedTopEvent ? (
+            (() => {
+              const style = eventBannerAccent(renderedTopEvent.kind);
+              const EventIcon = style.Icon;
+              const totalPollVotes = renderedTopEvent.pollChoices
+                ? renderedTopEvent.pollChoices.reduce((sum, c) => sum + Math.max(0, c.votes), 0)
+                : 0;
+              return (
+                <div
+                  data-testid="chat-event-banner"
+                  data-event-kind={renderedTopEvent.kind}
+                  className={`px-3.5 py-2.5 border-b backdrop-blur-md space-y-2 ${style.bg}`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-0.5 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-mono font-bold uppercase tracking-wider shrink-0 ${style.badge}`}
+                        >
+                          <EventIcon className="w-3 h-3" aria-hidden="true" />
+                          {renderedTopEvent.badgeText || renderedTopEvent.kind.replace('-', ' ')}
+                        </span>
+                      </div>
+                      <p className="text-xs font-semibold text-white leading-snug break-words">
+                        {renderedTopEvent.title}
+                      </p>
+                      {renderedTopEvent.subtitle && (
+                        <p className="text-[11px] text-slate-200/90 leading-snug break-words line-clamp-2">
+                          {renderedTopEvent.subtitle}
+                        </p>
+                      )}
+                    </div>
+
+                    {onDismissTopEvent && (
+                      <button
+                        type="button"
+                        data-testid="chat-event-dismiss-btn"
+                        onClick={() => onDismissTopEvent(renderedTopEvent.id)}
+                        aria-label="Dismiss chat banner"
+                        className="p-1 rounded text-slate-300 hover:text-white hover:bg-black/30 shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+
+                  {typeof renderedTopEvent.progressPercent === 'number' && (
+                    <div className="h-1.5 w-full rounded-full bg-black/40 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-[width] duration-500 ${style.bar}`}
+                        style={{
+                          width: `${Math.max(4, Math.min(100, renderedTopEvent.progressPercent))}%`,
+                        }}
+                      />
+                    </div>
+                  )}
+
+                  {renderedTopEvent.pollChoices && renderedTopEvent.pollChoices.length > 0 && (
+                    <div className="space-y-1">
+                      {renderedTopEvent.pollChoices.slice(0, 4).map((choice) => {
+                        const pct =
+                          totalPollVotes > 0
+                            ? Math.round((Math.max(0, choice.votes) / totalPollVotes) * 100)
+                            : 0;
+                        return (
+                          <div key={choice.id} className="space-y-0.5">
+                            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-100">
+                              <span className="truncate">{choice.title}</span>
+                              <span className="font-mono tabular-nums text-[10px] text-slate-300 shrink-0">
+                                {pct}%
+                              </span>
+                            </div>
+                            <div className="h-1 w-full rounded-full bg-black/40 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full transition-[width] duration-300 ${style.bar}`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()
+          ) : null}
         </div>
       </div>
 
@@ -921,7 +1048,7 @@ export function ChatOverlay({
             }
           }}
           data-testid="chat-message-list"
-          className={`flex-1 min-h-0 overflow-y-auto tv-scroll [overflow-anchor:none] px-4 py-3 ${
+          className={`flex-1 min-h-0 overflow-y-auto overscroll-contain tv-scroll [overflow-anchor:none] px-4 py-3 ${
             isEditingLayout ? 'cursor-move' : ''
           }`}
         >
@@ -1071,6 +1198,16 @@ export function ChatOverlay({
           placeholder="type in chat"
           className="tv-focusable flex-1 min-w-0 bg-white/5 border border-white/10 rounded-lg px-2.5 py-2 text-sm text-white placeholder:text-slate-400 focus:border-[#7C5CFF]"
         />
+
+        {activeDelaySec > 0 && (
+          <span
+            data-testid="chat-delay-indicator"
+            title={`Chat delayed by ${formatChatDelayLabel(activeDelaySec)}`}
+            className="font-mono tabular-nums text-[10px] text-amber-300 shrink-0 px-1.5 py-1 rounded bg-amber-500/15 border border-amber-400/25"
+          >
+            {formatChatDelayLabel(activeDelaySec)}
+          </span>
+        )}
 
         <button
           type="submit"

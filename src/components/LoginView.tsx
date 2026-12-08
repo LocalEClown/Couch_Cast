@@ -387,7 +387,7 @@ export function LoginView({
                 <span>
                   Follow Sync:{' '}
                   <strong className="text-slate-200 font-medium">
-                    {authSession.mode === 'oauth' ? 'Twitch Account (Memory Only)' : '100% Local Only'}
+                    {authSession.mode === 'oauth' ? 'Twitch Account (Saved Locally)' : '100% Local Only'}
                   </strong>
                 </span>
                 <span aria-hidden="true">·</span>
