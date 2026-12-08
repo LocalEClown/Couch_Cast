@@ -7,7 +7,7 @@ import {
   sanitizeGamepadBindings,
 } from './gamepadBindings.ts';
 
-test('sanitizeGamepadBindings validates valid indices, preserves nulls, and rejects garbage', () => {
+test('sanitizeGamepadBindings validates valid indices, mappingProfile, preserves nulls, and rejects garbage', () => {
   const clean = sanitizeGamepadBindings({
     buttons: {
       bumperLeft: 6,
@@ -18,6 +18,7 @@ test('sanitizeGamepadBindings validates valid indices, preserves nulls, and reje
       back: 'invalid',
     },
     enableRightStickScroll: false,
+    mappingProfile: 'linux-hid',
   });
 
   assert.equal(clean.buttons.bumperLeft, 6);
@@ -27,10 +28,15 @@ test('sanitizeGamepadBindings validates valid indices, preserves nulls, and reje
   assert.equal(clean.buttons.confirm, 0);
   assert.equal(clean.buttons.back, 1);
   assert.equal(clean.enableRightStickScroll, false);
+  assert.equal(clean.mappingProfile, 'linux-hid');
+
+  const fallback = sanitizeGamepadBindings({ mappingProfile: 'bogus-layout' });
+  assert.equal(fallback.mappingProfile, 'auto');
 });
 
 test('assignGamepadBinding deduplicates conflicting button assignments cleanly', () => {
   const defaults = getDefaultGamepadBindings();
+  assert.equal(defaults.mappingProfile, 'auto');
   const updated = assignGamepadBinding(defaults, 'playPause', 4);
   assert.equal(updated.buttons.playPause, 4);
   assert.equal(updated.buttons.bumperLeft, null);

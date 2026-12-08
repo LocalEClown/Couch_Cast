@@ -149,3 +149,127 @@ export function stripTwitchAdSlateSegments(playlistText: string): string {
 
   return `${output.join('\n')}\n`;
 }
+
+/**
+ * Optimizes a live Twitch HLS variant playlist for true low-latency playback
+ * (matching Twitch's browser player ~2-3s glass-to-glass latency):
+ *
+ * 1. Normalizes `#EXT-X-TARGETDURATION` to match the actual max `#EXTINF`
+ *    segment duration (typically 2s instead of Twitch's inflated 6s header),
+ *    so HLS.js refreshes the variant playlist every ~1-2s instead of every 6s.
+ * 2. Promotes the first `#EXT-X-TWITCH-PREFETCH:` segment into a standard live
+ *    `#EXTINF` media segment with an extrapolated `#EXT-X-PROGRAM-DATE-TIME`.
+ *    Twitch's first prefetch segment is already mostly encoded (~0.5s remaining)
+ *    and becomes the exact next `#EXT-X-MEDIA-SEQUENCE` segment on the following
+ *    refresh, cutting ~2-3s off live latency without stalling MSE decoding.
+ *
+ * Safety invariants:
+ * - Never lowers `#EXT-X-TARGETDURATION` below `Math.ceil(maxExtinfDuration)` (RFC 8216).
+ * - Skips optimization if the playlist contains stitched ad markers or has no live segments.
+ * - Never promotes duplicate or ad segment URLs.
+ */
+export function optimizeTwitchLowLatencyPlaylist(playlistText: string): string {
+  if (!playlistText || !playlistText.includes('#EXTM3U')) {
+    return playlistText;
+  }
+
+  if (playlistHasStitchedAd(playlistText)) {
+    return playlistText;
+  }
+
+  const lines = playlistText.split(/\r?\n/);
+  let maxExtinfDuration = 0;
+  let lastExtinfDuration = 2.0;
+  let lastProgramDateTimeMs: number | null = null;
+  let hasLiveSegments = false;
+  const existingSegmentUrls = new Set<string>();
+  const prefetchUrls: string[] = [];
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+
+    if (trimmed.startsWith('#EXTINF:')) {
+      const match = /^#EXTINF:([0-9]+(?:\.[0-9]+)?)/i.exec(trimmed);
+      if (match) {
+        const dur = Number.parseFloat(match[1]);
+        if (Number.isFinite(dur) && dur > 0) {
+          lastExtinfDuration = dur;
+          if (dur > maxExtinfDuration) {
+            maxExtinfDuration = dur;
+          }
+        }
+      }
+      continue;
+    }
+
+    if (trimmed.startsWith('#EXT-X-PROGRAM-DATE-TIME:')) {
+      const iso = trimmed.slice('#EXT-X-PROGRAM-DATE-TIME:'.length).trim();
+      const parsed = Date.parse(iso);
+      if (Number.isFinite(parsed)) {
+        lastProgramDateTimeMs = parsed;
+      }
+      continue;
+    }
+
+    if (trimmed.startsWith('#EXT-X-TWITCH-PREFETCH:')) {
+      const url = trimmed.slice('#EXT-X-TWITCH-PREFETCH:'.length).trim();
+      if (url.startsWith('https://') && !AD_SEGMENT_URL_RE.test(url)) {
+        prefetchUrls.push(url);
+      }
+      continue;
+    }
+
+    if (!trimmed.startsWith('#')) {
+      hasLiveSegments = true;
+      existingSegmentUrls.add(trimmed);
+    }
+  }
+
+  if (!hasLiveSegments || maxExtinfDuration <= 0) {
+    return playlistText;
+  }
+
+  const normalizedTargetDuration = Math.max(2, Math.ceil(maxExtinfDuration));
+  const output: string[] = [];
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+
+    if (trimmed.startsWith('#EXT-X-TWITCH-PREFETCH:')) {
+      // Handled explicitly below so HLS.js only sees clean standard HLS segments
+      continue;
+    }
+
+    if (trimmed.startsWith('#EXT-X-TARGETDURATION:')) {
+      const currentVal = Number.parseInt(
+        trimmed.slice('#EXT-X-TARGETDURATION:'.length).trim(),
+        10
+      );
+      if (Number.isFinite(currentVal) && currentVal > normalizedTargetDuration) {
+        output.push(`#EXT-X-TARGETDURATION:${normalizedTargetDuration}`);
+        continue;
+      }
+    }
+
+    output.push(line);
+  }
+
+  // Promote at most the first in-flight prefetch segment (Prefetch 0)
+  const firstPrefetch = prefetchUrls.find((url) => !existingSegmentUrls.has(url));
+  if (firstPrefetch) {
+    if (lastProgramDateTimeMs !== null) {
+      const nextPdt = new Date(
+        lastProgramDateTimeMs + Math.round(lastExtinfDuration * 1000)
+      ).toISOString();
+      output.push(`#EXT-X-PROGRAM-DATE-TIME:${nextPdt}`);
+    }
+    output.push(`#EXTINF:${lastExtinfDuration.toFixed(3)},live`);
+    output.push(firstPrefetch);
+  }
+
+  return `${output.join('\n')}\n`;
+}
+

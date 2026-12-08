@@ -12,9 +12,57 @@ export type GamepadBindableAction =
   | 'scrollUp'
   | 'scrollDown';
 
+export type GamepadMappingProfile =
+  | 'auto'
+  | 'standard'
+  | 'linux-hid'
+  | 'linux-xpad'
+  | 'playstation-raw'
+  | 'nintendo-raw';
+
+export type ResolvedGamepadMappingProfile = Exclude<GamepadMappingProfile, 'auto'>;
+
 export interface GamepadBindingsConfig {
   buttons: Record<GamepadBindableAction, number | null>;
   enableRightStickScroll: boolean;
+  mappingProfile?: GamepadMappingProfile;
+}
+
+export const GAMEPAD_MAPPING_PROFILE_OPTIONS: ReadonlyArray<{
+  value: GamepadMappingProfile;
+  label: string;
+}> = [
+  { value: 'auto', label: 'Auto-Detect (Recommended)' },
+  { value: 'standard', label: 'Standard (W3C / Steam Input)' },
+  { value: 'linux-hid', label: 'Linux Bluetooth / HID (Xbox / 8BitDo)' },
+  { value: 'linux-xpad', label: 'Linux Wired USB (xpad 11-btn)' },
+  { value: 'playstation-raw', label: 'PlayStation Raw (DualShock / DualSense)' },
+  { value: 'nintendo-raw', label: 'Nintendo Raw (Switch Pro / Joy-Con)' },
+];
+
+const VALID_MAPPING_PROFILES = new Set<GamepadMappingProfile>(
+  GAMEPAD_MAPPING_PROFILE_OPTIONS.map((o) => o.value)
+);
+
+export function formatGamepadMappingProfileLabel(
+  profile: GamepadMappingProfile | null | undefined
+): string {
+  switch (profile) {
+    case 'standard':
+      return 'Standard (W3C)';
+    case 'linux-hid':
+      return 'Linux Bluetooth / HID';
+    case 'linux-xpad':
+      return 'Linux Wired USB (xpad)';
+    case 'playstation-raw':
+      return 'PlayStation Raw';
+    case 'nintendo-raw':
+      return 'Nintendo Raw';
+    case 'auto':
+      return 'Auto-Detect';
+    default:
+      return 'Auto-Detect';
+  }
 }
 
 export interface GamepadBindingDescriptor {
@@ -115,6 +163,7 @@ export const DEFAULT_GAMEPAD_BINDINGS: GamepadBindingsConfig = {
     scrollDown: null,
   },
   enableRightStickScroll: true,
+  mappingProfile: 'auto',
 };
 
 export const COMMON_GAMEPAD_BUTTON_OPTIONS: ReadonlyArray<{ index: number; label: string }> = [
@@ -151,6 +200,7 @@ const SHORT_BUTTON_NAMES: Record<number, string> = {
   14: 'D-Pad Left',
   15: 'D-Pad Right',
   16: 'Guide / Home',
+  17: 'Share / Capture',
 };
 
 export function formatGamepadButtonLabel(buttonIndex: number | null | undefined): string {
@@ -164,6 +214,7 @@ export function getDefaultGamepadBindings(): GamepadBindingsConfig {
   return {
     buttons: { ...DEFAULT_GAMEPAD_BINDINGS.buttons },
     enableRightStickScroll: DEFAULT_GAMEPAD_BINDINGS.enableRightStickScroll,
+    mappingProfile: 'auto',
   };
 }
 
@@ -191,12 +242,19 @@ export function sanitizeGamepadBindings(raw: unknown): GamepadBindingsConfig {
     }
   }
 
+  const rawProfile = rec.mappingProfile;
+  const mappingProfile: GamepadMappingProfile =
+    typeof rawProfile === 'string' && VALID_MAPPING_PROFILES.has(rawProfile as GamepadMappingProfile)
+      ? (rawProfile as GamepadMappingProfile)
+      : 'auto';
+
   return {
     buttons,
     enableRightStickScroll:
       typeof rec.enableRightStickScroll === 'boolean'
         ? rec.enableRightStickScroll
         : defaults.enableRightStickScroll,
+    mappingProfile,
   };
 }
 

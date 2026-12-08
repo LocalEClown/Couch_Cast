@@ -27,7 +27,10 @@ import type {
   FlatpakManifestFile,
 } from '../types/twitch.ts';
 import type { TwitchBadgeDef } from '../utils/twitchBadges.ts';
-import { stripTwitchAdSlateSegments } from '../utils/twitchHlsFilter.ts';
+import {
+  optimizeTwitchLowLatencyPlaylist,
+  stripTwitchAdSlateSegments,
+} from '../utils/twitchHlsFilter.ts';
 import { createUpdateManager, UpdateManagerError } from './updateManager.ts';
 import {
   clearUserPreferences,
@@ -686,7 +689,10 @@ async function requestTwitchPlaybackToken(
   return { value: token.value, signature: token.signature };
 }
 
-async function fetchTwitchHlsPlaylist(login: string): Promise<TwitchHlsResult> {
+async function fetchTwitchHlsPlaylist(
+  login: string,
+  lowLatency = true
+): Promise<TwitchHlsResult> {
   const cleanLogin = login.toLowerCase();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
@@ -703,7 +709,7 @@ async function fetchTwitchHlsPlaylist(login: string): Promise<TwitchHlsResult> {
       const randomP = Math.floor(100000 + Math.random() * 899999);
       const usherUrl =
         `https://usher.ttvnw.net/api/channel/hls/${encodeURIComponent(cleanLogin)}.m3u8` +
-        `?allow_source=true&allow_audio_only=true&fast_bread=true&adblock=true&platform=web` +
+        `?allow_source=true&allow_audio_only=true&fast_bread=${lowLatency ? 'true' : 'false'}&adblock=true&platform=web` +
         `&player_type=${encodeURIComponent(playerType)}&p=${randomP}` +
         `&player_backend=mediaplayer&playlist_include_framerate=true` +
         `&sig=${encodeURIComponent(token.signature)}&token=${encodeURIComponent(token.value)}`;
@@ -727,9 +733,10 @@ async function fetchTwitchHlsPlaylist(login: string): Promise<TwitchHlsResult> {
         continue;
       }
 
+      const llSuffix = lowLatency ? '&ll=1' : '&ll=0';
       const playlist = rawPlaylist.replace(
         /https:\/\/[a-z0-9-]+\.playlist\.ttvnw\.net\/[^\s"']+/gi,
-        (variantUrl) => `/api/twitch/variant?u=${encodeURIComponent(variantUrl)}`
+        (variantUrl) => `/api/twitch/variant?u=${encodeURIComponent(variantUrl)}${llSuffix}`
       );
 
       return { status: 'ok', playlist };
@@ -2574,7 +2581,8 @@ export function createApiApp(options: CreateApiAppOptions): express.Express {
     }
 
     try {
-      const result = await fetchTwitchHlsPlaylist(login);
+      const lowLatency = req.query.low_latency !== '0';
+      const result = await fetchTwitchHlsPlaylist(login, lowLatency);
       if (result.status === 'offline') {
         res.status(404).json({ error: result.error, offline: true });
         return;
@@ -2634,7 +2642,9 @@ export function createApiApp(options: CreateApiAppOptions): express.Express {
       }
 
       const rawBody = await upstream.text();
-      const body = stripTwitchAdSlateSegments(rawBody);
+      const stripped = stripTwitchAdSlateSegments(rawBody);
+      const lowLatency = req.query.ll === '1';
+      const body = lowLatency ? optimizeTwitchLowLatencyPlaylist(stripped) : stripped;
       res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
       res.send(body);

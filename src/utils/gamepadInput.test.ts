@@ -203,5 +203,69 @@ describe('gamepadInput', () => {
     assert.equal(state.scrollDeltaY, 0);
     assert.deepEqual(state.pressedButtonIndices, [7]);
   });
+
+  it('auto-detects and remaps Linux Bluetooth Xbox / 8BitDo HID controllers so X, Y, LB, RB, Menu, and L3/R3/Guide map accurately', () => {
+    const makePad = (pressedRawIndices: number[]) => {
+      const buttons = Array.from({ length: 16 }, (_, idx) => ({
+        pressed: pressedRawIndices.includes(idx),
+        value: pressedRawIndices.includes(idx) ? 1 : 0,
+      }));
+      return {
+        index: 0,
+        id: 'Xbox Wireless Controller (Vendor: 045e Product: 0b13)',
+        mapping: '',
+        axes: [0, 0, 0, 0, -1, -1, 0, 0],
+        buttons,
+      };
+    };
+
+    // Physical X is raw index 3 -> must trigger actionX (normalized 2), NOT actionY!
+    const xState = extractAggregatedGamepadState([makePad([3])], new Map());
+    assert.equal(xState.activeProfile, 'linux-hid');
+    assert.equal(xState.buttons.actionX, true);
+    assert.equal(xState.buttons.actionY, false);
+    assert.deepEqual(xState.pressedButtonIndices, [2]);
+
+    // Physical Y is raw index 4 -> must trigger actionY (normalized 3), NOT bumperLeft!
+    const yState = extractAggregatedGamepadState([makePad([4])], new Map());
+    assert.equal(yState.buttons.actionY, true);
+    assert.equal(yState.buttons.bumperLeft, false);
+    assert.deepEqual(yState.pressedButtonIndices, [3]);
+
+    // Physical LB is raw index 6, RB is raw index 7, Menu is raw index 11
+    const shoulderMenuState = extractAggregatedGamepadState([makePad([6, 7, 11])], new Map());
+    assert.equal(shoulderMenuState.buttons.bumperLeft, true);
+    assert.equal(shoulderMenuState.buttons.bumperRight, true);
+    assert.equal(shoulderMenuState.buttons.menu, true);
+
+    // Raw buttons 12..15 (Guide, L3, R3, Share) MUST NOT trigger D-Pad directions!
+    const stickClickState = extractAggregatedGamepadState([makePad([12, 13, 14, 15])], new Map());
+    assert.equal(stickClickState.directions.ArrowUp, false);
+    assert.equal(stickClickState.directions.ArrowDown, false);
+    assert.equal(stickClickState.directions.ArrowLeft, false);
+    assert.equal(stickClickState.directions.ArrowRight, false);
+    assert.deepEqual(stickClickState.pressedButtonIndices, [10, 11, 16, 17]);
+  });
+
+  it('auto-detects Linux wired 11-button xpad and raw PlayStation layouts', () => {
+    const xpadButtons = Array.from({ length: 11 }, () => ({ pressed: false, value: 0 }));
+    xpadButtons[7] = { pressed: true, value: 1 }; // Start/Menu on 11-btn xpad
+    const xpadState = extractAggregatedGamepadState(
+      [{ index: 0, id: 'Microsoft X-Box 360 pad', mapping: '', axes: [0, 0, -1, 0, 0, -1, 0, 0], buttons: xpadButtons }],
+      new Map()
+    );
+    assert.equal(xpadState.activeProfile, 'linux-xpad');
+    assert.equal(xpadState.buttons.menu, true);
+
+    const psButtons = Array.from({ length: 13 }, () => ({ pressed: false, value: 0 }));
+    psButtons[2] = { pressed: true, value: 1 }; // Triangle on raw DualSense -> standard Y (3)
+    const psState = extractAggregatedGamepadState(
+      [{ index: 0, id: 'Sony Interactive Entertainment DualSense (054c:0ce6)', mapping: '', axes: [0, 0, 0, -1, -1, 0], buttons: psButtons }],
+      new Map()
+    );
+    assert.equal(psState.activeProfile, 'playstation-raw');
+    assert.equal(psState.buttons.actionY, true);
+    assert.equal(psState.buttons.actionX, false);
+  });
 });
 

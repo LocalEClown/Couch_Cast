@@ -211,6 +211,7 @@ export function HlsVideoPlayer({
               ? {
                   enableWorker: true,
                   lowLatencyMode: false,
+                  autoStartLoad: false,
                   backBufferLength: 30,
                   maxBufferLength: 30,
                   maxMaxBufferLength: 60,
@@ -219,23 +220,29 @@ export function HlsVideoPlayer({
                 ? {
                     enableWorker: true,
                     lowLatencyMode: true,
-                    backBufferLength: 10,
-                    maxBufferLength: 8,
-                    maxMaxBufferLength: 16,
-                    liveSyncDurationCount: 1.5,
-                    liveMaxLatencyDurationCount: 3,
-                    maxLiveSyncPlaybackRate: 1.5,
+                    autoStartLoad: false,
+                    backBufferLength: 6,
+                    maxBufferLength: 6,
+                    maxMaxBufferLength: 12,
+                    // Use explicit seconds instead of *Count so Twitch's inflated TARGETDURATION
+                    // never multiplies target latency to 9-18s behind live.
+                    liveSyncDuration: 1.8,
+                    liveMaxLatencyDuration: 4.0,
+                    maxLiveSyncPlaybackRate: 1.25,
+                    liveDurationInfinity: true,
                     highBufferWatchdogPeriod: 1,
                   }
                 : {
                     enableWorker: true,
                     lowLatencyMode: false,
+                    autoStartLoad: false,
                     backBufferLength: 20,
                     maxBufferLength: 24,
                     maxMaxBufferLength: 45,
-                    liveSyncDurationCount: 3,
-                    liveMaxLatencyDurationCount: 6,
+                    liveSyncDuration: 6.0,
+                    liveMaxLatencyDuration: 12.0,
                     maxLiveSyncPlaybackRate: 1.15,
+                    liveDurationInfinity: true,
                   }
           );
           hlsRef.current = hls;
@@ -247,13 +254,18 @@ export function HlsVideoPlayer({
             try {
               const targetIdx = selectHlsLevelForQuality(data.levels, qualityRef.current);
               hls.currentLevel = targetIdx;
-              const chosen = targetIdx >= 0 ? data.levels[targetIdx] : data.levels[data.levels.length - 1];
+              hls.nextLevel = targetIdx;
+              hls.loadLevel = targetIdx;
+              hls.startLoad(vodId ? 0 : -1);
+              const chosen =
+                targetIdx >= 0 ? data.levels[targetIdx] : data.levels[data.levels.length - 1];
               if (chosen?.height) {
                 const fps = chosen.frameRate ? Math.round(chosen.frameRate) : 60;
                 callbacksRef.current.onResolutionDetected?.(`${chosen.height}p${fps}`);
               }
             } catch (error: unknown) {
               logOperationError('hls.selectLevel', error, { channelLogin });
+              hls.startLoad(vodId ? 0 : -1);
             }
             void startPlayback();
           });
@@ -266,7 +278,7 @@ export function HlsVideoPlayer({
                 typeof livePos === 'number' &&
                 Number.isFinite(livePos) &&
                 livePos > 0 &&
-                Math.abs(video.currentTime - livePos) > 1.2
+                Math.abs(video.currentTime - livePos) > 0.75
               ) {
                 video.currentTime = livePos;
               }

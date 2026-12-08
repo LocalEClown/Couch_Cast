@@ -3,6 +3,8 @@ import {
   DEFAULT_GAMEPAD_BINDINGS,
   type GamepadBindableAction,
   type GamepadBindingsConfig,
+  type GamepadMappingProfile,
+  type ResolvedGamepadMappingProfile,
 } from './gamepadBindings';
 
 export type GamepadAction = SpatialDirection | GamepadBindableAction;
@@ -22,6 +24,7 @@ export interface GamepadLike {
 
 export interface AggregatedGamepadState {
   activeName: string | null;
+  activeProfile: ResolvedGamepadMappingProfile | null;
   directions: {
     ArrowUp: boolean;
     ArrowDown: boolean;
@@ -29,7 +32,7 @@ export interface AggregatedGamepadState {
     ArrowRight: boolean;
   };
   buttons: Record<GamepadBindableAction, boolean>;
-  /** All currently pressed raw button indices across active gamepads (used for live keybind capture) */
+  /** All currently pressed normalized button indices across active gamepads (used for live keybind capture) */
   pressedButtonIndices: number[];
   scrollDeltaY: number;
 }
@@ -52,6 +55,150 @@ export function createGamepadAxisCalibrationState(): GamepadAxisCalibrationState
     observedAxesByPad: new Map<number, Set<number>>(),
     triggerAxesByPad: new Map<number, Set<number>>(),
   };
+}
+
+/**
+ * Resolves the button layout profile for a connected controller.
+ *
+ * On Linux (Fedora / Flatpak / Electron / Chromium), Bluetooth Xbox Wireless Controllers
+ * (045e:02e0 / 02fd / 0b13 / 0b20 / 0b22), 8BitDo controllers (2dc8:*), and generic Android-HID
+ * pads often report `mapping: ""` with raw kernel `BTN_GAMEPAD` indices containing unused gaps
+ * at index 2 (`BTN_C`) and index 5 (`BTN_Z`), shifting X -> 3, Y -> 4, LB -> 6, RB -> 7,
+ * View -> 10, Menu -> 11, Guide -> 12, L3 -> 13, R3 -> 14.
+ */
+export function detectGamepadMappingProfile(
+  pad: GamepadLike,
+  preferredProfile: GamepadMappingProfile = 'auto'
+): ResolvedGamepadMappingProfile {
+  if (preferredProfile !== 'auto') {
+    return preferredProfile;
+  }
+
+  if (pad.mapping === 'standard') {
+    return 'standard';
+  }
+
+  const id = (pad.id || '').toLowerCase();
+  const btnCount = pad.buttons?.length ?? 0;
+
+  if (/054c|sony|dualsense|dualshock|playstation/i.test(id)) {
+    return 'playstation-raw';
+  }
+
+  if (/057e|nintendo|pro controller|joy-con/i.test(id)) {
+    return 'nintendo-raw';
+  }
+
+  if (btnCount === 11) {
+    return 'linux-xpad';
+  }
+
+  if (
+    btnCount >= 14 ||
+    (/xbox|045e|8bitdo|2dc8|stadia|18d1|luna|0171/i.test(id) && btnCount >= 12)
+  ) {
+    return 'linux-hid';
+  }
+
+  return 'standard';
+}
+
+/**
+ * Raw -> Standard W3C index lookup tables for non-standard Linux evdev/HID controllers.
+ * Maps each W3C Standard button index (0..17) to the raw `pad.buttons[rawIdx]` index.
+ * Indices 12..15 (D-Pad) are intentionally left unmapped (`undefined`) on non-standard pads
+ * because Linux raw drivers report D-Pad on `axes[6]/axes[7]` or `axes[9]`, while raw
+ * buttons 12..15 are Guide/L3/R3/Share.
+ */
+const STANDARD_TO_RAW_MAP: Record<
+  Exclude<ResolvedGamepadMappingProfile, 'standard'>,
+  Partial<Record<number, number>>
+> = {
+  // Linux hid-generic / hid-microsoft / Bluetooth Xbox / 8BitDo (BTN_C=2 & BTN_Z=5 gaps)
+  'linux-hid': {
+    0: 0, // A / South
+    1: 1, // B / East
+    2: 3, // X / West (raw 3 -> fixes X appearing as Y)
+    3: 4, // Y / North (raw 4 -> fixes Y appearing as LB)
+    4: 6, // LB / L1
+    5: 7, // RB / R1
+    6: 8, // LT / L2
+    7: 9, // RT / R2
+    8: 10, // View / Back / Select
+    9: 11, // Menu / Start
+    10: 13, // L3
+    11: 14, // R3
+    16: 12, // Guide / Xbox / Home
+    17: 15, // Share / Capture
+  },
+  // Linux wired USB xpad (11 buttons, no BTN_C/BTN_Z gaps)
+  'linux-xpad': {
+    0: 0, // A
+    1: 1, // B
+    2: 2, // X
+    3: 3, // Y
+    4: 4, // LB
+    5: 5, // RB
+    8: 6, // View / Back
+    9: 7, // Menu / Start
+    10: 9, // L3
+    11: 10, // R3
+    16: 8, // Guide
+  },
+  // Linux raw DualShock 4 / DualSense (Square & Triangle swapped vs W3C, PS=10, L3=11, R3=12)
+  'playstation-raw': {
+    0: 0, // Cross
+    1: 1, // Circle
+    2: 3, // Square
+    3: 2, // Triangle
+    4: 4, // L1
+    5: 5, // R1
+    6: 6, // L2
+    7: 7, // R2
+    8: 8, // Share / Create
+    9: 9, // Options
+    10: 11, // L3
+    11: 12, // R3
+    16: 10, // PS
+    17: 13, // Touchpad / Mute
+  },
+  // Linux raw Nintendo Switch Pro / Joy-Con
+  'nintendo-raw': {
+    0: 1, // A (Confirm)
+    1: 0, // B (Back)
+    2: 3, // X
+    3: 2, // Y
+    4: 4, // L
+    5: 5, // R
+    6: 6, // ZL
+    7: 7, // ZR
+    8: 8, // Minus
+    9: 9, // Plus
+    10: 11, // L3
+    11: 12, // R3
+    16: 10, // Home
+    17: 13, // Capture
+  },
+};
+
+export function normalizeGamepadButtons(
+  pad: GamepadLike,
+  profile: ResolvedGamepadMappingProfile
+): ReadonlyArray<GamepadButtonLike | null | undefined> {
+  const rawButtons = pad.buttons ?? [];
+  if (profile === 'standard') {
+    return rawButtons;
+  }
+
+  const table = STANDARD_TO_RAW_MAP[profile];
+  const normalized: Array<GamepadButtonLike | undefined> = new Array(18);
+  for (const [stdKey, rawIdx] of Object.entries(table)) {
+    const stdIdx = Number(stdKey);
+    if (typeof rawIdx === 'number' && rawIdx >= 0 && rawIdx < rawButtons.length) {
+      normalized[stdIdx] = rawButtons[rawIdx] ?? undefined;
+    }
+  }
+  return normalized;
 }
 
 function isButtonDown(btn: GamepadButtonLike | null | undefined): boolean {
@@ -137,6 +284,7 @@ export function extractAggregatedGamepadState(
 
   const state: AggregatedGamepadState = {
     activeName: null,
+    activeProfile: null,
     directions: {
       ArrowUp: false,
       ArrowDown: false,
@@ -161,12 +309,17 @@ export function extractAggregatedGamepadState(
     scrollDeltaY: 0,
   };
 
+  const preferredProfile = bindings.mappingProfile ?? 'auto';
+
   for (let i = 0; i < pads.length; i += 1) {
     const pad = pads[i];
     if (!pad) continue;
 
+    const resolvedProfile = detectGamepadMappingProfile(pad, preferredProfile);
+
     if (!state.activeName) {
       state.activeName = pad.id || 'Game Controller';
+      state.activeProfile = resolvedProfile;
     }
 
     const padKey = typeof pad.index === 'number' ? pad.index : i;
@@ -187,7 +340,7 @@ export function extractAggregatedGamepadState(
     }
 
     const axes = pad.axes ?? [];
-    const buttons = pad.buttons ?? [];
+    const buttons = normalizeGamepadButtons(pad, resolvedProfile);
     const triggerBtnActive = isAnyTriggerButtonActive(buttons);
 
     // Calibrate axes safely:
@@ -219,7 +372,7 @@ export function extractAggregatedGamepadState(
     const lx = axes[0] ?? 0;
     const ly = axes[1] ?? 0;
 
-    // 1. Standard W3C D-Pad buttons (12..15)
+    // 1. Standard W3C D-Pad buttons (12..15) — only active on 'standard' profile so Guide/L3/R3 never misfire
     const dpadBtnUp = isButtonDown(buttons[12]);
     const dpadBtnDown = isButtonDown(buttons[13]);
     const dpadBtnLeft = isButtonDown(buttons[14]);

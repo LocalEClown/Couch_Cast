@@ -46,10 +46,14 @@ import {
   assignGamepadBinding,
   COMMON_GAMEPAD_BUTTON_OPTIONS,
   formatGamepadButtonLabel,
+  formatGamepadMappingProfileLabel,
   GAMEPAD_BINDING_DESCRIPTORS,
+  GAMEPAD_MAPPING_PROFILE_OPTIONS,
   getDefaultGamepadBindings,
   type GamepadBindableAction,
   type GamepadBindingsConfig,
+  type GamepadMappingProfile,
+  type ResolvedGamepadMappingProfile,
 } from '../utils/gamepadBindings';
 
 interface SettingsViewProps {
@@ -59,6 +63,7 @@ interface SettingsViewProps {
   sidebarSettings: SidebarSettings;
   gamepadBindings: GamepadBindingsConfig;
   connectedGamepad: string | null;
+  detectedGamepadProfile?: ResolvedGamepadMappingProfile | null;
   capturingAction: GamepadBindableAction | null;
   hiddenLogins?: string[];
   updateStatus: AppUpdateStatus | null;
@@ -124,6 +129,7 @@ export function SettingsView({
   sidebarSettings,
   gamepadBindings,
   connectedGamepad,
+  detectedGamepadProfile = null,
   capturingAction,
   hiddenLogins = [],
   updateStatus,
@@ -930,7 +936,9 @@ export function SettingsView({
                     <p className="text-xs text-slate-400">
                       {capturingAction
                         ? 'Listening — press any button on your controller to bind it (or Escape to cancel).'
-                        : 'Press any button on your controller to connect, or choose buttons from the list below.'}
+                        : connectedGamepad && detectedGamepadProfile
+                          ? `Active layout: ${formatGamepadMappingProfileLabel(detectedGamepadProfile)}. Press any button to rebind below.`
+                          : 'Press any button on your controller to connect, or choose buttons from the list below.'}
                     </p>
                   </div>
 
@@ -977,6 +985,40 @@ export function SettingsView({
                       </button>
                     </div>
                   </div>
+                </div>
+
+                {/* Controller Hardware Layout Profile */}
+                <div className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5 min-w-0">
+                    <label
+                      htmlFor="controller-mapping-profile-select"
+                      className="block text-sm font-medium text-slate-100"
+                    >
+                      Controller Button Layout
+                    </label>
+                    <p className="text-xs text-slate-400">
+                      Auto-detect fixes Linux Bluetooth Xbox &amp; 8BitDo button shifts (X/Y/LB/RB). Override here if needed.
+                    </p>
+                  </div>
+                  <select
+                    id="controller-mapping-profile-select"
+                    data-testid="controller-mapping-profile-select"
+                    value={gamepadBindings.mappingProfile ?? 'auto'}
+                    onChange={(e) => {
+                      onSetCapturingAction(null);
+                      onUpdateGamepadBindings({
+                        ...gamepadBindings,
+                        mappingProfile: e.target.value as GamepadMappingProfile,
+                      });
+                    }}
+                    className="tv-focusable rounded-lg bg-[#0B0E14] border border-white/12 px-3 py-1.5 text-xs text-slate-200 focus:border-[#7C5CFF] shrink-0"
+                  >
+                    {GAMEPAD_MAPPING_PROFILE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 {/* All Bindable Actions */}

@@ -4,6 +4,7 @@ import {
   DEFAULT_GAMEPAD_BINDINGS,
   type GamepadBindableAction,
   type GamepadBindingsConfig,
+  type ResolvedGamepadMappingProfile,
 } from '../utils/gamepadBindings';
 import {
   createGamepadAxisCalibrationState,
@@ -53,6 +54,8 @@ export function useGamepadNav({
   onConfirmHoldChange,
 }: UseGamepadNavOptions) {
   const [connectedGamepad, setConnectedGamepad] = useState<string | null>(null);
+  const [detectedGamepadProfile, setDetectedGamepadProfile] =
+    useState<ResolvedGamepadMappingProfile | null>(null);
   const actionRef = useRef(onAction);
   actionRef.current = onAction;
   const scrollRef = useRef(onRightStickScroll);
@@ -149,11 +152,15 @@ export function useGamepadNav({
           holdTimestamps.clear();
           releaseConfirmHold(false);
           setConnectedGamepad((prev) => (prev ? null : prev));
+          setDetectedGamepadProfile((prev) => (prev ? null : prev));
           rafId = 0;
           return;
         }
 
         setConnectedGamepad((prev) => (prev === aggregated.activeName ? prev : aggregated.activeName));
+        setDetectedGamepadProfile((prev) =>
+          prev === aggregated.activeProfile ? prev : aggregated.activeProfile
+        );
 
         // Live controller button capture mode for the Settings -> Controller Keybinds menu
         if (captureModeRef.current) {
@@ -279,8 +286,12 @@ export function useGamepadNav({
       try {
         const remaining = navigator.getGamepads().find(Boolean);
         setConnectedGamepad(remaining ? remaining.id || 'Game Controller' : null);
+        if (!remaining) {
+          setDetectedGamepadProfile(null);
+        }
       } catch {
         setConnectedGamepad(null);
+        setDetectedGamepadProfile(null);
       }
     };
 
@@ -315,5 +326,5 @@ export function useGamepadNav({
     };
   }, []);
 
-  return { connectedGamepad };
+  return { connectedGamepad, detectedGamepadProfile };
 }

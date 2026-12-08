@@ -1192,7 +1192,7 @@ export default function App() {
   }, []);
 
   // Full W3C Gamepad support (Xbox / DualSense / 8BitDo / Steam Deck)
-  const { connectedGamepad } = useGamepadNav({
+  const { connectedGamepad, detectedGamepadProfile } = useGamepadNav({
     bindings: gamepadBindings,
     captureRawButton: Boolean(capturingBindingAction),
     onRawButtonCaptured: handleRawButtonCaptured,
@@ -1610,6 +1610,7 @@ export default function App() {
                 sidebarSettings={sidebarSettings}
                 gamepadBindings={gamepadBindings}
                 connectedGamepad={connectedGamepad}
+                detectedGamepadProfile={detectedGamepadProfile}
                 capturingAction={capturingBindingAction}
                 hiddenLogins={hiddenLogins}
                 updateStatus={updateStatus}
