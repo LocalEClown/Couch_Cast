@@ -209,19 +209,40 @@ export function useGamepadNav({
           setLiveInput(null);
         }
 
-        // Live controller button capture mode for the Settings -> Controller Keybinds menu
+        // Live controller button capture mode for the Settings -> Controller Keybinds menu & Mapping Wizard
         if (captureModeRef.current) {
           releaseConfirmHold(false);
+
+          // Always allow D-Pad / Left Stick directional focus movement inside the mapping wizard
+          triggerDirectional('dir-up', 'ArrowUp', aggregated.directions.ArrowUp, now);
+          triggerDirectional('dir-down', 'ArrowDown', aggregated.directions.ArrowDown, now);
+          triggerDirectional('dir-left', 'ArrowLeft', aggregated.directions.ArrowLeft, now);
+          triggerDirectional('dir-right', 'ArrowRight', aggregated.directions.ArrowRight, now);
+
+          const activeEl = document.activeElement as HTMLElement | null;
+          const isFocusedWizardControl = Boolean(
+            activeEl?.closest('[data-wizard-control="true"]')
+          );
+
           const currentRaw = new Set(aggregated.pressedButtonIndices);
           for (const btnIdx of aggregated.pressedButtonIndices) {
-            // Skip D-Pad buttons 12..15 from accidental binding capture if stick/dpad was just held
+            // Never capture D-Pad buttons 12..15 as action bindings
             if (!prevRawButtons.has(btnIdx) && (btnIdx < 12 || btnIdx > 15)) {
               prevRawButtons.add(btnIdx);
-              // Also mark as already pressed in prevPressed so releasing/exiting capture doesn't double-fire
               for (const act of DISCRETE_ACTIONS) {
                 prevPressed.add(`btn-${act}`);
               }
-              onCaptureRef.current?.(btnIdx);
+              // If user navigated onto a wizard control button (Skip, Back, Clear, Save, Cancel),
+              // pressing Confirm / A activates that button instead of assigning it as a keybind.
+              const confirmBindIdx = bindingsRef.current.buttons.confirm ?? 0;
+              if (
+                isFocusedWizardControl &&
+                (btnIdx === confirmBindIdx || btnIdx === 0 || aggregated.buttons.confirm)
+              ) {
+                actionRef.current('confirm');
+              } else if (!isFocusedWizardControl) {
+                onCaptureRef.current?.(btnIdx);
+              }
               break;
             }
           }

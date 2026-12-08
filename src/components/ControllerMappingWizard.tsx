@@ -43,6 +43,8 @@ export function ControllerMappingWizard({
   const [stepIndex, setStepIndex] = useState(0);
   const [draftBindings, setDraftBindings] = useState<GamepadBindingsConfig>(initialBindings);
   const [mappedFeedback, setMappedFeedback] = useState<string | null>(null);
+  const promptRef = useState<{ current: HTMLDivElement | null }>(() => ({ current: null }))[0];
+  const skipBtnRef = useState<{ current: HTMLButtonElement | null }>(() => ({ current: null }))[0];
 
   useEffect(() => {
     if (isOpen) {
@@ -55,6 +57,16 @@ export function ControllerMappingWizard({
   const totalSteps = GAMEPAD_BINDING_DESCRIPTORS.length;
   const isComplete = stepIndex >= totalSteps;
   const currentStep = !isComplete ? GAMEPAD_BINDING_DESCRIPTORS[stepIndex] : null;
+
+  const skipCurrentStep = () => {
+    if (!currentStep) return;
+    setMappedFeedback(`${currentStep.label}: Skipped (kept ${formatGamepadButtonLabel(draftBindings.buttons[currentStep.action])})`);
+    const nextIdx = stepIndex + 1;
+    setStepIndex(nextIdx);
+    if (nextIdx >= totalSteps) {
+      onApplyBindings(draftBindings);
+    }
+  };
 
   const commitStepButton = (buttonIndex: number | null) => {
     if (!currentStep) return;
@@ -73,8 +85,13 @@ export function ControllerMappingWizard({
   };
 
   // Advance automatically when a physical controller button press is captured
+  // (unless focus is currently on a wizard control button such as Skip / Back / Clear)
   useEffect(() => {
     if (!isOpen || !lastCapturedEvent || isComplete || !currentStep) return;
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (activeEl?.closest('[data-wizard-control="true"]')) {
+      return;
+    }
     commitStepButton(lastCapturedEvent.buttonIndex);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastCapturedEvent?.seq]);
@@ -86,11 +103,32 @@ export function ControllerMappingWizard({
         e.preventDefault();
         e.stopPropagation();
         onClose();
+        return;
+      }
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (activeEl && activeEl === promptRef.current) {
+        if (e.key === 'ArrowDown' && skipBtnRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+          skipBtnRef.current.focus({ preventScroll: true });
+        }
+      } else if (
+        activeEl &&
+        (activeEl.dataset.testid === 'wizard-skip-btn' ||
+          activeEl.dataset.testid === 'wizard-prev-btn' ||
+          activeEl.dataset.testid === 'wizard-unbind-btn' ||
+          activeEl.dataset.testid === 'wizard-save-btn')
+      ) {
+        if (e.key === 'ArrowUp' && promptRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+          promptRef.current.focus({ preventScroll: true });
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, promptRef, skipBtnRef]);
 
   if (!isOpen) return null;
 
@@ -133,8 +171,8 @@ export function ControllerMappingWizard({
               </div>
               <p className="text-xs text-slate-400 truncate mt-0.5">
                 {connectedGamepad
-                  ? `Connected: ${connectedGamepad}`
-                  : 'Press any physical controller button, or pick a button below for each prompt'}
+                  ? `Connected: ${connectedGamepad} · D-Pad Down to highlight Skip`
+                  : 'Press any physical controller button, or press D-Pad Down to highlight Skip'}
               </p>
             </div>
           </div>
@@ -142,6 +180,7 @@ export function ControllerMappingWizard({
           <button
             type="button"
             data-testid="wizard-close-btn"
+            data-wizard-control="true"
             onClick={onClose}
             aria-label="Cancel controller mapping"
             className="tv-focusable p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 shrink-0"
@@ -171,7 +210,11 @@ export function ControllerMappingWizard({
                   key={desc.action}
                   type="button"
                   data-testid={`wizard-queue-item-${desc.action}`}
-                  onClick={() => setStepIndex(idx)}
+                  data-wizard-control="true"
+                  onClick={() => {
+                    setStepIndex(idx);
+                    promptRef.current?.focus({ preventScroll: true });
+                  }}
                   className={`tv-focusable w-full px-2.5 py-1.5 rounded-lg text-left flex items-center justify-between gap-2 transition-colors ${
                     isCurrent
                       ? 'bg-[#7C5CFF]/25 border border-[#7C5CFF] text-white'
@@ -207,14 +250,21 @@ export function ControllerMappingWizard({
             {!isComplete && currentStep ? (
               <>
                 <div
+                  ref={(el) => {
+                    promptRef.current = el;
+                  }}
+                  tabIndex={0}
+                  role="region"
+                  aria-label={`Press button for ${currentStep.label}, or press D-Pad Down to select Skip`}
                   data-testid="wizard-active-prompt"
-                  className="rounded-xl border border-[#7C5CFF]/55 bg-gradient-to-br from-[#191E30] to-[#111520] px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  data-tv-autofocus="true"
+                  className="tv-focusable rounded-xl border border-[#7C5CFF]/55 bg-gradient-to-br from-[#191E30] to-[#111520] px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
                   <div className="space-y-0.5 min-w-0">
                     <div className="flex items-center gap-2">
                       <span className="w-2 h-2 rounded-full bg-[#7C5CFF] animate-ping shrink-0" />
                       <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-[#C4B5FD]">
-                        Waiting for Button Press
+                        Waiting for Button Press (D-Pad Down for Skip)
                       </span>
                     </div>
                     <h3 className="text-base font-semibold text-white">
@@ -266,6 +316,7 @@ export function ControllerMappingWizard({
                           key={opt.index}
                           type="button"
                           data-testid={`wizard-assign-btn-${opt.index}`}
+                          data-wizard-control="true"
                           onClick={() => commitStepButton(opt.index)}
                           className={`tv-focusable px-2.5 py-1 rounded-lg border text-xs font-mono transition-colors ${
                             isAssigned
@@ -321,6 +372,7 @@ export function ControllerMappingWizard({
                 <button
                   type="button"
                   data-testid="wizard-prev-btn"
+                  data-wizard-control="true"
                   disabled={stepIndex === 0}
                   onClick={() => setStepIndex((i) => Math.max(0, i - 1))}
                   className="tv-focusable inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/8 hover:bg-white/15 border border-white/10 text-xs font-medium text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed"
@@ -329,16 +381,13 @@ export function ControllerMappingWizard({
                   Back
                 </button>
                 <button
+                  ref={(el) => {
+                    skipBtnRef.current = el;
+                  }}
                   type="button"
                   data-testid="wizard-skip-btn"
-                  data-tv-autofocus="true"
-                  onClick={() => {
-                    const nextIdx = stepIndex + 1;
-                    setStepIndex(nextIdx);
-                    if (nextIdx >= totalSteps) {
-                      onApplyBindings(draftBindings);
-                    }
-                  }}
+                  data-wizard-control="true"
+                  onClick={skipCurrentStep}
                   className="tv-focusable inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/8 hover:bg-white/15 border border-white/10 text-xs font-medium text-slate-200"
                 >
                   <SkipForward className="w-3.5 h-3.5" aria-hidden="true" />
@@ -347,6 +396,7 @@ export function ControllerMappingWizard({
                 <button
                   type="button"
                   data-testid="wizard-unbind-btn"
+                  data-wizard-control="true"
                   onClick={() => commitStepButton(null)}
                   className="tv-focusable inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/8 hover:bg-white/15 border border-white/10 text-xs font-medium text-slate-300"
                 >
@@ -358,6 +408,7 @@ export function ControllerMappingWizard({
               <button
                 type="button"
                 data-testid="wizard-restart-btn"
+                data-wizard-control="true"
                 onClick={() => {
                   setStepIndex(0);
                   setMappedFeedback(null);
@@ -374,6 +425,8 @@ export function ControllerMappingWizard({
             {!isComplete && (
               <button
                 type="button"
+                data-testid="wizard-cancel-btn"
+                data-wizard-control="true"
                 onClick={onClose}
                 className="tv-focusable px-3.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/12 text-xs font-medium text-slate-300"
               >
@@ -383,6 +436,8 @@ export function ControllerMappingWizard({
             <button
               type="button"
               data-testid="wizard-save-btn"
+              data-wizard-control="true"
+              data-tv-autofocus={isComplete ? 'true' : undefined}
               onClick={() => {
                 onApplyBindings(draftBindings);
                 onClose();

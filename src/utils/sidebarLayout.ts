@@ -8,7 +8,7 @@ export interface SidebarFollowedCapInput {
 
 export const SIDEBAR_ROW_HEIGHT_PX = 40;
 export const SIDEBAR_ROW_GAP_PX = 4;
-export const SIDEBAR_EXPAND_TAB_RESERVE_PX = 34;
+export const SIDEBAR_EXPAND_TAB_RESERVE_PX = 38;
 
 /**
  * Computes how many followed channels can render inside the available sidebar vertical space

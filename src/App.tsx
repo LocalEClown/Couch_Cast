@@ -1277,6 +1277,9 @@ export default function App() {
     (action: GamepadAction) => {
       try {
         const testingControllerDiagram = view === 'settings' && isControllerSettingsActive;
+        if (testingControllerDiagram) {
+          return;
+        }
 
         switch (action) {
           case 'ArrowUp':
@@ -1292,23 +1295,18 @@ export default function App() {
             handleGlobalBack();
             break;
           case 'actionX':
-            if (testingControllerDiagram) return;
             handleFocusSidebar();
             break;
           case 'actionY':
-            if (testingControllerDiagram) return;
             handleSelectPipShortcut();
             break;
           case 'bumperLeft':
-            if (testingControllerDiagram) return;
             handleBumper(-1);
             break;
           case 'bumperRight':
-            if (testingControllerDiagram) return;
             handleBumper(1);
             break;
           case 'menu':
-            if (testingControllerDiagram) return;
             if (hasOpenModal) return;
             if (isFullscreenPlayer) {
               playerControlsRef.current?.toggleOsd();
@@ -1323,11 +1321,9 @@ export default function App() {
             }
             break;
           case 'volumeUp':
-            if (testingControllerDiagram) return;
             handleAdjustVolume(1);
             break;
           case 'volumeDown':
-            if (testingControllerDiagram) return;
             handleAdjustVolume(-1);
             break;
           case 'toggleChatLayout':
@@ -1355,6 +1351,7 @@ export default function App() {
       handleFocusSidebar,
       handleSelectPipShortcut,
       handleBumper,
+      handleAdjustVolume,
       hasOpenModal,
       isFullscreenPlayer,
     ]
@@ -1401,6 +1398,14 @@ export default function App() {
     window.dispatchEvent(new CustomEvent(held ? 'couchcast:hold-start' : 'couchcast:hold-end'));
   }, []);
 
+  const handleGamepadRightStickScroll = useCallback(
+    (deltaY: number) => {
+      if (view === 'settings' && isControllerSettingsActive) return;
+      spatialNav.scrollActiveRegion(deltaY);
+    },
+    [view, isControllerSettingsActive, spatialNav]
+  );
+
   // Full W3C Gamepad support (Xbox / DualSense / 8BitDo / Steam Deck)
   const {
     connectedGamepad,
@@ -1412,7 +1417,7 @@ export default function App() {
     trackLiveInput: view === 'settings' && (isControllerSettingsActive || isControllerWizardOpen),
     onRawButtonCaptured: handleRawButtonCaptured,
     onAction: handleGamepadAction,
-    onRightStickScroll: spatialNav.scrollActiveRegion,
+    onRightStickScroll: handleGamepadRightStickScroll,
     onConfirmHoldChange: handleGamepadConfirmHoldChange,
   });
 

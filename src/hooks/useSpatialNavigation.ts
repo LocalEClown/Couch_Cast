@@ -263,6 +263,67 @@ function setRemoteInputMode(active: boolean) {
   }
 }
 
+let activeWindowScrollRaf = 0;
+let activeWindowScrollTargetY: number | null = null;
+
+function smoothSlideWindowScrollBy(deltaY: number): void {
+  if (typeof window === 'undefined' || deltaY === 0) return;
+
+  const prefersReducedMotion =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (prefersReducedMotion) {
+    window.scrollBy({ top: deltaY, behavior: 'auto' });
+    return;
+  }
+
+  const maxScrollY = Math.max(
+    0,
+    document.documentElement.scrollHeight - window.innerHeight
+  );
+  const startY = window.scrollY;
+  const baseY = activeWindowScrollTargetY !== null ? activeWindowScrollTargetY : startY;
+  const targetY = Math.max(0, Math.min(maxScrollY, Math.round(baseY + deltaY)));
+  activeWindowScrollTargetY = targetY;
+
+  if (activeWindowScrollRaf) {
+    window.cancelAnimationFrame(activeWindowScrollRaf);
+    activeWindowScrollRaf = 0;
+  }
+
+  const distance = targetY - startY;
+  if (Math.abs(distance) <= 1) {
+    window.scrollTo({ top: targetY, behavior: 'auto' });
+    activeWindowScrollTargetY = null;
+    return;
+  }
+
+  const durationMs = 165;
+  const startedAt = performance.now();
+
+  const step = (now: number) => {
+    const t = Math.min(1, (now - startedAt) / durationMs);
+    const eased = 1 - Math.pow(1 - t, 3);
+    const nextY = Math.round(startY + distance * eased);
+    window.scrollTo({ top: nextY, behavior: 'auto' });
+    if (t < 1) {
+      activeWindowScrollRaf = window.requestAnimationFrame(step);
+    } else {
+      activeWindowScrollRaf = 0;
+      activeWindowScrollTargetY = null;
+    }
+  };
+
+  activeWindowScrollRaf = window.requestAnimationFrame(step);
+}
+
+function isPipMoveModeActive(): boolean {
+  if (typeof document === 'undefined') return false;
+  return Boolean(
+    document.querySelector('[data-testid="mini-player-pip"][data-pip-move-mode="true"]')
+  );
+}
+
 function scrollElementIntoSafeView(el: HTMLElement): void {
   const insidePlayerStage = Boolean(el.closest('[data-testid="player-stage"]'));
   const insideDialog = Boolean(el.closest('[role="dialog"], [data-tv-scope="true"]'));
@@ -315,14 +376,12 @@ function scrollElementIntoSafeView(el: HTMLElement): void {
 
   // Never scroll the outer window for player stage elements, modal dialogs, or desktop sticky sidebars
   if (insidePlayerStage || insideDialog) return;
-  if (
-    scrolledSubContainer &&
-    Boolean(
-      el.closest(
-        '[data-testid="channel-sidebar"], nav[aria-label="Settings categories"], nav[aria-label="Settings quick jump"]'
-      )
+  const insideStickyRail = Boolean(
+    el.closest(
+      '[data-testid="channel-sidebar"], nav[aria-label="Settings categories"], nav[aria-label="Settings quick jump"]'
     )
-  ) {
+  );
+  if (insideStickyRail && (scrolledSubContainer || window.innerWidth >= 1024)) {
     return;
   }
 
@@ -350,7 +409,7 @@ function scrollElementIntoSafeView(el: HTMLElement): void {
   });
 
   if (deltaY !== 0) {
-    window.scrollBy({ top: deltaY, behavior: 'auto' });
+    smoothSlideWindowScrollBy(deltaY);
   }
 }
 
@@ -687,6 +746,12 @@ export function useSpatialNavigation({
       try {
         isViewSwitchingRef.current = false;
         setRemoteInputMode(true);
+        if (isPipMoveModeActive()) {
+          window.dispatchEvent(
+            new CustomEvent('couchcast:pip-nudge', { detail: { direction } })
+          );
+          return true;
+        }
         if (handlersRef.current.onBeforeMove?.(direction)) {
           return true;
         }
@@ -1175,6 +1240,9 @@ export function useSpatialNavigation({
           e.key === 'ArrowLeft' ||
           e.key === 'ArrowRight'
         ) {
+          if (isPipMoveModeActive()) {
+            return;
+          }
           e.preventDefault();
           moveFocus(e.key);
           return;

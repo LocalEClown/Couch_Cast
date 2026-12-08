@@ -195,6 +195,9 @@ export function SettingsView({
     null
   );
   const [isWizardOpen, setIsWizardOpen] = useState(false);
+  const [isEmulatingMovement, setIsEmulatingMovement] = useState(false);
+  const [keyboardBackHeld, setKeyboardBackHeld] = useState(false);
+  const [holdBProgressPct, setHoldBProgressPct] = useState(0);
   const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleteSuccess, setDeleteSuccess] = useState<string | null>(null);
@@ -212,19 +215,100 @@ export function SettingsView({
     if (capturingAction) {
       onSetCapturingAction(null);
     }
-    if (id !== 'controller' && isWizardOpen) {
-      setIsWizardOpen(false);
+    if (id !== 'controller') {
+      if (isWizardOpen) setIsWizardOpen(false);
+      if (isEmulatingMovement) setIsEmulatingMovement(false);
     }
     preserveUpdatesFocusTestIdRef.current = null;
+    if (typeof window !== 'undefined' && window.scrollY !== 0) {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
     setActiveCategory(id);
   };
 
   useEffect(() => {
-    onControllerPanelActiveChange?.(activeCategory === 'controller');
+    onControllerPanelActiveChange?.(activeCategory === 'controller' && isEmulatingMovement);
     return () => {
       onControllerPanelActiveChange?.(false);
     };
-  }, [activeCategory, onControllerPanelActiveChange]);
+  }, [activeCategory, isEmulatingMovement, onControllerPanelActiveChange]);
+
+  // Allow holding B (gamepad Back button or keyboard B / Escape / Backspace) for 1 second to toggle off controller movement emulation
+  useEffect(() => {
+    if (!isEmulatingMovement || activeCategory !== 'controller') {
+      setKeyboardBackHeld(false);
+      setHoldBProgressPct(0);
+      return undefined;
+    }
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === 'b' ||
+        e.key === 'B' ||
+        e.key === 'Escape' ||
+        e.key === 'Backspace' ||
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown' ||
+        e.key === 'ArrowLeft' ||
+        e.key === 'ArrowRight'
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === 'b' || e.key === 'B' || e.key === 'Escape' || e.key === 'Backspace') {
+          setKeyboardBackHeld(true);
+        }
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'b' || e.key === 'B' || e.key === 'Escape' || e.key === 'Backspace') {
+        e.preventDefault();
+        e.stopPropagation();
+        setKeyboardBackHeld(false);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+    };
+  }, [isEmulatingMovement, activeCategory]);
+
+  const backBoundIdx = gamepadBindings.buttons.back ?? 1;
+  const isGamepadBackPressed = Boolean(
+    isEmulatingMovement &&
+      liveGamepadInput &&
+      (liveGamepadInput.pressedButtonIndices.includes(backBoundIdx) ||
+        liveGamepadInput.pressedButtonIndices.includes(1))
+  );
+  const isHoldingBackToExit = isEmulatingMovement && (isGamepadBackPressed || keyboardBackHeld);
+
+  useEffect(() => {
+    if (!isHoldingBackToExit) {
+      setHoldBProgressPct(0);
+      return undefined;
+    }
+
+    const startedAt = performance.now();
+    const HOLD_DURATION_MS = 1000;
+    const intervalId = window.setInterval(() => {
+      const elapsed = performance.now() - startedAt;
+      const pct = Math.min(100, Math.round((elapsed / HOLD_DURATION_MS) * 100));
+      setHoldBProgressPct(pct);
+      if (elapsed >= HOLD_DURATION_MS) {
+        window.clearInterval(intervalId);
+        setHoldBProgressPct(0);
+        setKeyboardBackHeld(false);
+        setIsEmulatingMovement(false);
+      }
+    }, 30);
+
+    return () => {
+      window.clearInterval(intervalId);
+    };
+  }, [isHoldingBackToExit]);
 
   useEffect(() => {
     onControllerMappingWizardChange?.(isWizardOpen);
@@ -285,7 +369,7 @@ export function SettingsView({
   const chatDelaySec = clampChatDelaySeconds(chatSettings.chatDelaySeconds);
 
   return (
-    <div className="max-w-[1160px] mx-auto px-6 lg:px-10 py-8 lg:py-10 space-y-8">
+    <div className="w-full max-w-[1340px] mx-auto px-6 lg:px-10 py-8 lg:py-10 space-y-8">
       {/* Header */}
       <div className="border-b border-white/8 pb-6">
         <div className="space-y-1">
@@ -300,7 +384,7 @@ export function SettingsView({
         {/* Desktop Sticky Category Rail */}
         <nav
           aria-label="Settings categories"
-          className="hidden lg:flex flex-col gap-1 sticky top-24"
+          className="hidden lg:flex flex-col gap-1 sticky top-24 self-start"
         >
           {SETTINGS_NAV_ITEMS.map((item, idx) => {
             const Icon = item.icon;
@@ -366,7 +450,7 @@ export function SettingsView({
         </nav>
 
         {/* Active Single Submenu Sheet */}
-        <main className={`min-w-0 space-y-8 ${activeCategory === 'controller' ? 'max-w-4xl' : 'max-w-3xl'}`}>
+        <main className="w-full min-w-0 space-y-8">
           {/* 1. Video Playback & Previews */}
           {activeCategory === 'playback' && (
             <section
@@ -1266,27 +1350,105 @@ export function SettingsView({
                 </div>
               </div>
 
-                <ControllerLayoutDiagram
-                  bindings={gamepadBindings}
-                  profile={
-                    gamepadBindings.mappingProfile && gamepadBindings.mappingProfile !== 'auto'
-                      ? gamepadBindings.mappingProfile
-                      : detectedGamepadProfile
-                  }
-                  connectedGamepad={connectedGamepad}
-                  liveInput={liveGamepadInput}
-                  capturingAction={capturingAction}
-                  hoveredAction={hoveredGamepadAction}
-                  onSelectCallout={(callout) => {
-                    if (callout.boundAction) {
-                      onSetCapturingAction(
-                        capturingAction === callout.boundAction ? null : callout.boundAction
-                      );
-                    }
-                  }}
-                />
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                {/* Left Column: Controller Diagram + Movement Emulation Toggle */}
+                <div
+                  data-testid="controller-diagram-left-panel"
+                  className="lg:col-span-6 xl:col-span-7 lg:sticky lg:top-24 space-y-3"
+                >
+                  <div
+                    data-testid="controller-emulation-card"
+                    className={`rounded-xl border px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                      isEmulatingMovement
+                        ? 'bg-emerald-500/12 border-emerald-400/50'
+                        : 'bg-[#111620] border-white/8'
+                    }`}
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            isEmulatingMovement ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span className="text-xs font-semibold text-white">
+                          {isEmulatingMovement
+                            ? 'Controller Movement Emulation Active'
+                            : 'Controller Movement Emulation'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-300">
+                        {isEmulatingMovement
+                          ? 'Sticks, D-Pad, and buttons now animate on the diagram only. Hold B for 1 second to toggle off.'
+                          : 'Toggle on to test analog sticks, D-Pad, and buttons live on the controller diagram.'}
+                      </p>
+                      {isEmulatingMovement && holdBProgressPct > 0 && (
+                        <div
+                          data-testid="controller-emulation-hold-b-indicator"
+                          className="pt-1.5 space-y-1"
+                        >
+                          <div className="flex items-center justify-between text-[10px] font-mono text-emerald-200">
+                            <span>Holding B to exit emulation...</span>
+                            <span>{holdBProgressPct}%</span>
+                          </div>
+                          <div className="h-1.5 w-full rounded-full bg-black/40 overflow-hidden">
+                            <div
+                              className="h-full bg-emerald-400 transition-[width] duration-75"
+                              style={{ width: `${holdBProgressPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
 
-              <div className="rounded-xl bg-[#111620] border border-white/8 divide-y divide-white/8">
+                    <button
+                      type="button"
+                      data-testid="controller-test-mode-toggle"
+                      aria-pressed={isEmulatingMovement}
+                      onClick={() => {
+                        setHoldBProgressPct(0);
+                        setKeyboardBackHeld(false);
+                        setIsEmulatingMovement((prev) => !prev);
+                      }}
+                      className={`tv-focusable px-3.5 py-2 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                        isEmulatingMovement
+                          ? 'bg-emerald-500/25 border-emerald-400 text-emerald-100 hover:bg-emerald-500/35'
+                          : 'bg-white/[0.06] hover:bg-white/12 border-white/12 text-slate-100'
+                      }`}
+                    >
+                      {isEmulatingMovement
+                        ? 'Emulate Movement: On (Hold B 1s)'
+                        : 'Emulate Movement: Off'}
+                    </button>
+                  </div>
+
+                  <ControllerLayoutDiagram
+                    bindings={gamepadBindings}
+                    profile={
+                      gamepadBindings.mappingProfile && gamepadBindings.mappingProfile !== 'auto'
+                        ? gamepadBindings.mappingProfile
+                        : detectedGamepadProfile
+                    }
+                    connectedGamepad={connectedGamepad}
+                    liveInput={isEmulatingMovement ? liveGamepadInput : null}
+                    capturingAction={capturingAction}
+                    hoveredAction={hoveredGamepadAction}
+                    onSelectCallout={(callout) => {
+                      if (callout.boundAction) {
+                        onSetCapturingAction(
+                          capturingAction === callout.boundAction ? null : callout.boundAction
+                        );
+                      }
+                    }}
+                  />
+                </div>
+
+                {/* Right Column: Controller Settings & Bindable Actions */}
+                <div
+                  data-testid="controller-settings-right-panel"
+                  className="lg:col-span-6 xl:col-span-5 rounded-xl bg-[#111620] border border-white/8 divide-y divide-white/8"
+                >
                 {/* Active Controller + Right Stick Toggle */}
                 <div className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div className="space-y-0.5 min-w-0">
@@ -1436,6 +1598,7 @@ export function SettingsView({
                   const boundIndex = gamepadBindings.buttons[desc.action];
                   const isCapturingThis = capturingAction === desc.action;
                   const isPressedLive =
+                    isEmulatingMovement &&
                     boundIndex !== null &&
                     Boolean(liveGamepadInput?.pressedButtonIndices.includes(boundIndex));
                   const selectOptions =
@@ -1529,6 +1692,7 @@ export function SettingsView({
                     </div>
                   );
                 })}
+                </div>
               </div>
             </section>
           )}

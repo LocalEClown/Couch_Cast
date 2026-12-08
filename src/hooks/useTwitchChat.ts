@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { buildBttvLookupMap, DEFAULT_BTTV_EMOTES } from '../data/bttvCatalog';
+import {
+  buildAllChannelsEmoteGroups,
+  buildChannelSubEmotes,
+  GLOBAL_TWITCH_EMOTES,
+} from '../data/twitchEmoteCatalog';
 import type {
   BttvEmote,
   ChatMessage,
@@ -349,10 +354,17 @@ export function useTwitchChat({
 
   const allEmotes = useMemo(() => {
     const merged = new Map<string, BttvEmote>();
+    for (const e of GLOBAL_TWITCH_EMOTES) merged.set(e.code, e);
+    for (const group of buildAllChannelsEmoteGroups(channel)) {
+      for (const e of group.emotes) merged.set(e.code, e);
+    }
+    for (const e of buildChannelSubEmotes(channel.login, channel.displayName)) {
+      merged.set(e.code, e);
+    }
     for (const e of globalEmotes) merged.set(e.code, e);
     for (const e of channelEmotes) merged.set(e.code, e);
     return Array.from(merged.values());
-  }, [globalEmotes, channelEmotes]);
+  }, [channel, globalEmotes, channelEmotes]);
 
   const bttvMap = useMemo(
     () =>
@@ -841,6 +853,8 @@ export function useTwitchChat({
   return {
     messages,
     allEmotes,
+    globalBttvEmotes: globalEmotes,
+    channelBttvEmotes: channelEmotes,
     bttvMap,
     bttvCount: bttvMap.size,
     badgeLookup,

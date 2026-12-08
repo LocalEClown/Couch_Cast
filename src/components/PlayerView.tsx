@@ -217,6 +217,9 @@ export function PlayerView({
   const qualityBtnRef = useRef<HTMLButtonElement>(null);
   const chatOverlayControlsRef = useRef<ChatOverlayControls | null>(null);
   const lastDrawerRef = useRef<'channelsSidebar' | 'volume' | 'chatMode' | 'overlay' | 'quality' | null>(null);
+  const lastBottomBarControlRef = useRef<
+    'play' | 'live' | 'volume' | 'chat-mode' | 'overlay' | 'quality'
+  >('chat-mode');
   const lastMousePosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const didDragPipRef = useRef(false);
   const pipPositionRef = useRef(pipPosition);
@@ -282,6 +285,8 @@ export function PlayerView({
   const {
     messages,
     allEmotes,
+    globalBttvEmotes,
+    channelBttvEmotes,
     bttvCount,
     badgeLookup,
     ircState,
@@ -317,15 +322,38 @@ export function PlayerView({
     setNotificationMenuTarget(null);
   }, []);
 
-  const revealOsd = useCallback((focusTrigger = false) => {
-    setShowOsd(true);
-    setOsdActivityNonce((n) => n + 1);
-    if (focusTrigger) {
-      window.setTimeout(() => {
-        playBtnRef.current?.focus({ preventScroll: true });
-      }, 20);
+  const getLastBottomBarButton = useCallback((): HTMLButtonElement | null => {
+    switch (lastBottomBarControlRef.current) {
+      case 'play':
+        return playBtnRef.current;
+      case 'live':
+        return liveSyncBtnRef.current ?? chatModeBtnRef.current ?? playBtnRef.current;
+      case 'volume':
+        return volumeBtnRef.current ?? chatModeBtnRef.current ?? playBtnRef.current;
+      case 'chat-mode':
+        return chatModeBtnRef.current ?? playBtnRef.current;
+      case 'overlay':
+        return overlayBtnRef.current ?? chatModeBtnRef.current ?? playBtnRef.current;
+      case 'quality':
+        return qualityBtnRef.current ?? chatModeBtnRef.current ?? playBtnRef.current;
+      default:
+        return chatModeBtnRef.current ?? playBtnRef.current;
     }
   }, []);
+
+  const revealOsd = useCallback(
+    (focusTrigger = false) => {
+      setShowOsd(true);
+      setOsdActivityNonce((n) => n + 1);
+      if (focusTrigger) {
+        window.setTimeout(() => {
+          const targetBtn = getLastBottomBarButton();
+          targetBtn?.focus({ preventScroll: true });
+        }, 20);
+      }
+    },
+    [getLastBottomBarButton]
+  );
 
   const hideOsd = useCallback(() => {
     closeAllMenus();
@@ -344,11 +372,16 @@ export function PlayerView({
     setElapsedSeconds(0);
     setDetectedRes(null);
     closeAllMenus();
+    lastBottomBarControlRef.current = 'chat-mode';
     if (!isPip) {
       setShowOsd(true);
       setOsdActivityNonce((n) => n + 1);
+      window.setTimeout(() => {
+        const defaultBtn = chatModeBtnRef.current ?? playBtnRef.current;
+        defaultBtn?.focus({ preventScroll: true });
+      }, 25);
     }
-  }, [channel.login, vod?.id, closeAllMenus]);
+  }, [channel.login, vod?.id, isPip, closeAllMenus]);
 
   useEffect(() => {
     closeAllMenus();
@@ -356,8 +389,13 @@ export function PlayerView({
       setShowOsd(false);
     } else {
       setIsPipMoveMode(false);
+      lastBottomBarControlRef.current = 'chat-mode';
       setShowOsd(true);
       setOsdActivityNonce((n) => n + 1);
+      window.setTimeout(() => {
+        const defaultBtn = chatModeBtnRef.current ?? playBtnRef.current;
+        defaultBtn?.focus({ preventScroll: true });
+      }, 25);
     }
   }, [isPip, closeAllMenus]);
 
@@ -370,31 +408,118 @@ export function PlayerView({
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Keyboard arrow / D-Pad nudging when PiP move mode is toggled active
+  // Continuous hold-arrow-to-move PiP loop: moves smoothly while arrow/D-Pad button is held and stops immediately on release
   useEffect(() => {
     if (!isPip || !isPipMoveMode) return undefined;
+
+    type ArrowDir = 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight';
+    const heldDirs = new Set<ArrowDir>();
+    let rafId = 0;
+    let lastTime = 0;
+
+    const isArrowDir = (key: string): key is ArrowDir =>
+      key === 'ArrowUp' || key === 'ArrowDown' || key === 'ArrowLeft' || key === 'ArrowRight';
+
+    const tick = (now: number) => {
+      if (heldDirs.size === 0) {
+        rafId = 0;
+        lastTime = 0;
+        return;
+      }
+      const dt = lastTime ? Math.min(0.05, (now - lastTime) / 1000) : 0.016;
+      lastTime = now;
+      const stepRatio = Math.max(0.004, 0.44 * dt);
+
+      let nextPos = pipPositionRef.current;
+      for (const dir of heldDirs) {
+        nextPos = stepPipPositionByDirection(nextPos, dir, stepRatio);
+      }
+      pipPositionRef.current = nextPos;
+      onChangePipPositionRef.current?.(nextPos);
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    const startLoopIfNeeded = () => {
+      if (!rafId && heldDirs.size > 0) {
+        lastTime = performance.now();
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+
+    const stopLoopIfEmpty = () => {
+      if (heldDirs.size === 0 && rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+        lastTime = 0;
+      }
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isArrowDir(e.key)) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!heldDirs.has(e.key)) {
+          heldDirs.add(e.key);
+          // Immediate responsive initial movement on button down, followed by smooth continuous glide while held
+          const initialPos = stepPipPositionByDirection(pipPositionRef.current, e.key, 0.025);
+          pipPositionRef.current = initialPos;
+          onChangePipPositionRef.current?.(initialPos);
+          startLoopIfNeeded();
+        }
+        return;
+      }
       if (
-        e.key === 'ArrowUp' ||
-        e.key === 'ArrowDown' ||
-        e.key === 'ArrowLeft' ||
-        e.key === 'ArrowRight'
+        e.key === 'Escape' ||
+        e.key === 'Backspace' ||
+        e.key === 'Enter' ||
+        e.key === ' '
       ) {
         e.preventDefault();
         e.stopPropagation();
-        onChangePipPositionRef.current?.(
-          stepPipPositionByDirection(pipPositionRef.current, e.key)
-        );
-        return;
-      }
-      if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        e.stopPropagation();
+        heldDirs.clear();
+        stopLoopIfEmpty();
         setIsPipMoveMode(false);
       }
     };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (isArrowDir(e.key)) {
+        e.preventDefault();
+        e.stopPropagation();
+        heldDirs.delete(e.key);
+        stopLoopIfEmpty();
+      }
+    };
+
+    const onBlur = () => {
+      heldDirs.clear();
+      stopLoopIfEmpty();
+    };
+
+    const onGamepadPipNudge = (e: Event) => {
+      const detail = (e as CustomEvent<{ direction?: string }>).detail;
+      if (detail?.direction && isArrowDir(detail.direction)) {
+        const nextPos = stepPipPositionByDirection(
+          pipPositionRef.current,
+          detail.direction,
+          0.045
+        );
+        pipPositionRef.current = nextPos;
+        onChangePipPositionRef.current?.(nextPos);
+      }
+    };
+
     window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('couchcast:pip-nudge', onGamepadPipNudge);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('couchcast:pip-nudge', onGamepadPipNudge);
+    };
   }, [isPip, isPipMoveMode]);
 
   // Lock page-level overflow while watching fullscreen so scrolling chat or focusing bottom controls can never shift the viewport/overlay
@@ -628,6 +753,11 @@ export function PlayerView({
         });
 
         if (intent.kind === 'wake-osd') {
+          revealOsd(true);
+          return true;
+        }
+
+        if (focusedArea === 'none' && direction === 'ArrowUp') {
           revealOsd(true);
           return true;
         }
@@ -992,7 +1122,7 @@ export function PlayerView({
           : undefined
       }
       className={`fixed z-40 flex overflow-clip select-none ${
-        isDraggingPip
+        isDraggingPip || isPipMoveMode
           ? 'transition-none ring-2 ring-[#7C5CFF]'
           : 'transition-[width,height,left,top,border-radius,box-shadow] duration-300 ease-out'
       } ${
@@ -1060,6 +1190,44 @@ export function PlayerView({
               data-testid="pip-top-controls"
               className="absolute top-2 right-2 z-30 flex items-center gap-1.5 [transform:translateZ(0)]"
             >
+              {isCustomPipPos && onChangePipPosition && (
+                <button
+                  type="button"
+                  data-testid="pip-reset-pos-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onChangePipPosition(null);
+                    setIsPipMoveMode(false);
+                  }}
+                  aria-label="Reset mini player to bottom-left"
+                  title="Reset to bottom-left"
+                  className="tv-focusable inline-flex items-center justify-center w-8 h-8 rounded-full bg-black/80 hover:bg-white/20 border border-white/25 text-white shadow-lg transition-colors"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
+
+              <button
+                type="button"
+                data-testid="pip-move-btn"
+                onPointerDown={startPipDrag}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (didDragPipRef.current) return;
+                  setIsPipMoveMode((prev) => !prev);
+                }}
+                aria-pressed={isPipMoveMode}
+                aria-label="Move mini player position"
+                title="Click and hold Arrow keys / D-Pad to move mini player"
+                className={`tv-focusable inline-flex items-center justify-center w-8 h-8 rounded-full border shadow-lg transition-colors ${
+                  isPipMoveMode || isDraggingPip
+                    ? 'bg-[#7C5CFF] border-[#C4B5FD] text-white'
+                    : 'bg-black/80 hover:bg-[#7C5CFF] border-white/25 text-white'
+                }`}
+              >
+                <Move className="w-4 h-4" aria-hidden="true" />
+              </button>
+
               <button
                 type="button"
                 data-testid="pip-expand-btn"
@@ -1277,6 +1445,10 @@ export function PlayerView({
             settings={chatSettings}
             bttvCount={bttvCount}
             quickEmotes={allEmotes}
+            globalBttvEmotes={globalBttvEmotes}
+            channelBttvEmotes={channelBttvEmotes}
+            followedChannels={followedLiveChannels}
+            pinnedChannels={pinnedChannels}
             badgeLookup={badgeLookup}
             ircState={ircState}
             ircAuthMode={ircAuthMode}
@@ -1732,7 +1904,10 @@ export function PlayerView({
                 ref={playBtnRef}
                 type="button"
                 data-testid="player-play-btn"
-                data-tv-autofocus="true"
+                data-tv-autofocus={activeVod ? 'true' : undefined}
+                onFocus={() => {
+                  lastBottomBarControlRef.current = 'play';
+                }}
                 onClick={() => setIsPlaying((p) => !p)}
                 aria-label={isPlaying ? 'Pause stream' : 'Play stream'}
                 className="tv-focusable inline-flex items-center justify-center w-11 h-11 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-white"
@@ -1749,6 +1924,9 @@ export function PlayerView({
                   ref={liveSyncBtnRef}
                   type="button"
                   data-testid="player-live-sync-btn"
+                  onFocus={() => {
+                    lastBottomBarControlRef.current = 'live';
+                  }}
                   onClick={handleSyncToLiveEdge}
                   aria-label="Refresh stream to lowest-latency live edge"
                   title="Refresh to lowest-latency live edge"
@@ -1771,6 +1949,9 @@ export function PlayerView({
                 ref={volumeBtnRef}
                 type="button"
                 data-testid="volume-popover-btn"
+                onFocus={() => {
+                  lastBottomBarControlRef.current = 'volume';
+                }}
                 onClick={() => {
                   setShowVolumeSlider((prev) => !prev);
                   setShowChatModeMenu(false);
@@ -1807,6 +1988,10 @@ export function PlayerView({
                       ref={chatModeBtnRef}
                       type="button"
                       data-testid="chat-mode-popover-btn"
+                      data-tv-autofocus="true"
+                      onFocus={() => {
+                        lastBottomBarControlRef.current = 'chat-mode';
+                      }}
                       onClick={() => {
                         setShowChatModeMenu((prev) => !prev);
                         setShowVolumeSlider(false);
@@ -1860,6 +2045,9 @@ export function PlayerView({
                     ref={overlayBtnRef}
                     type="button"
                     data-testid="overlay-settings-btn"
+                    onFocus={() => {
+                      lastBottomBarControlRef.current = 'overlay';
+                    }}
                     onClick={() => {
                       setShowOverlaySettings((prev) => !prev);
                       setShowVolumeSlider(false);
@@ -1884,6 +2072,9 @@ export function PlayerView({
                 ref={qualityBtnRef}
                 type="button"
                 data-testid="quality-menu-btn"
+                onFocus={() => {
+                  lastBottomBarControlRef.current = 'quality';
+                }}
                 onClick={() => {
                   setShowQualityMenu((prev) => !prev);
                   setShowVolumeSlider(false);
@@ -1906,7 +2097,7 @@ export function PlayerView({
         )}
       </div>
 
-      {/* Compact Mini-Player Footer Controls in PiP Mode (draggable bar + Move/Reset controls) */}
+      {/* Compact Mini-Player Footer Controls in PiP Mode (draggable bar + Play/Mute controls) */}
       {isPip && (
         <div
           data-testid="pip-footer-bar"
@@ -1922,7 +2113,7 @@ export function PlayerView({
             <div className="text-xs font-semibold text-white truncate">{channel.displayName}</div>
             <div className="text-[11px] text-slate-400 truncate">
               {isPipMoveMode
-                ? 'Arrows / D-Pad to move · Enter when done'
+                ? 'Hold Arrows / D-Pad to move · Release to stop'
                 : activeVod
                   ? `VOD · ${activeVod.title}`
                   : channel.category}
@@ -1930,44 +2121,6 @@ export function PlayerView({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
-            {isCustomPipPos && onChangePipPosition && (
-              <button
-                type="button"
-                data-testid="pip-reset-pos-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onChangePipPosition(null);
-                  setIsPipMoveMode(false);
-                }}
-                aria-label="Reset mini player to bottom-left"
-                title="Reset to bottom-left"
-                className="tv-focusable inline-flex items-center justify-center w-7 h-7 rounded-md bg-white/[0.06] hover:bg-white/15 text-slate-300 hover:text-white"
-              >
-                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            )}
-
-            <button
-              type="button"
-              data-testid="pip-move-btn"
-              onPointerDown={startPipDrag}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (didDragPipRef.current) return;
-                setIsPipMoveMode((prev) => !prev);
-              }}
-              aria-pressed={isPipMoveMode}
-              aria-label="Move mini player position"
-              title="Drag to move or press to move with Arrows/D-Pad"
-              className={`tv-focusable inline-flex items-center justify-center w-7 h-7 rounded-md transition-colors ${
-                isPipMoveMode || isDraggingPip
-                  ? 'bg-[#7C5CFF] text-white'
-                  : 'bg-white/[0.06] hover:bg-white/15 text-slate-200 hover:text-white'
-              }`}
-            >
-              <Move className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
-
             <button
               type="button"
               data-testid="pip-play-btn"
@@ -2012,6 +2165,10 @@ export function PlayerView({
             settings={chatSettings}
             bttvCount={bttvCount}
             quickEmotes={allEmotes}
+            globalBttvEmotes={globalBttvEmotes}
+            channelBttvEmotes={channelBttvEmotes}
+            followedChannels={followedLiveChannels}
+            pinnedChannels={pinnedChannels}
             badgeLookup={badgeLookup}
             ircState={ircState}
             ircAuthMode={ircAuthMode}

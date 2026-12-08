@@ -20,7 +20,19 @@ import {
   Star,
   X,
 } from 'lucide-react';
-import type { BttvEmote, ChatMessage, ChatOverlaySettings, ChatTopEvent } from '../types/twitch';
+import type {
+  BttvEmote,
+  ChatMessage,
+  ChatOverlaySettings,
+  ChatTopEvent,
+  StreamChannel,
+} from '../types/twitch';
+import { DEFAULT_BTTV_EMOTES } from '../data/bttvCatalog';
+import {
+  buildAllChannelsEmoteGroups,
+  buildChannelSubEmotes,
+  GLOBAL_TWITCH_EMOTES,
+} from '../data/twitchEmoteCatalog';
 import { shouldShowMessageInChat } from '../utils/chatNotifications';
 import type { SpatialDirection } from '../utils/spatialNav';
 import {
@@ -78,6 +90,10 @@ interface ChatOverlayProps {
   settings: ChatOverlaySettings;
   bttvCount: number;
   quickEmotes: BttvEmote[];
+  globalBttvEmotes?: BttvEmote[];
+  channelBttvEmotes?: BttvEmote[];
+  followedChannels?: StreamChannel[];
+  pinnedChannels?: StreamChannel[];
   badgeLookup?: TwitchBadgeLookup;
   ircState: 'connecting' | 'connected' | 'error';
   ircAuthMode?: 'authenticated' | 'anonymous';
@@ -178,6 +194,10 @@ export function ChatOverlay({
   messages,
   settings,
   quickEmotes,
+  globalBttvEmotes,
+  channelBttvEmotes,
+  followedChannels = [],
+  pinnedChannels = [],
   badgeLookup,
   signedInUser = null,
   osdVisible = true,
@@ -199,6 +219,9 @@ export function ChatOverlay({
   const bannerActionBtnRef = useRef<HTMLButtonElement>(null);
   const [draft, setDraft] = useState('');
   const [showEmotePicker, setShowEmotePicker] = useState(false);
+  const [activeEmoteTab, setActiveEmoteTab] = useState<
+    'twitch' | 'sub' | 'all-channels' | 'bttv'
+  >('twitch');
   const [isScrollPaused, setIsScrollPaused] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
 
@@ -209,6 +232,46 @@ export function ChatOverlay({
 
   const hasTopBannerRef = useRef(Boolean(topEvent));
   hasTopBannerRef.current = Boolean(topEvent);
+
+  const currentChannelSubEmotes = useMemo(
+    () => buildChannelSubEmotes(channelName, channelDisplayName),
+    [channelName, channelDisplayName]
+  );
+
+  const allChannelsEmoteGroups = useMemo(
+    () =>
+      buildAllChannelsEmoteGroups(
+        { login: channelName, displayName: channelDisplayName },
+        followedChannels,
+        pinnedChannels
+      ),
+    [channelName, channelDisplayName, followedChannels, pinnedChannels]
+  );
+
+  const resolvedChannelBttvEmotes = useMemo(() => {
+    if (channelBttvEmotes && channelBttvEmotes.length > 0) {
+      return channelBttvEmotes;
+    }
+    const fromQuick = quickEmotes.filter(
+      (e) => e.source === 'bttv-channel' && !e.id.startsWith('sub-')
+    );
+    if (fromQuick.length > 0) return fromQuick;
+    return DEFAULT_BTTV_EMOTES.filter((e) => e.source === 'bttv-channel').map((e) => ({
+      ...e,
+      channelName: channelDisplayName,
+    }));
+  }, [channelBttvEmotes, quickEmotes, channelDisplayName]);
+
+  const resolvedGlobalBttvEmotes = useMemo(() => {
+    if (globalBttvEmotes && globalBttvEmotes.length > 0) {
+      return globalBttvEmotes;
+    }
+    const fromQuick = quickEmotes.filter(
+      (e) => e.source === 'bttv-global' && !e.id.startsWith('twitch-global-')
+    );
+    if (fromQuick.length > 0) return fromQuick;
+    return DEFAULT_BTTV_EMOTES.filter((e) => e.source === 'bttv-global');
+  }, [globalBttvEmotes, quickEmotes]);
 
   const visibleMessages = useMemo(
     () => messages.filter((msg) => shouldShowMessageInChat(msg, settings.notifications)),
@@ -1647,39 +1710,245 @@ export function ChatOverlay({
         )}
       </div>
 
-      {/* Emote Quick Picker */}
+      {/* Multi-Tab Emote Quick Picker (Twitch, Sub Emotes, All Channels, BTTV/7TV) */}
       {showEmotePicker && (
         <div
           data-testid="chat-emote-picker"
           data-tv-scope="true"
-          className="shrink-0 border-t border-white/10 bg-[#0B0E14]/95 px-3 py-2.5 max-h-44 overflow-y-auto tv-scroll"
+          className="shrink-0 border-t border-white/15 bg-[#0B0E14]/98 px-3 py-2.5 max-h-64 flex flex-col gap-2 shadow-2xl"
         >
-          <div className="flex items-center justify-between gap-2 mb-2">
-            <span className="text-[11px] font-mono text-slate-400 truncate min-w-0">
-              Emotes (BTTV · 7TV · FFZ)
-            </span>
-            <button
-              type="button"
-              data-testid="chat-emote-picker-close-btn"
-              data-tv-autofocus={quickEmotes.length === 0 ? 'true' : undefined}
-              onClick={() => closeEmotePicker(true)}
-              className="tv-focusable shrink-0 text-xs text-slate-400 hover:text-white rounded px-1.5 py-0.5"
-            >
-              Close
-            </button>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {quickEmotes.slice(0, 48).map((emote) => (
+          {/* Header & Tab Strip */}
+          <div className="flex flex-col gap-1.5 shrink-0">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-mono font-semibold text-slate-300 truncate min-w-0">
+                Emote Menu · {channelDisplayName}
+              </span>
               <button
-                key={`${emote.provider}-${emote.id}-${emote.code}`}
                 type="button"
-                onClick={() => insertEmote(emote.code)}
-                className="tv-focusable flex items-center gap-1 px-2 py-1 rounded-md bg-white/5 hover:bg-white/15 border border-white/10 text-xs text-slate-200"
+                data-testid="chat-emote-picker-close-btn"
+                onClick={() => closeEmotePicker(true)}
+                className="tv-focusable shrink-0 text-xs text-slate-400 hover:text-white rounded px-1.5 py-0.5 bg-white/5 hover:bg-white/10 border border-white/10"
               >
-                <EmoteToken emote={emote} sizeClass="h-5" />
-                <span className="font-mono text-[11px]">{emote.code}</span>
+                Close
               </button>
-            ))}
+            </div>
+
+            <div
+              role="tablist"
+              aria-label="Emote categories"
+              className="grid grid-cols-4 gap-1 bg-white/[0.04] p-1 rounded-lg border border-white/10"
+            >
+              <button
+                type="button"
+                role="tab"
+                data-testid="emote-tab-twitch"
+                data-tv-autofocus={activeEmoteTab === 'twitch' ? 'true' : undefined}
+                aria-selected={activeEmoteTab === 'twitch'}
+                onClick={() => setActiveEmoteTab('twitch')}
+                className={`tv-focusable px-1.5 py-1 rounded text-[11px] font-semibold truncate transition-colors ${
+                  activeEmoteTab === 'twitch'
+                    ? 'bg-[#7C5CFF] text-white shadow-sm'
+                    : 'text-slate-300 hover:text-white hover:bg-white/10'
+                }`}
+              >
+                Twitch
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="emote-tab-sub"
+                data-tv-autofocus={activeEmoteTab === 'sub' ? 'true' : undefined}
+                aria-selected={activeEmoteTab === 'sub'}
+                onClick={() => setActiveEmoteTab('sub')}
+                className={`tv-focusable px-1.5 py-1 rounded text-[11px] font-semibold truncate transition-colors ${
+                  activeEmoteTab === 'sub'
+                    ? 'bg-[#7C5CFF] text-white shadow-sm'
+                    : 'text-slate-300 hover:text-white hover:bg-white/10'
+                }`}
+              >
+                Sub Emotes
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="emote-tab-all-channels"
+                data-tv-autofocus={activeEmoteTab === 'all-channels' ? 'true' : undefined}
+                aria-selected={activeEmoteTab === 'all-channels'}
+                onClick={() => setActiveEmoteTab('all-channels')}
+                className={`tv-focusable px-1.5 py-1 rounded text-[11px] font-semibold truncate transition-colors ${
+                  activeEmoteTab === 'all-channels'
+                    ? 'bg-[#7C5CFF] text-white shadow-sm'
+                    : 'text-slate-300 hover:text-white hover:bg-white/10'
+                }`}
+              >
+                All Channels
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="emote-tab-bttv"
+                data-tv-autofocus={activeEmoteTab === 'bttv' ? 'true' : undefined}
+                aria-selected={activeEmoteTab === 'bttv'}
+                onClick={() => setActiveEmoteTab('bttv')}
+                className={`tv-focusable px-1.5 py-1 rounded text-[11px] font-semibold truncate transition-colors ${
+                  activeEmoteTab === 'bttv'
+                    ? 'bg-[#7C5CFF] text-white shadow-sm'
+                    : 'text-slate-300 hover:text-white hover:bg-white/10'
+                }`}
+              >
+                BTTV / 7TV
+              </button>
+            </div>
+          </div>
+
+          {/* Scrollable Tab Panel Content */}
+          <div
+            data-testid={`emote-tabpanel-${activeEmoteTab}`}
+            className="overflow-y-auto tv-scroll pr-0.5 space-y-2.5 max-h-44"
+          >
+            {activeEmoteTab === 'twitch' && (
+              <div data-testid="emote-section-twitch-global">
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
+                    Global Twitch Emotes ({GLOBAL_TWITCH_EMOTES.length})
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {GLOBAL_TWITCH_EMOTES.map((emote) => (
+                    <button
+                      key={`twitch-${emote.id}-${emote.code}`}
+                      type="button"
+                      data-testid={`emote-item-${emote.code}`}
+                      onClick={() => insertEmote(emote.code)}
+                      className="tv-focusable flex items-center gap-1 px-2 py-1 rounded-md bg-white/5 hover:bg-white/15 border border-white/10 text-xs text-slate-200"
+                    >
+                      <EmoteToken emote={emote} sizeClass="h-5" />
+                      <span className="font-mono text-[11px]">{emote.code}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {activeEmoteTab === 'sub' && (
+              <div data-testid="emote-section-channel-sub">
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-violet-300">
+                    {channelDisplayName} Sub Emotes ({currentChannelSubEmotes.length})
+                  </span>
+                  <span className="text-[10px] font-mono text-slate-400">
+                    Currently Watching
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {currentChannelSubEmotes.map((emote) => (
+                    <button
+                      key={`sub-${emote.id}-${emote.code}`}
+                      type="button"
+                      data-testid={`emote-item-${emote.code}`}
+                      onClick={() => insertEmote(emote.code)}
+                      className="tv-focusable flex items-center gap-1 px-2 py-1 rounded-md bg-white/5 hover:bg-white/15 border border-white/10 text-xs text-slate-200"
+                    >
+                      <EmoteToken emote={emote} sizeClass="h-5" />
+                      <span className="font-mono text-[11px]">{emote.code}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {activeEmoteTab === 'all-channels' && (
+              <div data-testid="emote-section-all-channels" className="space-y-3">
+                {allChannelsEmoteGroups.map((group) => (
+                  <div
+                    key={group.channelLogin}
+                    data-testid={`emote-group-${group.channelLogin}`}
+                    className="rounded-lg bg-white/[0.03] border border-white/10 p-2"
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <span className="text-[11px] font-semibold text-white truncate">
+                        {group.channelDisplayName}
+                      </span>
+                      <span className="text-[10px] font-mono text-violet-300 shrink-0">
+                        {group.tierLabel}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {group.emotes.map((emote) => (
+                        <button
+                          key={`all-${group.channelLogin}-${emote.code}`}
+                          type="button"
+                          data-testid={`emote-item-${emote.code}`}
+                          onClick={() => insertEmote(emote.code)}
+                          className="tv-focusable flex items-center gap-1 px-2 py-1 rounded-md bg-white/5 hover:bg-white/15 border border-white/10 text-xs text-slate-200"
+                        >
+                          <EmoteToken emote={emote} sizeClass="h-5" />
+                          <span className="font-mono text-[11px]">{emote.code}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {activeEmoteTab === 'bttv' && (
+              <div data-testid="emote-section-bttv-combined" className="space-y-3">
+                {/* Channel BTTV / 7TV / FFZ Emotes */}
+                <div
+                  data-testid="emote-section-channel-bttv"
+                  className="rounded-lg bg-white/[0.03] border border-white/10 p-2"
+                >
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <span className="text-[10px] font-mono uppercase tracking-wider text-emerald-300">
+                      {channelDisplayName} Channel BTTV / 7TV ({resolvedChannelBttvEmotes.length})
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-400">Channel</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {resolvedChannelBttvEmotes.slice(0, 36).map((emote) => (
+                      <button
+                        key={`ch-bttv-${emote.provider}-${emote.id}-${emote.code}`}
+                        type="button"
+                        data-testid={`emote-item-${emote.code}`}
+                        onClick={() => insertEmote(emote.code)}
+                        className="tv-focusable flex items-center gap-1 px-2 py-1 rounded-md bg-white/5 hover:bg-white/15 border border-white/10 text-xs text-slate-200"
+                      >
+                        <EmoteToken emote={emote} sizeClass="h-5" />
+                        <span className="font-mono text-[11px]">{emote.code}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Global BTTV / 7TV / FFZ Emotes */}
+                <div
+                  data-testid="emote-section-global-bttv"
+                  className="rounded-lg bg-white/[0.03] border border-white/10 p-2"
+                >
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <span className="text-[10px] font-mono uppercase tracking-wider text-sky-300">
+                      Global BTTV / 7TV ({resolvedGlobalBttvEmotes.length})
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-400">Global</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {resolvedGlobalBttvEmotes.slice(0, 36).map((emote) => (
+                      <button
+                        key={`gl-bttv-${emote.provider}-${emote.id}-${emote.code}`}
+                        type="button"
+                        data-testid={`emote-item-${emote.code}`}
+                        onClick={() => insertEmote(emote.code)}
+                        className="tv-focusable flex items-center gap-1 px-2 py-1 rounded-md bg-white/5 hover:bg-white/15 border border-white/10 text-xs text-slate-200"
+                      >
+                        <EmoteToken emote={emote} sizeClass="h-5" />
+                        <span className="font-mono text-[11px]">{emote.code}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

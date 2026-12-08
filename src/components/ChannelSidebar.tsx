@@ -162,7 +162,7 @@ export function ChannelSidebar({
   const visibleFollowedCap = useMemo(
     () =>
       computeVisibleFollowedCap({
-        availableHeightPx: followedBodyHeightPx,
+        availableHeightPx: Math.max(0, followedBodyHeightPx - 12),
         totalCount: followedLiveChannels.length,
         rowHeightPx: SIDEBAR_ROW_HEIGHT_PX,
         rowGapPx: SIDEBAR_ROW_GAP_PX,
@@ -345,7 +345,7 @@ export function ChannelSidebar({
     keyPrefix: string,
     roleNoun: string
   ) => (
-    <ul className="flex flex-row lg:flex-col items-center gap-1 flex-wrap lg:flex-nowrap justify-center">
+    <ul className="flex flex-row lg:flex-col items-center gap-1 flex-wrap lg:flex-nowrap justify-center py-0.5">
       {channels.map((channel) => {
         const isLive = channel.isLive !== false;
         const isHighlighted = activePreviewChannel?.login === channel.login;
@@ -394,7 +394,7 @@ export function ChannelSidebar({
             } h-full shrink-0 bg-[#10141D]/95 backdrop-blur-md border-r border-white/12 overflow-hidden flex flex-col shadow-2xl transition-[width] duration-200`
           : `relative ${
               isMinimized ? 'w-full lg:w-[76px]' : 'w-full lg:w-[var(--cc-sidebar-w,280px)]'
-            } shrink-0 bg-[#10141D] border-b lg:border-b-0 lg:border-r border-white/8 lg:sticky lg:top-18 lg:h-[calc(100vh-4.5rem)] lg:overflow-hidden flex flex-col transition-[width] duration-200`
+            } shrink-0 lg:self-start bg-[#10141D] border-b lg:border-b-0 lg:border-r border-white/8 lg:sticky lg:top-[73px] lg:h-[calc(100vh-73px)] lg:overflow-hidden flex flex-col transition-[width] duration-200`
       }
     >
       {/* Unified Single-Row Top Toolbar (same height in minimized & expanded modes) */}
@@ -510,12 +510,12 @@ export function ChannelSidebar({
             className="shrink-0"
           >
             <div
-              className={`h-4 mb-1.5 flex items-center ${
-                isMinimized ? 'justify-center' : 'justify-between px-2'
-              }`}
+              className={`h-4 ${
+                isMinimized ? 'mb-2 justify-center' : 'mb-1.5 justify-between px-2'
+              } flex items-center`}
             >
               {isMinimized ? (
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 leading-none">
                   PIN
                 </span>
               ) : (
@@ -597,12 +597,12 @@ export function ChannelSidebar({
           className="flex-1 min-h-0 flex flex-col pt-2 border-t border-white/8 first:pt-0 first:border-t-0"
         >
           <div
-            className={`h-4 mb-1.5 shrink-0 flex items-center ${
-              isMinimized ? 'justify-center' : 'justify-between px-2'
-            }`}
+            className={`h-4 ${
+              isMinimized ? 'mb-2 justify-center' : 'mb-1.5 justify-between px-2'
+            } shrink-0 flex items-center`}
           >
             {isMinimized ? (
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 leading-none">
                 LIVE
               </span>
             ) : (
@@ -632,8 +632,8 @@ export function ChannelSidebar({
                   ref={followedListBoxRef}
                   className={
                     showAllFollowed
-                      ? 'flex-1 min-h-0 overflow-y-auto tv-scroll pr-0.5'
-                      : 'min-h-0 overflow-hidden'
+                      ? 'flex-1 min-h-0 overflow-y-auto tv-scroll py-1.5 pr-0.5'
+                      : 'min-h-0 overflow-hidden py-1.5'
                   }
                 >
                   {isMinimized ? (
@@ -692,7 +692,7 @@ export function ChannelSidebar({
 
                 {/* Small Middle Tab between last visible followed stream and first suggestion */}
                 {showFollowedExpandTab && (
-                  <div className="pt-1.5 shrink-0 flex justify-center">
+                  <div className="pt-1.5 pb-0.5 shrink-0 flex justify-center">
                     <button
                       type="button"
                       data-testid="sidebar-followed-expand-tab"
@@ -739,13 +739,16 @@ export function ChannelSidebar({
           className="shrink-0 px-2.5 py-2.5 border-t border-white/8 bg-[#0D1119]"
         >
           <div
-            className={`h-4 mb-1.5 flex items-center ${
-              isMinimized ? 'justify-center' : 'justify-between px-2'
-            }`}
+            className={`h-4 ${
+              isMinimized ? 'mb-2 justify-center' : 'mb-1.5 justify-between px-2'
+            } flex items-center`}
           >
             {isMinimized ? (
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                SUG
+              <span
+                data-testid="sidebar-minimized-suggestions-label"
+                className="text-[10px] font-semibold tracking-tight text-slate-500 leading-none"
+              >
+                Sugg..
               </span>
             ) : (
               <>
