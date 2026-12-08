@@ -471,9 +471,13 @@ export function PlayerView({
           ) {
             setShowOsd(true);
             setOsdActivityNonce((n) => n + 1);
-            window.setTimeout(() => {
-              qualityBtnRef.current?.focus({ preventScroll: true });
-            }, 30);
+            if (remoteStateRef.current.showOsd && qualityBtnRef.current) {
+              qualityBtnRef.current.focus({ preventScroll: true });
+            } else {
+              window.setTimeout(() => {
+                qualityBtnRef.current?.focus({ preventScroll: true });
+              }, 30);
+            }
             return true;
           }
         }

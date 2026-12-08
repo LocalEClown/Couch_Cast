@@ -37,6 +37,10 @@ async function startServer() {
     nativeVersion: readPackageVersion(),
   });
 
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API route not found.' });
+  });
+
   if (IS_PROD && fs.existsSync(DIST_DIR)) {
     app.use(express.static(DIST_DIR));
     app.get('*', (_req, res) => {

@@ -106,21 +106,87 @@ describe('findNextSpatialCandidate', () => {
     );
   });
 
-  it('moves laterally between 2 columns without jumping up within the same column', () => {
-    const twoCol: Array<SpatialCandidate<string>> = [
-      { id: 'col1-input', rect: rect(73, 394, 480, 48) },
-      { id: 'col1-submit', rect: rect(73, 468, 160, 48) },
-      { id: 'col2-qr-btn', rect: rect(690, 560, 210, 48) },
+  it('never leaps diagonally to another row on ArrowLeft/ArrowRight at row edges', () => {
+    const heroAndChips: Array<SpatialCandidate<string>> = [
+      { id: 'hero-watch', rect: rect(1048, 470, 128, 54) },
+      { id: 'hero-pin', rect: rect(1318, 470, 88, 54) },
+      { id: 'chip-wow', rect: rect(635, 609, 154, 38) },
+      { id: 'chip-gta', rect: rect(1085, 609, 160, 38) },
+      { id: 'chip-row2', rect: rect(312, 659, 200, 38) },
     ];
 
-    const submit = twoCol[1];
+    // Left from leftmost hero CTA must return null (allowing zone exit to Sidebar), NOT jump down to chip-wow
     assert.equal(
       findNextSpatialCandidate(
-        submit.rect,
-        twoCol.filter((c) => c.id !== 'col1-submit'),
+        heroAndChips[0].rect,
+        heroAndChips.filter((c) => c.id !== 'hero-watch'),
+        'ArrowLeft'
+      ),
+      null
+    );
+
+    // Right from rightmost chip on row 1 must return null, NOT jump up to hero-pin
+    assert.equal(
+      findNextSpatialCandidate(
+        heroAndChips[3].rect,
+        heroAndChips.filter((c) => c.id !== 'chip-gta'),
         'ArrowRight'
       ),
-      'col2-qr-btn'
+      null
+    );
+
+    // Right from sole chip on row 2 must return null, NOT jump up to row 1
+    assert.equal(
+      findNextSpatialCandidate(
+        heroAndChips[4].rect,
+        heroAndChips.filter((c) => c.id !== 'chip-row2'),
+        'ArrowRight'
+      ),
+      null
+    );
+  });
+
+  it('never skips an immediately adjacent right-aligned Settings row on ArrowDown and rejects distant sideways ArrowUp targets', () => {
+    const settingsRows: Array<SpatialCandidate<string>> = [
+      { id: 'q-1080p60', rect: rect(990, 306, 66, 36) },
+      { id: 'q-1080p30', rect: rect(1064, 306, 68, 36) },
+      { id: 'q-720p60', rect: rect(1138, 306, 58, 36) },
+      { id: 'prev-on', rect: rect(1214, 379, 45, 36) },
+      { id: 'prev-off', rect: rect(1261, 379, 48, 36) },
+      { id: 'prev-360p', rect: rect(1131, 450, 77, 36) },
+    ];
+
+    for (const srcId of ['q-1080p60', 'q-1080p30', 'q-720p60']) {
+      const src = settingsRows.find((c) => c.id === srcId)!;
+      assert.equal(
+        findNextSpatialCandidate(
+          src.rect,
+          settingsRows.filter((c) => c.id !== srcId),
+          'ArrowDown'
+        ),
+        'prev-on'
+      );
+    }
+
+    // Pressing ArrowLeft from row 2 or row 3 must return null (returning cleanly to Settings rail), not jump up to row 1
+    const prevOn = settingsRows.find((c) => c.id === 'prev-on')!;
+    assert.equal(
+      findNextSpatialCandidate(
+        prevOn.rect,
+        settingsRows.filter((c) => c.id !== 'prev-on'),
+        'ArrowLeft'
+      ),
+      null
+    );
+
+    // Pressing ArrowUp from far-left Followed card must NOT leap 760px sideways to Refresh Live Status
+    const followedMain: Array<SpatialCandidate<string>> = [
+      { id: 'refresh-btn', rect: rect(1220, 133, 160, 40) },
+      { id: 'card1-open', rect: rect(333, 529, 127, 40) },
+    ];
+    assert.equal(
+      findNextSpatialCandidate(followedMain[1].rect, [followedMain[0]], 'ArrowUp'),
+      null
     );
   });
 
@@ -205,14 +271,13 @@ describe('findNextSpatialCandidate', () => {
 });
 
 describe('findCrossZoneCandidate', () => {
-  it('enters Main from Sidebar smoothly even across large vertical gaps and picks the closest aligned item', () => {
-    const sidebarTop = rect(20, 140, 180, 44);
-    const mainItems: Array<SpatialCandidate<string>> = [
-      { id: 'main-watch', rect: rect(340, 480, 110, 42) },
-      { id: 'main-pin', rect: rect(520, 480, 70, 42) },
-      { id: 'main-card2', rect: rect(340, 820, 110, 42) },
+  it('enters Main from Sidebar smoothly and prefers the nearest entering column over a far second column', () => {
+    const sidebarPin = rect(237, 646, 30, 30);
+    const loginPanels: Array<SpatialCandidate<string>> = [
+      { id: 'col1-use-local', rect: rect(345, 530, 160, 44) },
+      { id: 'col2-qr-btn', rect: rect(909, 642, 180, 44) },
     ];
-    assert.equal(findCrossZoneCandidate(sidebarTop, mainItems, 'ArrowRight'), 'main-watch');
+    assert.equal(findCrossZoneCandidate(sidebarPin, loginPanels, 'ArrowRight'), 'col1-use-local');
   });
 
   it('returns to the vertically closest sidebar item when pressing Left from main content', () => {

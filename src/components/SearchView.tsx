@@ -4,6 +4,7 @@ import type { StreamChannel, VideoPreviewSettings } from '../types/twitch';
 import { createCustomChannel } from '../data/channels';
 import { formatViewerCount, validateChannelLogin } from '../utils/bttvParser';
 import { logOperationError } from '../utils/errorLogger';
+import { readJsonResponse } from '../utils/safeJson';
 import { useChannelHold } from '../hooks/useChannelHold';
 import { LiveStreamPreview } from './LiveStreamPreview';
 
@@ -101,9 +102,9 @@ export function SearchView({
         if (!res.ok) {
           throw new Error(`HTTP ${res.status} checking Twitch channel status`);
         }
-        const data = (await res.json()) as { channels?: StreamChannel[] };
+        const data = await readJsonResponse<{ channels?: StreamChannel[] }>(res);
         if (cancelled) return;
-        const found = Array.isArray(data.channels) ? data.channels[0] : null;
+        const found = data && Array.isArray(data.channels) ? data.channels[0] : null;
         setLookupChannel(found ?? createCustomChannel(validHandleCandidate));
       } catch (error: unknown) {
         if (!cancelled) {

@@ -319,11 +319,21 @@ export function useSpatialNavigation({
                 return headerTarget ? focusElement(headerTarget) : false;
               }
               if (direction === 'ArrowRight') {
-                const rightPool =
-                  byZone['settings-nav'].length > 0 ? byZone['settings-nav'] : byZone.main;
+                if (byZone['settings-nav'].length > 0) {
+                  const activeCat = byZone['settings-nav'].find(
+                    (el) => el.getAttribute('aria-current') === 'page'
+                  );
+                  if (activeCat) return focusElement(activeCat);
+                  const railTarget = findCrossZoneCandidate(
+                    currentRect,
+                    toCandidates(byZone['settings-nav']),
+                    'ArrowRight'
+                  );
+                  return railTarget ? focusElement(railTarget) : false;
+                }
                 const rightTarget = findCrossZoneCandidate(
                   currentRect,
-                  toCandidates(rightPool),
+                  toCandidates(byZone.main),
                   'ArrowRight'
                 );
                 return rightTarget ? focusElement(rightTarget) : false;
@@ -369,14 +379,60 @@ export function useSpatialNavigation({
             }
 
             if (zone === 'main') {
-              const withinMain = findNextSpatialCandidate(
-                currentRect,
-                toCandidates(byZone.main),
-                direction
-              );
-              if (withinMain) {
-                return focusElement(withinMain);
+              const columnEl = active.closest<HTMLElement>('[data-tv-column]');
+              const columnsWrap = columnEl?.closest<HTMLElement>('[data-tv-columns="true"]');
+
+              if (columnEl && columnsWrap) {
+                const colItems = byZone.main.filter((el) => columnEl.contains(el));
+                const withinCol = findNextSpatialCandidate(
+                  currentRect,
+                  toCandidates(colItems),
+                  direction
+                );
+                if (withinCol) {
+                  return focusElement(withinCol);
+                }
+
+                if (direction === 'ArrowLeft' || direction === 'ArrowRight') {
+                  const allColumns = Array.from(
+                    columnsWrap.querySelectorAll<HTMLElement>('[data-tv-column]')
+                  ).filter((c) => c.getBoundingClientRect().width > 0);
+                  const colRect = columnEl.getBoundingClientRect();
+                  // Only treat columns as side-by-side when they actually overlap vertically
+                  const sideColumns = allColumns.filter((c) => {
+                    if (c === columnEl) return false;
+                    const r = c.getBoundingClientRect();
+                    const yOv = Math.min(colRect.bottom, r.bottom) - Math.max(colRect.top, r.top);
+                    if (yOv <= 0) return false;
+                    return direction === 'ArrowRight'
+                      ? r.left >= colRect.right - 8
+                      : r.right <= colRect.left + 8;
+                  });
+                  if (sideColumns.length > 0) {
+                    const sideItems = byZone.main.filter((el) =>
+                      sideColumns.some((c) => c.contains(el))
+                    );
+                    const nextColItem = findCrossZoneCandidate(
+                      currentRect,
+                      toCandidates(sideItems),
+                      direction
+                    );
+                    if (nextColItem) {
+                      return focusElement(nextColItem);
+                    }
+                  }
+                }
+              } else {
+                const withinMain = findNextSpatialCandidate(
+                  currentRect,
+                  toCandidates(byZone.main),
+                  direction
+                );
+                if (withinMain) {
+                  return focusElement(withinMain);
+                }
               }
+
               if (direction === 'ArrowUp' && byZone.header.length > 0) {
                 const headerTarget = findCrossZoneCandidate(
                   currentRect,

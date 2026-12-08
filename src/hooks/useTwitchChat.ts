@@ -13,6 +13,7 @@ import {
   type TwitchBadgeLookup,
 } from '../utils/twitchBadges';
 import { logOperationError } from '../utils/errorLogger';
+import { readJsonResponse } from '../utils/safeJson';
 
 interface UseTwitchChatOptions {
   channel: StreamChannel;
@@ -132,7 +133,7 @@ export function useTwitchChat({
         if (!res.ok) {
           throw new Error(`HTTP ${res.status} loading global emotes`);
         }
-        const data = await res.json();
+        const data = await readJsonResponse<{ emotes?: BttvEmote[] }>(res);
         if (cancelled || !data || !Array.isArray(data.emotes)) return;
         setGlobalEmotes(data.emotes);
       } catch (error: unknown) {
@@ -157,7 +158,7 @@ export function useTwitchChat({
         if (!res.ok) {
           throw new Error(`HTTP ${res.status} loading channel emotes`);
         }
-        const data = await res.json();
+        const data = await readJsonResponse<{ emotes?: BttvEmote[] }>(res);
         if (cancelled || !data || !Array.isArray(data.emotes)) return;
         setChannelEmotes(data.emotes);
       } catch (error: unknown) {
@@ -182,10 +183,10 @@ export function useTwitchChat({
         if (!res.ok) {
           throw new Error(`HTTP ${res.status} loading channel badges`);
         }
-        const data = (await res.json()) as {
+        const data = await readJsonResponse<{
           global?: TwitchBadgeDef[];
           channelBadges?: TwitchBadgeDef[];
-        };
+        }>(res);
         if (cancelled || !data) return;
         if (Array.isArray(data.global) && data.global.length > 0) {
           setGlobalBadges(data.global);

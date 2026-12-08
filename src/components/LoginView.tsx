@@ -342,10 +342,11 @@ export function LoginView({
         </p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 items-stretch">
+      <div data-tv-columns="true" className="grid grid-cols-1 lg:grid-cols-2 gap-8 items-stretch">
         {/* Column 1: Zero-Config Living-Room Profile / Active Account Summary */}
         <section
           aria-label="Twitch profile sign in"
+          data-tv-column="left"
           className="rounded-2xl bg-[#141923] border border-white/8 p-8 flex flex-col justify-between gap-6"
         >
           {isSignedIn ? (
@@ -472,6 +473,7 @@ export function LoginView({
         <section
           aria-label="Twitch TV device code and browser OAuth"
           data-testid="twitch-oauth-panel"
+          data-tv-column="right"
           className="rounded-2xl bg-[#141923] border border-white/8 p-8 flex flex-col justify-between gap-6"
         >
           <div className="space-y-5">

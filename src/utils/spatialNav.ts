@@ -17,12 +17,13 @@ export interface SpatialCandidate<T = unknown> {
 /**
  * Computes the best next focusable target in a 2D living-room TV layout for D-Pad / Arrow navigation.
  *
- * Horizontal moves strictly prioritize true same-row (Y-overlapping) neighbors first, then a tight
- * near-row band scaled by the smaller element height (so tall cards never hijack small footer buttons),
- * and finally an adjacent-column fallback for 2-column panels.
+ * Horizontal moves stay strictly on the same visual row (Y-overlapping elements first, with only a
+ * small alignment tolerance for uneven button heights on the same row). They never leap diagonally
+ * across distant rows or sections.
  *
- * Vertical moves prioritize same-column (X-overlapping) rows with strong perpendicular penalties so
- * pressing Up/Down stays aligned in the current column without skipping nearby intermediate toolbars.
+ * Vertical moves prioritize same-column (X-overlapping) rows while refusing to skip an immediately
+ * adjacent off-axis row (such as right-aligned Settings controls) and rejecting distant cross-screen
+ * horizontal jumps so focus can exit cleanly into adjacent landmark zones (like the top Header).
  */
 export function findNextSpatialCandidate<T>(
   current: RectLike,
@@ -41,9 +42,6 @@ export function findNextSpatialCandidate<T>(
 
     let bestNearRowId: T | null = null;
     let bestNearRowScore = Number.POSITIVE_INFINITY;
-
-    let bestColumnId: T | null = null;
-    let bestColumnScore = Number.POSITIVE_INFINITY;
 
     for (const cand of candidates) {
       const r = cand.rect;
@@ -73,9 +71,9 @@ export function findNextSpatialCandidate<T>(
         const overlapRatio = Math.min(1, yOverlap / minH);
         const score =
           primaryGap * 1.0 +
-          verticalDist * 0.65 +
-          (1 - overlapRatio) * 20 +
-          Math.hypot(cx - curCx, cy - curCy) * 0.05;
+          verticalDist * 0.55 +
+          (1 - overlapRatio) * 16 +
+          Math.hypot(cx - curCx, cy - curCy) * 0.03;
 
         if (score < bestOverlapScore) {
           bestOverlapScore = score;
@@ -84,34 +82,21 @@ export function findNextSpatialCandidate<T>(
         continue;
       }
 
-      // Tier 2: Tight near-row band bounded by the SMALLER item height so tall cards don't steal small row buttons
-      const verticalGap = Math.max(0, r.top > current.bottom ? r.top - current.bottom : current.top - r.bottom);
-      const tightRowBand = minH * 0.75 + 14;
-      if (verticalDist <= tightRowBand) {
-        const score = primaryGap * 1.1 + verticalGap * 2.8 + verticalDist * 0.45;
+      // Tier 2: Small vertical tolerance ONLY for slightly offset controls on the same visual row
+      const verticalGap = Math.max(
+        0,
+        r.top > current.bottom ? r.top - current.bottom : current.top - r.bottom
+      );
+      if (verticalGap <= 10 && verticalDist <= minH * 0.55 + 10) {
+        const score = primaryGap * 1.05 + verticalGap * 3.0 + verticalDist * 0.45;
         if (score < bestNearRowScore) {
           bestNearRowScore = score;
           bestNearRowId = cand.id;
         }
-        continue;
-      }
-
-      // Tier 3: Adjacent column fallback (e.g. 2-column Login or Settings panels) without jumping into unrelated headers
-      const separatedHorizontally =
-        direction === 'ArrowRight'
-          ? r.left >= current.right + 36
-          : current.left >= r.right + 36;
-
-      if (separatedHorizontally && verticalDist <= 180) {
-        const score = primaryGap * 0.9 + verticalDist * 2.4;
-        if (score < bestColumnScore) {
-          bestColumnScore = score;
-          bestColumnId = cand.id;
-        }
       }
     }
 
-    return bestOverlapId ?? bestNearRowId ?? bestColumnId;
+    return bestOverlapId ?? bestNearRowId;
   }
 
   const pickVerticalBest = (strictVerticalEdge: boolean, enforceCone: boolean): T | null => {
@@ -155,25 +140,35 @@ export function findNextSpatialCandidate<T>(
             ? Math.max(0, current.left - r.right)
             : Math.max(0, r.left - current.right);
 
-      if (enforceCone && xOverlap <= 0 && horizontalGap > Math.max(150, primaryGap * 2.4)) {
-        continue;
+      // Reject far-off diagonal targets unless they sit on a very close adjacent section row
+      if (enforceCone && xOverlap <= 0) {
+        const maxHorizontalReach = Math.min(440, Math.max(240, primaryGap * 1.45));
+        if (horizontalGap > maxHorizontalReach) {
+          continue;
+        }
+      } else if (!enforceCone && xOverlap <= 0) {
+        // Even in the relaxed pass, never leap > 440px sideways when the target is far vertically
+        if (primaryGap > 180 && horizontalGap > 440) {
+          continue;
+        }
       }
 
       const centerOffset = Math.abs(cx - curCx);
       const minW = Math.max(1, Math.min(current.width, r.width));
-      const overlapRatio = xOverlap > 0 ? Math.min(1, xOverlap / minW) : 0;
+      const hasMeaningfulOverlap = xOverlap >= Math.min(8, minW * 0.25);
+      const overlapRatio = hasMeaningfulOverlap ? Math.min(1, xOverlap / minW) : 0;
 
       const score =
-        xOverlap > 0
-          ? primaryGap * 1.55 +
-            centerOffset * 0.22 +
-            (1 - overlapRatio) * 14 +
-            Math.hypot(cx - curCx, cy - curCy) * 0.05
-          : primaryGap * 1.55 +
-            horizontalGap * 2.25 +
+        hasMeaningfulOverlap
+          ? primaryGap * 1.35 +
             centerOffset * 0.2 +
-            32 +
-            Math.hypot(cx - curCx, cy - curCy) * 0.05;
+            (1 - overlapRatio) * 32 +
+            Math.hypot(cx - curCx, cy - curCy) * 0.03
+          : primaryGap * 2.2 +
+            horizontalGap * 1.15 +
+            centerOffset * 0.1 +
+            36 +
+            Math.hypot(cx - curCx, cy - curCy) * 0.03;
 
       if (score < bestScore) {
         bestScore = score;
@@ -192,8 +187,8 @@ export function findNextSpatialCandidate<T>(
 }
 
 /**
- * Selects the best entry candidate when crossing cleanly from one landmark zone to an adjacent zone
- * (e.g. Sidebar -> Main, Main -> Sidebar, Top of Main/Sidebar -> Header, Header -> Main).
+ * Selects the best entry candidate when crossing cleanly from one landmark zone or column
+ * to an adjacent zone (e.g. Sidebar -> Main, Main -> Sidebar, Column 1 -> Column 2, Top -> Header).
  */
 export function findCrossZoneCandidate<T>(
   current: RectLike,
@@ -216,7 +211,8 @@ export function findCrossZoneCandidate<T>(
     const cy = r.top + r.height / 2;
 
     if (isHorizontal) {
-      // Entering a side zone: strongly prefer vertical alignment and the nearest entering edge
+      // Entering a side zone: strongly prefer the nearest entering column edge so focus never
+      // leapfrogs Column 1 to land in Column 2, while breaking ties by vertical proximity.
       const yOverlap = Math.min(current.bottom, r.bottom) - Math.max(current.top, r.top);
       const verticalGap =
         yOverlap > 0
@@ -231,9 +227,9 @@ export function findCrossZoneCandidate<T>(
           : Math.max(0, current.left - r.right);
 
       const score =
-        (yOverlap > 0 ? 0 : verticalGap * 2.2 + 24) +
-        verticalDist * 0.85 +
-        edgeDist * 0.45;
+        edgeDist * 1.65 +
+        (yOverlap > 0 ? 0 : verticalGap * 1.15 + 16) +
+        verticalDist * 0.45;
 
       if (score < bestScore) {
         bestScore = score;

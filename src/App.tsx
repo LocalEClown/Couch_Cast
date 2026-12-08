@@ -18,6 +18,7 @@ import { useGamepadNav, type GamepadAction } from './hooks/useGamepadNav';
 import { useSpatialNavigation } from './hooks/useSpatialNavigation';
 import { cycleTabOrder } from './utils/spatialNav';
 import { logOperationError } from './utils/errorLogger';
+import { readJsonResponse } from './utils/safeJson';
 import {
   computePinnedAlertDismissDelayMs,
   evaluatePinnedLiveTransitions,
@@ -171,11 +172,12 @@ export default function App() {
       }
       const res = await fetch('/api/auth/session', { headers, cache: 'no-store' });
       if (!res.ok) return;
-      const data = (await res.json()) as {
+      const data = await readJsonResponse<{
         capabilities?: AuthCapabilities;
         authenticated?: boolean;
         session?: AuthSession;
-      };
+      }>(res);
+      if (!data) return;
       if (data.capabilities) {
         setAuthCapabilities(data.capabilities);
       }
@@ -208,14 +210,24 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     let initialLoad = true;
+    let retryTimer: number | null = null;
 
-    const loadDirectory = async () => {
+    const loadDirectory = async (allowRetry = false) => {
       try {
-        const res = await fetch('/api/twitch/live');
+        const res = await fetch('/api/twitch/live', { cache: 'no-store' });
         if (!res.ok) {
           throw new Error(`HTTP ${res.status} fetching live Twitch directory`);
         }
-        const data = (await res.json()) as { channels?: StreamChannel[] };
+        const data = await readJsonResponse<{ channels?: StreamChannel[] }>(res);
+        if (!data) {
+          if (allowRetry && !cancelled && retryTimer === null) {
+            retryTimer = window.setTimeout(() => {
+              retryTimer = null;
+              void loadDirectory(false);
+            }, 3000);
+          }
+          return;
+        }
         if (cancelled || !Array.isArray(data.channels) || data.channels.length === 0) return;
         setDirectoryChannels(data.channels);
         if (initialLoad) {
@@ -231,15 +243,18 @@ export default function App() {
       }
     };
 
-    void loadDirectory();
+    void loadDirectory(true);
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      void loadDirectory();
+      void loadDirectory(false);
     }, 60_000);
 
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+      }
     };
   }, []);
 
@@ -258,8 +273,8 @@ export default function App() {
               body: JSON.stringify({ logins: loginsToCheck }),
             });
             if (!res.ok) return;
-            const data = (await res.json()) as { channels?: StreamChannel[] };
-            if (!Array.isArray(data.channels)) return;
+            const data = await readJsonResponse<{ channels?: StreamChannel[] }>(res);
+            if (!data || !Array.isArray(data.channels)) return;
             const nextMap: Record<string, StreamChannel> = {};
             for (const ch of data.channels) {
               nextMap[ch.login] = ch;
@@ -283,8 +298,8 @@ export default function App() {
               cache: 'no-store',
             });
             if (!res.ok) return;
-            const data = (await res.json()) as { channels?: StreamChannel[] };
-            if (Array.isArray(data.channels)) {
+            const data = await readJsonResponse<{ channels?: StreamChannel[] }>(res);
+            if (data && Array.isArray(data.channels)) {
               setAccountFollowedChannels(data.channels);
             }
           })()
@@ -401,8 +416,8 @@ export default function App() {
       try {
         const res = await fetch('/api/updates/status', { cache: 'no-store' });
         if (!res.ok || cancelled) return;
-        const initial = (await res.json()) as AppUpdateStatus;
-        if (cancelled) return;
+        const initial = await readJsonResponse<AppUpdateStatus>(res);
+        if (!initial || cancelled) return;
         setUpdateStatus(initial);
 
         if (
@@ -560,11 +575,14 @@ export default function App() {
           preferencesHydratedRef.current = true;
           return;
         }
-        const data = (await res.json()) as {
+        const data = await readJsonResponse<{
           hasSavedState?: boolean;
           snapshot?: LocalAccountSnapshot;
-        };
-        if (cancelled) return;
+        }>(res);
+        if (!data || cancelled) {
+          preferencesHydratedRef.current = true;
+          return;
+        }
 
         if (data.hasSavedState && data.snapshot && !mutatedBeforeHydrateRef.current) {
           const saved = data.snapshot;
