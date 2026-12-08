@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
+  AtSign,
   BarChart3,
+  CornerDownRight,
   Flame,
+  Gem,
   Gift,
   Maximize2,
+  Megaphone,
   Move,
   Pin,
   RotateCcw,
   Send,
   Smile,
   Sparkles,
+  Star,
   X,
 } from 'lucide-react';
 import type { BttvEmote, ChatMessage, ChatOverlaySettings, ChatTopEvent } from '../types/twitch';
@@ -737,6 +742,13 @@ export function ChatOverlay({
 
   const eventBannerAccent = (kind: ChatTopEvent['kind']) => {
     switch (kind) {
+      case 'mention':
+        return {
+          bg: 'bg-red-600/28 border-red-500/60',
+          badge: 'bg-red-500/45 text-red-50 border-red-400/60',
+          bar: 'bg-red-400',
+          Icon: AtSign,
+        };
       case 'poll':
         return {
           bg: 'bg-sky-500/18 border-sky-400/35',
@@ -751,28 +763,107 @@ export function ChatOverlay({
           bar: 'bg-amber-400',
           Icon: Flame,
         };
-      case 'pinned':
+      case 'cheer':
+        return {
+          bg: 'bg-amber-500/20 border-amber-400/45',
+          badge: 'bg-amber-500/35 text-amber-100 border-amber-400/50',
+          bar: 'bg-amber-400',
+          Icon: Gem,
+        };
+      case 'sub':
+        return {
+          bg: 'bg-violet-500/22 border-violet-400/45',
+          badge: 'bg-violet-500/35 text-violet-100 border-violet-400/50',
+          bar: 'bg-violet-400',
+          Icon: Star,
+        };
+      case 'gift-sub':
+        return {
+          bg: 'bg-fuchsia-500/20 border-fuchsia-400/45',
+          badge: 'bg-fuchsia-500/35 text-fuchsia-100 border-fuchsia-400/50',
+          bar: 'bg-fuchsia-400',
+          Icon: Gift,
+        };
       case 'announcement':
+        return {
+          bg: 'bg-[#7C5CFF]/22 border-[#7C5CFF]/50',
+          badge: 'bg-[#7C5CFF]/35 text-violet-100 border-[#7C5CFF]/55',
+          bar: 'bg-[#7C5CFF]',
+          Icon: Megaphone,
+        };
+      case 'pinned':
         return {
           bg: 'bg-[#7C5CFF]/20 border-[#7C5CFF]/45',
           badge: 'bg-[#7C5CFF]/35 text-violet-100 border-[#7C5CFF]/50',
           bar: 'bg-[#7C5CFF]',
           Icon: Pin,
         };
-      case 'gift-sub':
-        return {
-          bg: 'bg-fuchsia-500/18 border-fuchsia-400/40',
-          badge: 'bg-fuchsia-500/30 text-fuchsia-100 border-fuchsia-400/40',
-          bar: 'bg-fuchsia-400',
-          Icon: Gift,
-        };
       default:
         return {
-          bg: 'bg-emerald-500/16 border-emerald-400/35',
-          badge: 'bg-emerald-500/28 text-emerald-100 border-emerald-400/40',
+          bg: 'bg-emerald-500/18 border-emerald-400/40',
+          badge: 'bg-emerald-500/30 text-emerald-100 border-emerald-400/45',
           bar: 'bg-emerald-400',
           Icon: Sparkles,
         };
+    }
+  };
+
+  const renderMessageText = (value: string, hasBits?: boolean) => {
+    if (!hasBits) return value;
+    // Highlight inline Twitch Cheer tokens (e.g. Cheer100, PogChamp500, Kappa50) in gold
+    const parts = value.split(/(\b[A-Za-z]{2,20}[1-9][0-9]{0,6}\b)/g);
+    return parts.map((part, idx) =>
+      idx % 2 === 1 ? (
+        <span key={idx} className="font-mono font-bold text-amber-300">
+          {part}
+        </span>
+      ) : (
+        <span key={idx}>{part}</span>
+      )
+    );
+  };
+
+  const getMessageCardClass = (msg: ChatMessage): string => {
+    if (msg.isMention) {
+      return 'bg-red-500/24 border-l-[3px] border-red-500 rounded-r-lg px-2.5 py-1.5 -mx-1.5';
+    }
+    switch (msg.kind) {
+      case 'highlighted':
+        return 'bg-[#7C5CFF]/24 border-l-[3px] border-[#A78BFA] rounded-r-lg px-2.5 py-1.5 -mx-1.5';
+      case 'gigantified':
+        return 'bg-fuchsia-500/16 border-l-[3px] border-fuchsia-400 rounded-r-lg px-2.5 py-1.5 -mx-1.5';
+      case 'animated':
+        return 'bg-sky-500/16 border-l-[3px] border-sky-400 rounded-r-lg px-2.5 py-1.5 -mx-1.5';
+      case 'cheer':
+        return 'bg-amber-500/18 border-l-[3px] border-amber-400 rounded-r-lg px-2.5 py-1.5 -mx-1.5';
+      case 'gift-sub':
+        return 'bg-fuchsia-500/18 border-l-[3px] border-fuchsia-400 rounded-r-lg px-2.5 py-1.5 -mx-1.5';
+      case 'sub':
+        return 'bg-violet-500/20 border-l-[3px] border-violet-400 rounded-r-lg px-2.5 py-1.5 -mx-1.5';
+      case 'raid':
+        return 'bg-emerald-500/18 border-l-[3px] border-emerald-400 rounded-r-lg px-2.5 py-1.5 -mx-1.5';
+      case 'hype-train':
+        return 'bg-amber-500/20 border-l-[3px] border-amber-400 rounded-r-lg px-2.5 py-1.5 -mx-1.5';
+      case 'pinned-paid':
+        return 'bg-[#7C5CFF]/22 border-l-[3px] border-amber-300 rounded-r-lg px-2.5 py-1.5 -mx-1.5';
+      case 'announcement': {
+        const c = (msg.announcementColor || '').toUpperCase();
+        if (c === 'BLUE') {
+          return 'bg-sky-500/18 border-l-[3px] border-sky-400 rounded-r-lg px-2.5 py-1.5 -mx-1.5';
+        }
+        if (c === 'GREEN') {
+          return 'bg-emerald-500/18 border-l-[3px] border-emerald-400 rounded-r-lg px-2.5 py-1.5 -mx-1.5';
+        }
+        if (c === 'ORANGE') {
+          return 'bg-orange-500/18 border-l-[3px] border-orange-400 rounded-r-lg px-2.5 py-1.5 -mx-1.5';
+        }
+        return 'bg-[#7C5CFF]/22 border-l-[3px] border-[#9D84FF] rounded-r-lg px-2.5 py-1.5 -mx-1.5';
+      }
+      default:
+        if (msg.bits && msg.bits > 0) {
+          return 'bg-amber-500/18 border-l-[3px] border-amber-400 rounded-r-lg px-2.5 py-1.5 -mx-1.5';
+        }
+        return '';
     }
   };
 
@@ -1053,60 +1144,199 @@ export function ChatOverlay({
           }`}
         >
           <div ref={contentRef} className="space-y-2.5">
-            {messages.map((msg) => (
-              <div
-                key={msg.id}
-                className={`break-words ${scale.text} text-[#F1F5F9] [text-shadow:0_1px_2px_rgba(0,0,0,0.85)]`}
-              >
-                {settings.showTimestamps && (
-                  <span className="font-mono text-[11px] text-slate-400 mr-1.5 tabular-nums">
-                    {msg.timestamp}
-                  </span>
-                )}
+            {messages.map((msg) => {
+              const cardClass = getMessageCardClass(msg);
+              const isNoticeWithoutBody =
+                Boolean(msg.systemText) && (!msg.rawText || msg.tokens.length === 0);
 
-                {(msg.badgeVersions && msg.badgeVersions.length > 0
-                  ? msg.badgeVersions
-                  : msg.badges.map((badge) => ({
-                      setId: badge,
-                      version: badge === 'subscriber' || badge === 'founder' ? '0' : '1',
-                    }))
-                ).map((entry, badgeIdx) => (
-                  <ChatBadgeToken
-                    key={`${entry.setId}-${entry.version}-${badgeIdx}`}
-                    setId={entry.setId}
-                    version={entry.version}
-                    badgeLookup={badgeLookup}
-                    sizeClass={scale.badge}
-                  />
-                ))}
+              // For Twitch "Gigantify an Emote" Power-Up, find the last emote token and display it large
+              let gigantifiedTokenIdx = -1;
+              if (msg.isGigantified && msg.tokens.length > 0) {
+                for (let t = msg.tokens.length - 1; t >= 0; t -= 1) {
+                  if (msg.tokens[t].type === 'twitch-emote' || msg.tokens[t].type === 'bttv') {
+                    gigantifiedTokenIdx = t;
+                    break;
+                  }
+                }
+              }
+              const gigantifiedToken =
+                gigantifiedTokenIdx >= 0 ? msg.tokens[gigantifiedTokenIdx] : null;
+              const inlineTokens =
+                gigantifiedTokenIdx >= 0
+                  ? msg.tokens.filter((_, idx) => idx !== gigantifiedTokenIdx)
+                  : msg.tokens;
 
-                <span className="font-semibold mr-1.5" style={{ color: msg.color }}>
-                  {msg.username}:
-                </span>
+              const headerBadgeText = msg.isMention
+                ? msg.isDirectReply
+                  ? 'REPLY TO YOU'
+                  : '@MENTION'
+                : msg.highlightLabel;
 
-                <span>
-                  {msg.tokens.map((token, idx) => {
-                    if (token.type === 'text') {
-                      return <span key={idx}>{token.value}</span>;
-                    }
-                    if (token.type === 'bttv') {
-                      return <EmoteToken key={idx} emote={token.emote} sizeClass={scale.emote} />;
-                    }
-                    return (
-                      <TwitchEmoteToken
-                        key={idx}
-                        id={token.id}
-                        code={token.code}
-                        url={token.url}
-                        previewUrl={token.previewUrl}
-                        channelName={token.channelName || channelDisplayName}
-                        sizeClass={scale.emote}
-                      />
-                    );
-                  })}
-                </span>
-              </div>
-            ))}
+              return (
+                <div
+                  key={msg.id}
+                  data-chat-kind={msg.kind || 'normal'}
+                  data-chat-mention={msg.isMention ? 'true' : undefined}
+                  className={`break-words ${scale.text} text-[#F1F5F9] [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] ${cardClass}`}
+                >
+                  {/* Reply context quote */}
+                  {msg.replyTo && (
+                    <div
+                      className={`flex items-center gap-1 text-[11px] leading-snug mb-0.5 truncate ${
+                        msg.isMention ? 'text-red-200' : 'text-slate-400'
+                      }`}
+                    >
+                      <CornerDownRight className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      <span className="truncate">
+                        Replying to <span className="font-semibold">@{msg.replyTo.username}</span>
+                        {msg.replyTo.messageBody ? `: ${msg.replyTo.messageBody}` : ''}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Special Event / Power-Up / Bits / Mention Header Chip */}
+                  {headerBadgeText && (
+                    <div className="flex items-center gap-1.5 mb-0.5 text-[10px] font-mono font-bold uppercase tracking-wider">
+                      {msg.isMention ? (
+                        <span className="inline-flex items-center gap-1 text-red-200">
+                          <AtSign className="w-3 h-3 text-red-400" aria-hidden="true" />
+                          {headerBadgeText}
+                        </span>
+                      ) : msg.kind === 'gift-sub' ? (
+                        <span className="inline-flex items-center gap-1 text-fuchsia-200">
+                          <Gift className="w-3 h-3 text-fuchsia-300" aria-hidden="true" />
+                          {headerBadgeText}
+                        </span>
+                      ) : msg.kind === 'sub' ? (
+                        <span className="inline-flex items-center gap-1 text-violet-200">
+                          <Star className="w-3 h-3 text-violet-300" aria-hidden="true" />
+                          {headerBadgeText}
+                        </span>
+                      ) : msg.kind === 'cheer' || (msg.bits && msg.bits > 0 && !msg.isGigantified) ? (
+                        <span className="inline-flex items-center gap-1 text-amber-200">
+                          <Gem className="w-3 h-3 text-amber-300" aria-hidden="true" />
+                          {headerBadgeText}
+                        </span>
+                      ) : msg.kind === 'announcement' ? (
+                        <span className="inline-flex items-center gap-1 text-violet-200">
+                          <Megaphone className="w-3 h-3 text-violet-300" aria-hidden="true" />
+                          {headerBadgeText}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-violet-200">
+                          <Sparkles className="w-3 h-3 text-fuchsia-300" aria-hidden="true" />
+                          {headerBadgeText}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {/* System Notice Line (Subs, Gift Subs, Raids, Bits Badge Milestones, Hype Train) */}
+                  {msg.systemText && (
+                    <div
+                      className={`text-[13px] font-semibold leading-snug ${
+                        isNoticeWithoutBody ? '' : 'mb-1'
+                      } ${
+                        msg.kind === 'gift-sub'
+                          ? 'text-fuchsia-100'
+                          : msg.kind === 'cheer'
+                            ? 'text-amber-100'
+                            : msg.kind === 'raid'
+                              ? 'text-emerald-100'
+                              : 'text-violet-100'
+                      }`}
+                    >
+                      {msg.systemText}
+                    </div>
+                  )}
+
+                  {/* Author + Tokenized Message Body */}
+                  {!isNoticeWithoutBody && (
+                    <div>
+                      {settings.showTimestamps && (
+                        <span className="font-mono text-[11px] text-slate-400 mr-1.5 tabular-nums">
+                          {msg.timestamp}
+                        </span>
+                      )}
+
+                      {(msg.badgeVersions && msg.badgeVersions.length > 0
+                        ? msg.badgeVersions
+                        : msg.badges.map((badge) => ({
+                            setId: badge,
+                            version: badge === 'subscriber' || badge === 'founder' ? '0' : '1',
+                          }))
+                      ).map((entry, badgeIdx) => (
+                        <ChatBadgeToken
+                          key={`${entry.setId}-${entry.version}-${badgeIdx}`}
+                          setId={entry.setId}
+                          version={entry.version}
+                          badgeLookup={badgeLookup}
+                          sizeClass={scale.badge}
+                        />
+                      ))}
+
+                      <span className="font-semibold mr-1.5" style={{ color: msg.color }}>
+                        {msg.username}:
+                      </span>
+
+                      <span>
+                        {inlineTokens.map((token, idx) => {
+                          if (token.type === 'text') {
+                            return (
+                              <span key={idx}>
+                                {renderMessageText(token.value, Boolean(msg.bits && msg.bits > 0))}
+                              </span>
+                            );
+                          }
+                          if (token.type === 'bttv') {
+                            return (
+                              <EmoteToken key={idx} emote={token.emote} sizeClass={scale.emote} />
+                            );
+                          }
+                          return (
+                            <TwitchEmoteToken
+                              key={idx}
+                              id={token.id}
+                              code={token.code}
+                              url={token.url}
+                              previewUrl={token.previewUrl}
+                              channelName={token.channelName || channelDisplayName}
+                              sizeClass={scale.emote}
+                            />
+                          );
+                        })}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Gigantified Emote Power-Up display (3x crisp large emote) */}
+                  {gigantifiedToken && (
+                    <div
+                      data-testid="chat-gigantified-emote"
+                      className="mt-1.5 flex items-center"
+                    >
+                      {gigantifiedToken.type === 'bttv' ? (
+                        <EmoteToken
+                          emote={gigantifiedToken.emote}
+                          sizeClass="h-20"
+                          highRes
+                        />
+                      ) : gigantifiedToken.type === 'twitch-emote' ? (
+                        <TwitchEmoteToken
+                          id={gigantifiedToken.id}
+                          code={gigantifiedToken.code}
+                          url={gigantifiedToken.url}
+                          previewUrl={gigantifiedToken.previewUrl}
+                          channelName={gigantifiedToken.channelName || channelDisplayName}
+                          sizeClass="h-20"
+                          highRes
+                        />
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
 

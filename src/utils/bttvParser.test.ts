@@ -4,6 +4,7 @@ import {
   computeNextGridIndex,
   formatViewerCount,
   getEmoteProviderLabel,
+  isMentioningUser,
   parseIrcChatEvent,
   parseIrcMessage,
   resolveLocalHlsManifestUrls,
@@ -156,4 +157,93 @@ test('parseIrcChatEvent parses mystery gift subs, resubs, announcements, hype tr
   assert.equal(pinned.kind, 'pinned');
   assert.equal(pinned.title, 'Best stream all week!');
   assert.match(pinned.badgeText || '', /\$5\.00/);
+});
+
+test('parseIrcMessage parses highlighted messages, gigantified emotes, bits cheers, and USERNOTICE subs/gift subs', () => {
+  const highlighted = parseIrcMessage(
+    '@color=#FF00FF;display-name=HighlightUser;id=hl-1;msg-id=highlighted-message :highlightuser!highlightuser@highlightuser.tmi.twitch.tv PRIVMSG #xqc :Notice me!'
+  );
+  assert.ok(highlighted);
+  assert.equal(highlighted.kind, 'highlighted');
+  assert.equal(highlighted.highlightLabel, 'Highlighted Message');
+
+  const gigantified = parseIrcMessage(
+    '@display-name=BigEmote;emotes=25:6-10;id=gig-1;msg-id=gigantified-emote-message :bigemote!bigemote@bigemote.tmi.twitch.tv PRIVMSG #xqc :hello Kappa'
+  );
+  assert.ok(gigantified);
+  assert.equal(gigantified.kind, 'gigantified');
+  assert.equal(gigantified.isGigantified, true);
+
+  const cheer = parseIrcMessage(
+    '@bits=25;display-name=CheerFan;id=bit-1 :cheerfan!cheerfan@cheerfan.tmi.twitch.tv PRIVMSG #xqc :Cheer25 great stream!'
+  );
+  assert.ok(cheer);
+  assert.equal(cheer.kind, 'cheer');
+  assert.equal(cheer.bits, 25);
+  assert.equal(cheer.highlightLabel, '25 Bits');
+
+  const resub = parseIrcMessage(
+    '@display-name=LoyalSub;emotes=25:10-14;id=sub-1;login=loyalsub;msg-id=resub;msg-param-cumulative-months=14;msg-param-sub-plan=1000;system-msg=LoyalSub\\ssubscribed\\sat\\sTier\\s1. :tmi.twitch.tv USERNOTICE #xqc :14 months Kappa'
+  );
+  assert.ok(resub);
+  assert.equal(resub.kind, 'sub');
+  assert.equal(resub.systemText, 'LoyalSub subscribed at Tier 1.');
+  assert.equal(resub.text, '14 months Kappa');
+  assert.equal(resub.highlightLabel, 'Tier 1 · 14 Months');
+
+  const sharedGift = parseIrcMessage(
+    '@display-name=SharedGifter;id=sg-1;login=sharedgifter;msg-id=sharedchatnotice;source-msg-id=subgift;msg-param-recipient-display-name=LuckyUser;msg-param-sub-plan=1000 :tmi.twitch.tv USERNOTICE #xqc'
+  );
+  assert.ok(sharedGift);
+  assert.equal(sharedGift.kind, 'gift-sub');
+  assert.match(sharedGift.systemText || '', /SharedGifter gifted a Tier 1 Sub to LuckyUser/);
+});
+
+test('isMentioningUser, parseIrcMessage, and parseIrcChatEvent detect username, @mention, direct replies, and low-bit cheers', () => {
+  const now = 1_700_000_000_000;
+
+  assert.deepEqual(isMentioningUser('hey @AlexLiver12 nice clip!', 'alexliver12'), {
+    mentioned: true,
+    isDirectReply: false,
+  });
+  assert.deepEqual(isMentioningUser('alexliver12 what game is this?', 'alexliver12'), {
+    mentioned: true,
+    isDirectReply: false,
+  });
+  assert.deepEqual(isMentioningUser('alexliver123 is someone else', 'alexliver12'), {
+    mentioned: false,
+    isDirectReply: false,
+  });
+
+  const replyLine =
+    '@display-name=Chatter;id=rep-1;reply-parent-display-name=AlexLiver12;reply-parent-msg-body=what\\sa\\splay;reply-parent-user-login=alexliver12 :chatter!chatter@chatter.tmi.twitch.tv PRIVMSG #xqc :totally agree!';
+  const parsedReply = parseIrcMessage(replyLine, 'alexliver12');
+  assert.ok(parsedReply);
+  assert.equal(parsedReply.isMention, true);
+  assert.equal(parsedReply.isDirectReply, true);
+  assert.equal(parsedReply.replyTo?.username, 'AlexLiver12');
+  assert.equal(parsedReply.replyTo?.messageBody, 'what a play');
+
+  const replyBanner = parseIrcChatEvent(replyLine, now, 'alexliver12');
+  assert.ok(replyBanner);
+  assert.equal(replyBanner.kind, 'mention');
+  assert.equal(replyBanner.badgeText, 'REPLY TO YOU');
+  assert.equal(replyBanner.title, 'Chatter replied to you');
+
+  const smallCheer = parseIrcChatEvent(
+    '@bits=10;display-name=MiniCheer;id=bit-10 :minicheer!minicheer@minicheer.tmi.twitch.tv PRIVMSG #xqc :Cheer10 gg',
+    now,
+    'alexliver12'
+  );
+  assert.ok(smallCheer);
+  assert.equal(smallCheer.kind, 'cheer');
+  assert.equal(smallCheer.badgeText, '10 BITS');
+
+  const sharedGiftEvt = parseIrcChatEvent(
+    '@display-name=SharedGifter;id=sg-2;msg-id=sharedchatnotice;source-msg-id=subgift;msg-param-recipient-display-name=LuckyUser;msg-param-sub-plan=1000 :tmi.twitch.tv USERNOTICE #xqc',
+    now,
+    'alexliver12'
+  );
+  assert.ok(sharedGiftEvt);
+  assert.equal(sharedGiftEvt.kind, 'gift-sub');
 });

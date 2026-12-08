@@ -1,5 +1,7 @@
 import type {
   BttvEmote,
+  ChatMessageKind,
+  ChatMessageReply,
   ChatToken,
   ChatTopEvent,
   EmoteProvider,
@@ -74,12 +76,23 @@ export function getEmoteProviderLabel(provider: EmoteProvider | 'twitch'): strin
 export interface ParsedIrcPrivmsg {
   channel: string;
   username: string;
+  login: string;
   color: string;
   badges: string[];
   badgeVersions: Array<{ setId: string; version: string }>;
   text: string;
   twitchEmotesTag?: string;
   id: string;
+  kind: ChatMessageKind;
+  systemText?: string;
+  bits?: number;
+  highlightLabel?: string;
+  announcementColor?: string;
+  isGigantified?: boolean;
+  isFirstMessage?: boolean;
+  isMention?: boolean;
+  isDirectReply?: boolean;
+  replyTo?: ChatMessageReply;
 }
 
 const DEFAULT_CHAT_COLORS = [
@@ -100,76 +113,8 @@ function pickStableColor(username: string): string {
   return DEFAULT_CHAT_COLORS[hash % DEFAULT_CHAT_COLORS.length];
 }
 
-/**
- * Parses a raw Twitch IRCv3 PRIVMSG line into structured metadata and message text.
- */
-export function parseIrcMessage(rawLine: string): ParsedIrcPrivmsg | null {
-  const line = rawLine.replace(/\r?\n$/, '');
-  if (!line.includes(' PRIVMSG #')) {
-    return null;
-  }
-
-  let tagsSection = '';
-  let remainder = line;
-
-  if (line.startsWith('@')) {
-    const firstSpace = line.indexOf(' ');
-    if (firstSpace === -1) return null;
-    tagsSection = line.slice(1, firstSpace);
-    remainder = line.slice(firstSpace + 1);
-  }
-
-  const tags: Record<string, string> = {};
-  if (tagsSection) {
-    for (const pair of tagsSection.split(';')) {
-      const eqIdx = pair.indexOf('=');
-      if (eqIdx > 0) {
-        const key = pair.slice(0, eqIdx);
-        const val = pair.slice(eqIdx + 1);
-        tags[key] = val;
-      }
-    }
-  }
-
-  const privmsgMatch = remainder.match(/^:([^!\s]+)![^\s]+ PRIVMSG #([a-zA-Z0-9_]+) :(.*)$/);
-  if (!privmsgMatch) {
-    return null;
-  }
-
-  const fallbackLogin = privmsgMatch[1];
-  const channel = privmsgMatch[2].toLowerCase();
-  const text = privmsgMatch[3];
-  const displayName = tags['display-name']?.trim() || fallbackLogin;
-  const rawColor = tags['color']?.trim();
-  const color = /^#[0-9a-fA-F]{6}$/.test(rawColor || '') ? rawColor : pickStableColor(displayName);
-
-  const badges: string[] = [];
-  const badgeVersions: Array<{ setId: string; version: string }> = [];
-  if (tags['badges']) {
-    for (const entry of tags['badges'].split(',')) {
-      const slashIdx = entry.indexOf('/');
-      const badgeName = (slashIdx >= 0 ? entry.slice(0, slashIdx) : entry).trim();
-      const badgeVersion = (slashIdx >= 0 ? entry.slice(slashIdx + 1) : '1').trim() || '1';
-      if (!badgeName) continue;
-      badgeVersions.push({ setId: badgeName, version: badgeVersion });
-      if (['broadcaster', 'moderator', 'vip', 'subscriber', 'staff', 'founder'].includes(badgeName)) {
-        badges.push(badgeName);
-      }
-    }
-  }
-
-  const id = tags['id'] || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-
-  return {
-    channel,
-    username: displayName,
-    color,
-    badges,
-    badgeVersions,
-    text,
-    twitchEmotesTag: tags['emotes'] || undefined,
-    id,
-  };
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function unescapeIrcTagValue(value: string): string {
@@ -204,6 +149,27 @@ function parseIrcTags(tagsSection: string): Record<string, string> {
   return tags;
 }
 
+function parseIrcBadges(badgesTag?: string): {
+  badges: string[];
+  badgeVersions: Array<{ setId: string; version: string }>;
+} {
+  const badges: string[] = [];
+  const badgeVersions: Array<{ setId: string; version: string }> = [];
+  if (!badgesTag) return { badges, badgeVersions };
+
+  for (const entry of badgesTag.split(',')) {
+    const slashIdx = entry.indexOf('/');
+    const badgeName = (slashIdx >= 0 ? entry.slice(0, slashIdx) : entry).trim();
+    const badgeVersion = (slashIdx >= 0 ? entry.slice(slashIdx + 1) : '1').trim() || '1';
+    if (!badgeName) continue;
+    badgeVersions.push({ setId: badgeName, version: badgeVersion });
+    if (['broadcaster', 'moderator', 'vip', 'subscriber', 'staff', 'founder'].includes(badgeName)) {
+      badges.push(badgeName);
+    }
+  }
+  return { badges, badgeVersions };
+}
+
 function formatSubPlanLabel(plan?: string): string {
   if (!plan) return '';
   if (plan === 'Prime') return 'Prime';
@@ -227,11 +193,294 @@ function formatPinnedAmount(tags: Record<string, string>): string | null {
   }
 }
 
+function resolveEffectiveNoticeMsgId(tags: Record<string, string>): string {
+  const raw = (tags['msg-id'] || '').toLowerCase();
+  if (raw === 'sharedchatnotice' && tags['source-msg-id']) {
+    return tags['source-msg-id'].toLowerCase();
+  }
+  return raw;
+}
+
+/**
+ * Checks whether a chat message mentions the signed-in Twitch user by username,
+ * `@username`, or direct Twitch chat reply (`reply-parent-user-login`).
+ */
+export function isMentioningUser(
+  text: string,
+  viewerLogin?: string | null,
+  replyParentLogin?: string | null,
+  replyParentDisplayName?: string | null
+): { mentioned: boolean; isDirectReply: boolean } {
+  const cleanViewer = (viewerLogin || '').trim().replace(/^@+/, '').toLowerCase();
+  if (!cleanViewer) {
+    return { mentioned: false, isDirectReply: false };
+  }
+
+  const cleanReplyLogin = (replyParentLogin || '').trim().toLowerCase();
+  const cleanReplyDisplay = (replyParentDisplayName || '').trim().toLowerCase();
+  if (
+    (cleanReplyLogin && cleanReplyLogin === cleanViewer) ||
+    (cleanReplyDisplay && cleanReplyDisplay === cleanViewer)
+  ) {
+    return { mentioned: true, isDirectReply: true };
+  }
+
+  if (!text) {
+    return { mentioned: false, isDirectReply: false };
+  }
+
+  const escaped = escapeRegExp(cleanViewer);
+  const mentionRe = new RegExp(`(?:^|[^a-z0-9_])@?${escaped}(?=$|[^a-z0-9_])`, 'i');
+  return {
+    mentioned: mentionRe.test(text),
+    isDirectReply: false,
+  };
+}
+
+/**
+ * Parses a raw Twitch IRCv3 PRIVMSG or USERNOTICE line into structured metadata,
+ * message text, Power-Ups (Highlighted Message, Gigantify an Emote, Message Effects),
+ * Bits cheers, subscriptions/gift subs/raids/announcements, reply context, and user mentions.
+ */
+export function parseIrcMessage(
+  rawLine: string,
+  viewerLogin?: string | null
+): ParsedIrcPrivmsg | null {
+  const line = rawLine.replace(/\r?\n$/, '');
+  const isPrivmsg = line.includes(' PRIVMSG #');
+  const isUserNotice = !isPrivmsg && line.includes(' USERNOTICE #');
+  if (!isPrivmsg && !isUserNotice) {
+    return null;
+  }
+
+  let tagsSection = '';
+  let remainder = line;
+
+  if (line.startsWith('@')) {
+    const firstSpace = line.indexOf(' ');
+    if (firstSpace === -1) return null;
+    tagsSection = line.slice(1, firstSpace);
+    remainder = line.slice(firstSpace + 1);
+  }
+
+  const tags = parseIrcTags(tagsSection);
+  const { badges, badgeVersions } = parseIrcBadges(tags['badges']);
+  const id = tags['id'] || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+  if (isUserNotice) {
+    const userNoticeMatch = remainder.match(/^:[^\s]+ USERNOTICE #([a-zA-Z0-9_]+)(?:\s+:(.*))?\s*$/);
+    if (!userNoticeMatch) return null;
+
+    const channel = userNoticeMatch[1].toLowerCase();
+    const userText = (userNoticeMatch[2] || '').trim();
+    const msgId = resolveEffectiveNoticeMsgId(tags);
+    const login = (tags['login'] || '').trim().toLowerCase() || 'twitch';
+    const displayName =
+      unescapeIrcTagValue(tags['display-name'] || tags['login'] || '').trim() || 'Twitch';
+    const rawColor = tags['color']?.trim();
+    const color = /^#[0-9a-fA-F]{6}$/.test(rawColor || '')
+      ? rawColor!
+      : pickStableColor(displayName);
+    const systemMsg = unescapeIrcTagValue(tags['system-msg'] || '').trim();
+
+    let kind: ChatMessageKind = 'sub';
+    let highlightLabel = 'Notice';
+    let systemText: string | undefined = systemMsg || undefined;
+    let announcementColor: string | undefined;
+
+    if (msgId === 'submysterygift') {
+      const count = Math.max(1, Number.parseInt(tags['msg-param-mass-gift-count'] || '1', 10) || 1);
+      const tier = formatSubPlanLabel(tags['msg-param-sub-plan']);
+      kind = 'gift-sub';
+      highlightLabel = `${count} Gifted Sub${count === 1 ? '' : 's'}`;
+      systemText =
+        systemMsg ||
+        `${displayName} is gifting ${count} ${tier ? `${tier} ` : ''}Sub${count === 1 ? '' : 's'} to the community!`;
+    } else if (
+      msgId === 'subgift' ||
+      msgId === 'anonsubgift' ||
+      msgId === 'giftpaidupgrade' ||
+      msgId === 'anongiftpaidupgrade' ||
+      msgId === 'standardpayforward' ||
+      msgId === 'communitypayforward' ||
+      msgId === 'rewardgift'
+    ) {
+      const recipient = unescapeIrcTagValue(
+        tags['msg-param-recipient-display-name'] || tags['msg-param-recipient-user-name'] || ''
+      ).trim();
+      const gifter = msgId.startsWith('anon') ? 'Anonymous' : displayName;
+      const tier = formatSubPlanLabel(tags['msg-param-sub-plan']);
+      kind = 'gift-sub';
+      highlightLabel = 'Gift Sub';
+      systemText =
+        systemMsg ||
+        (recipient
+          ? `${gifter} gifted a ${tier ? `${tier} ` : ''}Sub to ${recipient}!`
+          : `${gifter} gifted a Sub!`);
+    } else if (msgId === 'sub' || msgId === 'resub' || msgId === 'primepaidupgrade') {
+      const months =
+        Number.parseInt(
+          tags['msg-param-cumulative-months'] || tags['msg-param-months'] || '0',
+          10
+        ) || 0;
+      const tier = formatSubPlanLabel(tags['msg-param-sub-plan']);
+      kind = 'sub';
+      highlightLabel =
+        months > 1
+          ? `${tier ? `${tier} · ` : ''}${months} Months`
+          : tier
+            ? `${tier} Sub`
+            : 'New Subscriber';
+      systemText =
+        systemMsg ||
+        (months > 1
+          ? `${displayName} subscribed${tier ? ` (${tier})` : ''} for ${months} months!`
+          : `${displayName} subscribed${tier ? ` (${tier})` : ''}!`);
+    } else if (msgId === 'raid') {
+      const viewers = Number.parseInt(tags['msg-param-viewerCount'] || '0', 10) || 0;
+      const raider =
+        unescapeIrcTagValue(tags['msg-param-displayName'] || '').trim() || displayName;
+      kind = 'raid';
+      highlightLabel = viewers > 0 ? `Raid · ${viewers.toLocaleString()} viewers` : 'Raid';
+      systemText =
+        systemMsg ||
+        (viewers > 0
+          ? `${raider} is raiding with a party of ${viewers.toLocaleString()}!`
+          : `${raider} is raiding!`);
+    } else if (msgId === 'announcement') {
+      kind = 'announcement';
+      highlightLabel = 'Announcement';
+      announcementColor = (tags['msg-param-color'] || 'PRIMARY').toUpperCase();
+      systemText = systemMsg || undefined;
+    } else if (msgId === 'bitsbadgetier') {
+      const threshold = Number.parseInt(tags['msg-param-threshold'] || '0', 10) || 0;
+      kind = 'cheer';
+      highlightLabel =
+        threshold > 0 ? `${threshold.toLocaleString()} Bits Badge` : 'Bits Milestone';
+      systemText = systemMsg || `${displayName} unlocked a Bits badge!`;
+    } else if (msgId.includes('hype') || /hype\s*train/i.test(systemMsg)) {
+      kind = 'hype-train';
+      highlightLabel = 'Hype Train';
+      systemText = systemMsg || `Hype Train in #${channel}!`;
+    } else if (msgId === 'viewermilestone') {
+      const value = tags['msg-param-value'] || '';
+      kind = 'sub';
+      highlightLabel = value ? `Watch Streak · ${value}` : 'Milestone';
+      systemText = systemMsg || `${displayName} reached a channel milestone!`;
+    } else if (!systemMsg && !userText) {
+      return null;
+    }
+
+    const mentionCheck = isMentioningUser(userText || systemText || '', viewerLogin);
+
+    return {
+      channel,
+      username: displayName,
+      login,
+      color,
+      badges,
+      badgeVersions,
+      text: userText,
+      twitchEmotesTag: tags['emotes'] || undefined,
+      id,
+      kind,
+      systemText: systemText || undefined,
+      highlightLabel,
+      announcementColor,
+      isMention: mentionCheck.mentioned && login !== (viewerLogin || '').trim().toLowerCase(),
+      isDirectReply: false,
+    };
+  }
+
+  const privmsgMatch = remainder.match(/^:([^!\s]+)![^\s]+ PRIVMSG #([a-zA-Z0-9_]+) :(.*)$/);
+  if (!privmsgMatch) {
+    return null;
+  }
+
+  const fallbackLogin = privmsgMatch[1].toLowerCase();
+  const channel = privmsgMatch[2].toLowerCase();
+  const text = privmsgMatch[3];
+  const displayName =
+    unescapeIrcTagValue(tags['display-name'] || '').trim() || privmsgMatch[1];
+  const rawColor = tags['color']?.trim();
+  const color = /^#[0-9a-fA-F]{6}$/.test(rawColor || '') ? rawColor! : pickStableColor(displayName);
+
+  const msgId = (tags['msg-id'] || '').toLowerCase();
+  const bits = Number.parseInt(tags['bits'] || '0', 10) || 0;
+  const isFirstMessage = tags['first-msg'] === '1';
+  const pinnedAmount = tags['pinned-chat-paid-amount'] ? formatPinnedAmount(tags) : null;
+
+  const replyParentLogin = (tags['reply-parent-user-login'] || '').trim();
+  const replyParentDisplay = unescapeIrcTagValue(
+    tags['reply-parent-display-name'] || replyParentLogin
+  ).trim();
+  const replyParentBody = unescapeIrcTagValue(tags['reply-parent-msg-body'] || '').trim();
+  const replyTo: ChatMessageReply | undefined = replyParentDisplay
+    ? {
+        login: replyParentLogin.toLowerCase(),
+        username: replyParentDisplay,
+        messageBody: replyParentBody,
+      }
+    : undefined;
+
+  const isGigantified = msgId === 'gigantified-emote-message';
+  let kind: ChatMessageKind = 'normal';
+  let highlightLabel: string | undefined;
+
+  if (pinnedAmount) {
+    kind = 'pinned-paid';
+    highlightLabel = `Pinned · ${pinnedAmount}`;
+  } else if (isGigantified) {
+    kind = 'gigantified';
+    highlightLabel = bits > 0 ? `Gigantified Emote · ${bits.toLocaleString()} Bits` : 'Gigantified Emote';
+  } else if (bits > 0) {
+    kind = 'cheer';
+    highlightLabel = `${bits.toLocaleString()} Bit${bits === 1 ? '' : 's'}`;
+  } else if (msgId === 'highlighted-message') {
+    kind = 'highlighted';
+    highlightLabel = 'Highlighted Message';
+  } else if (msgId === 'animated-message') {
+    kind = 'animated';
+    highlightLabel = 'Message Effect';
+  }
+
+  const cleanViewer = (viewerLogin || '').trim().replace(/^@+/, '').toLowerCase();
+  const mentionCheck =
+    cleanViewer && fallbackLogin !== cleanViewer
+      ? isMentioningUser(text, cleanViewer, replyTo?.login, replyTo?.username)
+      : { mentioned: false, isDirectReply: false };
+
+  return {
+    channel,
+    username: displayName,
+    login: fallbackLogin,
+    color,
+    badges,
+    badgeVersions,
+    text,
+    twitchEmotesTag: tags['emotes'] || undefined,
+    id,
+    kind,
+    bits: bits > 0 ? bits : undefined,
+    highlightLabel,
+    isGigantified: isGigantified || undefined,
+    isFirstMessage: isFirstMessage || undefined,
+    isMention: mentionCheck.mentioned || undefined,
+    isDirectReply: mentionCheck.isDirectReply || undefined,
+    replyTo,
+  };
+}
+
 /**
  * Parses live Twitch IRCv3 USERNOTICE and special PRIVMSG lines into collapsible top-of-chat banner events
- * (gift subs, subs/resubs, hype train notices, raids, announcements, pinned paid comments, and big cheers).
+ * (gift subs, subs/resubs, bits cheers, hype train notices, raids, announcements, pinned paid comments,
+ * and @mentions / direct replies targeting the signed-in Twitch user).
  */
-export function parseIrcChatEvent(rawLine: string, now = Date.now()): ChatTopEvent | null {
+export function parseIrcChatEvent(
+  rawLine: string,
+  now = Date.now(),
+  viewerLogin?: string | null
+): ChatTopEvent | null {
   const line = rawLine.replace(/\r?\n$/, '');
   if (!line.startsWith('@')) return null;
 
@@ -242,12 +491,12 @@ export function parseIrcChatEvent(rawLine: string, now = Date.now()): ChatTopEve
 
   const eventId = tags['id'] || `irc-evt-${now}-${Math.random().toString(36).slice(2, 7)}`;
 
-  // 1. USERNOTICE events (gift subs, subs, raids, announcements, hype train notices)
-  const userNoticeMatch = remainder.match(/^:[^\s]+ USERNOTICE #([a-zA-Z0-9_]+)(?: :(.*))?$/);
+  // 1. USERNOTICE events (gift subs, subs, raids, announcements, bits milestones, hype train notices)
+  const userNoticeMatch = remainder.match(/^:[^\s]+ USERNOTICE #([a-zA-Z0-9_]+)(?:\s+:(.*))?\s*$/);
   if (userNoticeMatch) {
     const channel = userNoticeMatch[1].toLowerCase();
     const userMessage = (userNoticeMatch[2] || '').trim();
-    const msgId = (tags['msg-id'] || '').toLowerCase();
+    const msgId = resolveEffectiveNoticeMsgId(tags);
     const displayName =
       unescapeIrcTagValue(tags['display-name'] || tags['login'] || '').trim() || 'A viewer';
     const systemMsg = unescapeIrcTagValue(tags['system-msg'] || '').trim();
@@ -275,7 +524,10 @@ export function parseIrcChatEvent(rawLine: string, now = Date.now()): ChatTopEve
       msgId === 'subgift' ||
       msgId === 'anonsubgift' ||
       msgId === 'giftpaidupgrade' ||
-      msgId === 'anongiftpaidupgrade'
+      msgId === 'anongiftpaidupgrade' ||
+      msgId === 'standardpayforward' ||
+      msgId === 'communitypayforward' ||
+      msgId === 'rewardgift'
     ) {
       const recipient = unescapeIrcTagValue(
         tags['msg-param-recipient-display-name'] || tags['msg-param-recipient-user-name'] || ''
@@ -319,6 +571,20 @@ export function parseIrcChatEvent(rawLine: string, now = Date.now()): ChatTopEve
       };
     }
 
+    if (msgId === 'bitsbadgetier') {
+      const threshold = Number.parseInt(tags['msg-param-threshold'] || '0', 10) || 0;
+      return {
+        id: eventId,
+        kind: 'cheer',
+        badgeText: threshold > 0 ? `${threshold.toLocaleString()} BITS` : 'BITS BADGE',
+        title: systemMsg || `${displayName} unlocked a Bits badge!`,
+        subtitle: userMessage || undefined,
+        createdAt: now,
+        expiresAt: now + 12_000,
+        source: 'irc',
+      };
+    }
+
     if (msgId === 'raid') {
       const viewers = Number.parseInt(tags['msg-param-viewerCount'] || '0', 10) || 0;
       const raider =
@@ -342,11 +608,11 @@ export function parseIrcChatEvent(rawLine: string, now = Date.now()): ChatTopEve
       return {
         id: eventId,
         kind: 'announcement',
-        badgeText: 'PINNED',
+        badgeText: 'ANNOUNCEMENT',
         title: userMessage || systemMsg || `Announcement from ${displayName}`,
         subtitle: userMessage ? `Announcement by ${displayName}` : undefined,
         createdAt: now,
-        expiresAt: now + 28_000,
+        expiresAt: now + 24_000,
         source: 'irc',
       };
     }
@@ -369,13 +635,41 @@ export function parseIrcChatEvent(rawLine: string, now = Date.now()): ChatTopEve
     return null;
   }
 
-  // 2. Special PRIVMSG events (Pinned Hype Chat / paid pinned comments, 100+ Bits cheers)
+  // 2. Special PRIVMSG events (Mentions/Direct Replies, Pinned Hype Chat, Bits cheers)
   const privmsgMatch = remainder.match(/^:([^!\s]+)![^\s]+ PRIVMSG #([a-zA-Z0-9_]+) :(.*)$/);
   if (!privmsgMatch) return null;
 
-  const fallbackLogin = privmsgMatch[1];
+  const fallbackLogin = privmsgMatch[1].toLowerCase();
   const text = (privmsgMatch[3] || '').trim();
-  const displayName = unescapeIrcTagValue(tags['display-name'] || '').trim() || fallbackLogin;
+  const displayName = unescapeIrcTagValue(tags['display-name'] || '').trim() || privmsgMatch[1];
+
+  const cleanViewer = (viewerLogin || '').trim().replace(/^@+/, '').toLowerCase();
+  if (cleanViewer && fallbackLogin !== cleanViewer) {
+    const replyParentLogin = (tags['reply-parent-user-login'] || '').trim();
+    const replyParentDisplay = unescapeIrcTagValue(
+      tags['reply-parent-display-name'] || replyParentLogin
+    ).trim();
+    const mentionCheck = isMentioningUser(
+      text,
+      cleanViewer,
+      replyParentLogin,
+      replyParentDisplay
+    );
+    if (mentionCheck.mentioned) {
+      return {
+        id: `mention-${eventId}`,
+        kind: 'mention',
+        badgeText: mentionCheck.isDirectReply ? 'REPLY TO YOU' : '@MENTION',
+        title: mentionCheck.isDirectReply
+          ? `${displayName} replied to you`
+          : `${displayName} mentioned you`,
+        subtitle: text || undefined,
+        createdAt: now,
+        expiresAt: now + 9_000,
+        source: 'irc',
+      };
+    }
+  }
 
   if (tags['pinned-chat-paid-amount']) {
     const amountLabel = formatPinnedAmount(tags);
@@ -392,15 +686,15 @@ export function parseIrcChatEvent(rawLine: string, now = Date.now()): ChatTopEve
   }
 
   const bits = Number.parseInt(tags['bits'] || '0', 10) || 0;
-  if (bits >= 100) {
+  if (bits > 0) {
     return {
       id: eventId,
       kind: 'cheer',
-      badgeText: `${bits.toLocaleString()} BITS`,
-      title: `${displayName} cheered ${bits.toLocaleString()} Bits!`,
+      badgeText: `${bits.toLocaleString()} BIT${bits === 1 ? '' : 'S'}`,
+      title: `${displayName} cheered ${bits.toLocaleString()} Bit${bits === 1 ? '' : 's'}!`,
       subtitle: text || undefined,
       createdAt: now,
-      expiresAt: now + 14_000,
+      expiresAt: now + 12_000,
       source: 'irc',
     };
   }

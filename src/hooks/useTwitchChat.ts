@@ -65,8 +65,33 @@ export function useTwitchChat({
 
   const chatDelaySecondsRef = useRef(clampChatDelaySeconds(chatDelaySeconds));
   chatDelaySecondsRef.current = clampChatDelaySeconds(chatDelaySeconds);
-  const pendingDelayQueueRef = useRef<PendingChatEntry<ChatMessage>[]>([]);
+  const signedInUserRef = useRef<string | null>(signedInUser ?? null);
+  signedInUserRef.current = signedInUser ?? null;
+
+  interface QueuedChatPacket {
+    message?: ChatMessage;
+    topEvent?: ChatTopEvent;
+  }
+
+  const pendingDelayQueueRef = useRef<PendingChatEntry<QueuedChatPacket>[]>([]);
   const delayFlushTimerRef = useRef<number | null>(null);
+
+  const pushIrcTopEvent = useCallback((nextEvent: ChatTopEvent) => {
+    setIrcTopEvent((prev) => {
+      // Don't let individual subgift lines immediately overwrite a multi-sub mystery gift burst
+      if (
+        prev &&
+        prev.kind === 'gift-sub' &&
+        prev.badgeText?.includes('GIFTED') &&
+        nextEvent.kind === 'gift-sub' &&
+        nextEvent.badgeText === 'GIFT SUB' &&
+        nextEvent.createdAt - prev.createdAt < 5_000
+      ) {
+        return prev;
+      }
+      return nextEvent;
+    });
+  }, []);
 
   const clearPendingDelayQueue = useCallback(() => {
     pendingDelayQueueRef.current = [];
@@ -91,7 +116,30 @@ export function useTwitchChat({
     pendingDelayQueueRef.current = remaining;
 
     if (due.length > 0) {
-      setMessages((prev) => [...prev, ...due].slice(-MAX_MESSAGES));
+      const dueMessages: ChatMessage[] = [];
+      let latestDueEvent: ChatTopEvent | null = null;
+      const now = Date.now();
+      for (const packet of due) {
+        if (packet.message) dueMessages.push(packet.message);
+        if (packet.topEvent) {
+          // Shift event expiry relative to when it actually appears after chat delay
+          const duration =
+            typeof packet.topEvent.expiresAt === 'number'
+              ? Math.max(4_000, packet.topEvent.expiresAt - packet.topEvent.createdAt)
+              : 12_000;
+          latestDueEvent = {
+            ...packet.topEvent,
+            createdAt: now,
+            expiresAt: now + duration,
+          };
+        }
+      }
+      if (dueMessages.length > 0) {
+        setMessages((prev) => [...prev, ...dueMessages].slice(-MAX_MESSAGES));
+      }
+      if (latestDueEvent) {
+        pushIrcTopEvent(latestDueEvent);
+      }
     }
 
     if (nextWaitMs !== null) {
@@ -100,23 +148,30 @@ export function useTwitchChat({
         flushDueDelayedMessages();
       }, nextWaitMs);
     }
-  }, []);
+  }, [pushIrcTopEvent]);
 
-  const enqueueIncomingMessages = useCallback(
-    (incoming: ChatMessage[]) => {
+  const enqueueIncomingPackets = useCallback(
+    (incoming: QueuedChatPacket[]) => {
       if (incoming.length === 0) return;
       const delaySec = chatDelaySecondsRef.current;
       if (delaySec <= 0) {
         if (pendingDelayQueueRef.current.length > 0) {
           flushDueDelayedMessages();
         }
-        setMessages((prev) => [...prev, ...incoming].slice(-MAX_MESSAGES));
+        const msgs: ChatMessage[] = [];
+        for (const packet of incoming) {
+          if (packet.message) msgs.push(packet.message);
+          if (packet.topEvent) pushIrcTopEvent(packet.topEvent);
+        }
+        if (msgs.length > 0) {
+          setMessages((prev) => [...prev, ...msgs].slice(-MAX_MESSAGES));
+        }
         return;
       }
 
       const now = Date.now();
-      for (const msg of incoming) {
-        pendingDelayQueueRef.current.push({ item: msg, receivedAtMs: now });
+      for (const packet of incoming) {
+        pendingDelayQueueRef.current.push({ item: packet, receivedAtMs: now });
       }
       // Keep buffered delay queue bounded under extremely busy chats
       if (pendingDelayQueueRef.current.length > MAX_MESSAGES * 4) {
@@ -124,7 +179,7 @@ export function useTwitchChat({
       }
       flushDueDelayedMessages();
     },
-    [flushDueDelayedMessages]
+    [flushDueDelayedMessages, pushIrcTopEvent]
   );
 
   // Immediately re-evaluate queued messages whenever the user changes the chat sync delay
@@ -440,7 +495,8 @@ export function useTwitchChat({
           if (closed || ws !== socket || typeof event.data !== 'string') return;
           try {
             const lines = event.data.split('\r\n');
-            const incoming: ChatMessage[] = [];
+            const incoming: Array<{ message?: ChatMessage; topEvent?: ChatTopEvent }> = [];
+            const viewerLogin = signedInUserRef.current;
 
             for (const line of lines) {
               if (!line) continue;
@@ -454,33 +510,51 @@ export function useTwitchChat({
                 socket.close();
                 return;
               }
-              const chatEvent = parseIrcChatEvent(line);
-              if (chatEvent) {
-                setIrcTopEvent(chatEvent);
+              const chatEvent = parseIrcChatEvent(line, Date.now(), viewerLogin);
+              const parsed = parseIrcMessage(line, viewerLogin);
+              const chatMessage: ChatMessage | undefined = parsed
+                ? {
+                    id: parsed.id,
+                    username: parsed.username,
+                    login: parsed.login,
+                    color: parsed.color,
+                    badges: parsed.badges,
+                    badgeVersions: parsed.badgeVersions,
+                    rawText: parsed.text,
+                    twitchEmotesTag: parsed.twitchEmotesTag,
+                    tokens: parsed.text
+                      ? tokenizeChatMessage(
+                          parsed.text,
+                          bttvMapRef.current,
+                          parsed.twitchEmotesTag,
+                          channelDisplayRef.current
+                        )
+                      : [],
+                    timestamp: formatNowTime(),
+                    source: 'irc',
+                    kind: parsed.kind,
+                    systemText: parsed.systemText,
+                    bits: parsed.bits,
+                    highlightLabel: parsed.highlightLabel,
+                    announcementColor: parsed.announcementColor,
+                    isGigantified: parsed.isGigantified,
+                    isFirstMessage: parsed.isFirstMessage,
+                    isMention: parsed.isMention,
+                    isDirectReply: parsed.isDirectReply,
+                    replyTo: parsed.replyTo,
+                  }
+                : undefined;
+
+              if (chatMessage || chatEvent) {
+                incoming.push({
+                  message: chatMessage,
+                  topEvent: chatEvent ?? undefined,
+                });
               }
-              const parsed = parseIrcMessage(line);
-              if (!parsed) continue;
-              incoming.push({
-                id: parsed.id,
-                username: parsed.username,
-                color: parsed.color,
-                badges: parsed.badges,
-                badgeVersions: parsed.badgeVersions,
-                rawText: parsed.text,
-                twitchEmotesTag: parsed.twitchEmotesTag,
-                tokens: tokenizeChatMessage(
-                  parsed.text,
-                  bttvMapRef.current,
-                  parsed.twitchEmotesTag,
-                  channelDisplayRef.current
-                ),
-                timestamp: formatNowTime(),
-                source: 'irc',
-              });
             }
 
             if (incoming.length > 0) {
-              enqueueIncomingMessages(incoming);
+              enqueueIncomingPackets(incoming);
             }
           } catch (error: unknown) {
             logOperationError('irc.parseMessage', error, { channel: channel.login });
@@ -532,7 +606,7 @@ export function useTwitchChat({
     canSendIrc,
     oauthSessionToken,
     clearPendingDelayQueue,
-    enqueueIncomingMessages,
+    enqueueIncomingPackets,
   ]);
 
   const sendLocalMessage = useCallback(
@@ -600,25 +674,32 @@ export function useTwitchChat({
     if (isAlive(ircTopEvent)) candidates.push(ircTopEvent);
     if (candidates.length === 0) return null;
 
-    const priorityOf = (kind: ChatTopEvent['kind']): number => {
-      switch (kind) {
-        case 'poll':
+    const priorityOf = (evt: ChatTopEvent): number => {
+      // Live ephemeral IRC alerts (mentions, gift subs, subs, cheers, raids) temporarily
+      // take priority over static persistent pinned comments & polls while their timer is active,
+      // then automatically fall back or collapse closed when they expire.
+      switch (evt.kind) {
+        case 'mention':
+          return 6;
+        case 'gift-sub':
+        case 'sub':
+        case 'cheer':
+        case 'raid':
           return 5;
+        case 'poll':
         case 'hype-train':
           return 4;
-        case 'pinned':
         case 'announcement':
           return 3;
-        case 'gift-sub':
-        case 'raid':
-          return 2;
+        case 'pinned':
+          return evt.source === 'irc' ? 4 : 2;
         default:
           return 1;
       }
     };
 
     candidates.sort((a, b) => {
-      const diff = priorityOf(b.kind) - priorityOf(a.kind);
+      const diff = priorityOf(b) - priorityOf(a);
       if (diff !== 0) return diff;
       return b.createdAt - a.createdAt;
     });

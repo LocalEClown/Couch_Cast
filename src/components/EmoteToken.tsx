@@ -9,7 +9,7 @@ interface TooltipCoords {
   placement: 'above' | 'below';
 }
 
-function buildEmoteCandidateUrls(emote: BttvEmote): string[] {
+function buildEmoteCandidateUrls(emote: BttvEmote, highRes = false): string[] {
   const list: string[] = [];
   const pushUnique = (u?: string) => {
     if (u && typeof u === 'string' && !list.includes(u)) {
@@ -17,6 +17,9 @@ function buildEmoteCandidateUrls(emote: BttvEmote): string[] {
     }
   };
 
+  if (highRes) {
+    pushUnique(emote.previewUrl);
+  }
   pushUnique(emote.url);
   if (Array.isArray(emote.fallbackUrls)) {
     for (const u of emote.fallbackUrls) {
@@ -27,6 +30,10 @@ function buildEmoteCandidateUrls(emote: BttvEmote): string[] {
   // Provider-specific resilient CDN fallbacks (handles WebP/AVIF/GIF/PNG & scale differences)
   if (emote.provider === '7tv' && emote.url.startsWith('https://cdn.7tv.app/')) {
     const base = emote.url.replace(/\/[^/]+$/, '');
+    if (highRes) {
+      pushUnique(`${base}/4x.webp`);
+      pushUnique(`${base}/3x.webp`);
+    }
     pushUnique(`${base}/2x.webp`);
     pushUnique(`${base}/2x.avif`);
     pushUnique(`${base}/2x.gif`);
@@ -36,11 +43,18 @@ function buildEmoteCandidateUrls(emote: BttvEmote): string[] {
     pushUnique(`${base}/1x.png`);
   } else if (emote.provider === 'bttv' && emote.url.startsWith('https://cdn.betterttv.net/')) {
     const base = emote.url.replace(/\/[123]x(?:\.[a-z]+)?$/i, '');
+    if (highRes) {
+      pushUnique(`${base}/3x.webp`);
+      pushUnique(`${base}/3x`);
+    }
     pushUnique(`${base}/2x.webp`);
     pushUnique(`${base}/2x`);
     pushUnique(`${base}/1x.webp`);
     pushUnique(`${base}/1x`);
   } else if (emote.provider === 'ffz' && emote.url.startsWith('https://cdn.frankerfacez.com/')) {
+    if (highRes && emote.url.endsWith('/2')) {
+      pushUnique(emote.url.replace(/\/2$/, '/4'));
+    }
     if (emote.url.endsWith('/2')) {
       pushUnique(emote.url.replace(/\/2$/, '/1'));
     }
@@ -49,11 +63,21 @@ function buildEmoteCandidateUrls(emote: BttvEmote): string[] {
   return list;
 }
 
-function buildTwitchEmoteCandidateUrls(url: string): string[] {
-  const list: string[] = [url];
+function buildTwitchEmoteCandidateUrls(url: string, previewUrl?: string, highRes = false): string[] {
+  const list: string[] = [];
+  const pushUnique = (u?: string) => {
+    if (u && !list.includes(u)) list.push(u);
+  };
+  if (highRes && previewUrl) {
+    pushUnique(previewUrl);
+    if (previewUrl.includes('/default/dark/3.0')) {
+      pushUnique(previewUrl.replace('/default/dark/3.0', '/static/dark/3.0'));
+    }
+  }
+  pushUnique(url);
   if (url.includes('/default/dark/2.0')) {
-    list.push(url.replace('/default/dark/2.0', '/static/dark/2.0'));
-    list.push(url.replace('/default/dark/2.0', '/default/dark/1.0'));
+    pushUnique(url.replace('/default/dark/2.0', '/static/dark/2.0'));
+    pushUnique(url.replace('/default/dark/2.0', '/default/dark/1.0'));
   }
   return list;
 }
@@ -175,10 +199,11 @@ function useTooltipPosition() {
 interface EmoteTokenProps {
   emote: BttvEmote;
   sizeClass?: string;
+  highRes?: boolean;
 }
 
-export function EmoteToken({ emote, sizeClass = 'h-7' }: EmoteTokenProps) {
-  const candidateUrls = useMemo(() => buildEmoteCandidateUrls(emote), [emote]);
+export function EmoteToken({ emote, sizeClass = 'h-7', highRes = false }: EmoteTokenProps) {
+  const candidateUrls = useMemo(() => buildEmoteCandidateUrls(emote, highRes), [emote, highRes]);
   const [attemptIdx, setAttemptIdx] = useState(0);
   const { triggerRef, coords, open, close } = useTooltipPosition();
 
@@ -251,6 +276,7 @@ interface TwitchEmoteTokenProps {
   previewUrl?: string;
   channelName?: string;
   sizeClass?: string;
+  highRes?: boolean;
 }
 
 export function TwitchEmoteToken({
@@ -260,8 +286,12 @@ export function TwitchEmoteToken({
   previewUrl,
   channelName,
   sizeClass = 'h-7',
+  highRes = false,
 }: TwitchEmoteTokenProps) {
-  const candidateUrls = useMemo(() => buildTwitchEmoteCandidateUrls(url), [url]);
+  const candidateUrls = useMemo(
+    () => buildTwitchEmoteCandidateUrls(url, previewUrl, highRes),
+    [url, previewUrl, highRes]
+  );
   const [attemptIdx, setAttemptIdx] = useState(0);
   const { triggerRef, coords, open, close } = useTooltipPosition();
 

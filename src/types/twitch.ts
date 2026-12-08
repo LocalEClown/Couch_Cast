@@ -105,9 +105,29 @@ export type ChatToken =
       channelName?: string;
     };
 
+export type ChatMessageKind =
+  | 'normal'
+  | 'highlighted'
+  | 'gigantified'
+  | 'animated'
+  | 'cheer'
+  | 'sub'
+  | 'gift-sub'
+  | 'raid'
+  | 'announcement'
+  | 'hype-train'
+  | 'pinned-paid';
+
+export interface ChatMessageReply {
+  login: string;
+  username: string;
+  messageBody: string;
+}
+
 export interface ChatMessage {
   id: string;
   username: string;
+  login?: string;
   color: string;
   badges: string[];
   badgeVersions?: Array<{ setId: string; version: string }>;
@@ -116,6 +136,16 @@ export interface ChatMessage {
   tokens: ChatToken[];
   timestamp: string;
   source: 'irc' | 'local' | 'system';
+  kind?: ChatMessageKind;
+  systemText?: string;
+  bits?: number;
+  highlightLabel?: string;
+  announcementColor?: string;
+  isGigantified?: boolean;
+  isFirstMessage?: boolean;
+  isMention?: boolean;
+  isDirectReply?: boolean;
+  replyTo?: ChatMessageReply;
 }
 
 export interface ChatOverlaySettings {
@@ -187,6 +217,7 @@ export interface PinnedLiveAlert {
 
 export type ChatTopEventKind =
   | 'layout'
+  | 'mention'
   | 'poll'
   | 'hype-train'
   | 'pinned'
