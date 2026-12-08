@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpCircle,
+  Bell,
   CheckCircle2,
   Download,
   Eye,
@@ -23,8 +24,18 @@ import type {
   VideoQuality,
 } from '../types/twitch';
 import { ControllerLayoutDiagram } from './ControllerLayoutDiagram';
+import { ControllerMappingWizard } from './ControllerMappingWizard';
 import { FlatpakView } from './FlatpakView';
 import type { GamepadLiveInputSnapshot } from '../utils/gamepadInput';
+import {
+  applyDurationToAllNotificationRules,
+  CHAT_NOTIFICATION_DESCRIPTORS,
+  formatNotificationDurationLabel,
+  getDefaultChatNotificationSettings,
+  getNotificationRule,
+  stepNotificationDuration,
+  updateNotificationRule,
+} from '../utils/chatNotifications';
 import {
   clampSidebarWidth,
   clampStreamOffsetPercent,
@@ -52,6 +63,7 @@ import {
   GAMEPAD_BINDING_DESCRIPTORS,
   GAMEPAD_MAPPING_PROFILE_OPTIONS,
   getDefaultGamepadBindings,
+  VOLUME_STEP_OPTIONS,
   type GamepadBindableAction,
   type GamepadBindingsConfig,
   type GamepadMappingProfile,
@@ -68,7 +80,10 @@ interface SettingsViewProps {
   detectedGamepadProfile?: ResolvedGamepadMappingProfile | null;
   liveGamepadInput?: GamepadLiveInputSnapshot | null;
   capturingAction: GamepadBindableAction | null;
+  wizardCapturedEvent?: { buttonIndex: number; seq: number } | null;
   hiddenLogins?: string[];
+  initialCategory?: SettingsCategoryId;
+  initialCategoryNonce?: number;
   updateStatus: AppUpdateStatus | null;
   isCheckingUpdates: boolean;
   isInstallingUpdate: boolean;
@@ -81,6 +96,7 @@ interface SettingsViewProps {
   onUpdateGamepadBindings: (next: GamepadBindingsConfig) => void;
   onSetCapturingAction: (action: GamepadBindableAction | null) => void;
   onControllerPanelActiveChange?: (active: boolean) => void;
+  onControllerMappingWizardChange?: (open: boolean) => void;
   onUnhideChannel?: (login: string) => void;
   onUnhideAllChannels?: () => void;
   onCheckForUpdates: () => Promise<void>;
@@ -91,7 +107,14 @@ interface SettingsViewProps {
   onDeleteAllSavedInfo: () => Promise<void> | void;
 }
 
-type SettingsCategoryId = 'playback' | 'chat' | 'sidebar' | 'controller' | 'updates' | 'danger';
+export type SettingsCategoryId =
+  | 'playback'
+  | 'chat'
+  | 'notifications'
+  | 'sidebar'
+  | 'controller'
+  | 'updates'
+  | 'danger';
 
 const SETTINGS_NAV_ITEMS: Array<{
   id: SettingsCategoryId;
@@ -100,11 +123,14 @@ const SETTINGS_NAV_ITEMS: Array<{
 }> = [
   { id: 'playback', label: 'Playback & Previews', icon: MonitorPlay },
   { id: 'chat', label: 'Chat & Emotes', icon: MessageSquare },
+  { id: 'notifications', label: 'Notifications', icon: Bell },
   { id: 'sidebar', label: 'Channel Sidebar', icon: PanelLeft },
   { id: 'controller', label: 'Controller', icon: Gamepad2 },
   { id: 'updates', label: 'App Updates', icon: ArrowUpCircle },
   { id: 'danger', label: 'Saved Data', icon: Trash2 },
 ];
+
+const GLOBAL_NOTIF_DURATION_PRESETS = [5, 10, 15, 30, 60, 0] as const;
 
 const QUALITY_OPTIONS: Array<{ value: VideoQuality; label: string }> = [
   { value: '1080p60', label: '1080p60' },
@@ -136,7 +162,10 @@ export function SettingsView({
   detectedGamepadProfile = null,
   liveGamepadInput = null,
   capturingAction,
+  wizardCapturedEvent = null,
   hiddenLogins = [],
+  initialCategory,
+  initialCategoryNonce = 0,
   updateStatus,
   isCheckingUpdates,
   isInstallingUpdate,
@@ -149,6 +178,7 @@ export function SettingsView({
   onUpdateGamepadBindings,
   onSetCapturingAction,
   onControllerPanelActiveChange,
+  onControllerMappingWizardChange,
   onUnhideChannel,
   onUnhideAllChannels,
   onCheckForUpdates,
@@ -158,10 +188,13 @@ export function SettingsView({
   onResetDefaults,
   onDeleteAllSavedInfo,
 }: SettingsViewProps) {
-  const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>('playback');
+  const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>(
+    initialCategory ?? 'playback'
+  );
   const [hoveredGamepadAction, setHoveredGamepadAction] = useState<GamepadBindableAction | null>(
     null
   );
+  const [isWizardOpen, setIsWizardOpen] = useState(false);
   const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleteSuccess, setDeleteSuccess] = useState<string | null>(null);
@@ -169,9 +202,18 @@ export function SettingsView({
   const updatesSectionRef = useRef<HTMLElement>(null);
   const preserveUpdatesFocusTestIdRef = useRef<string | null>(null);
 
+  useEffect(() => {
+    if (initialCategory) {
+      setActiveCategory(initialCategory);
+    }
+  }, [initialCategory, initialCategoryNonce]);
+
   const selectCategory = (id: SettingsCategoryId) => {
     if (capturingAction) {
       onSetCapturingAction(null);
+    }
+    if (id !== 'controller' && isWizardOpen) {
+      setIsWizardOpen(false);
     }
     preserveUpdatesFocusTestIdRef.current = null;
     setActiveCategory(id);
@@ -183,6 +225,13 @@ export function SettingsView({
       onControllerPanelActiveChange?.(false);
     };
   }, [activeCategory, onControllerPanelActiveChange]);
+
+  useEffect(() => {
+    onControllerMappingWizardChange?.(isWizardOpen);
+    return () => {
+      onControllerMappingWizardChange?.(false);
+    };
+  }, [isWizardOpen, onControllerMappingWizardChange]);
 
   useEffect(() => {
     return () => {
@@ -455,6 +504,48 @@ export function SettingsView({
                         </span>
                       </button>
                     ))}
+                  </div>
+                </div>
+
+                {/* Volume Shortcut Step (1%, 5%, 10%, 20%) */}
+                <div className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-0.5">
+                    <span className="block text-sm font-medium text-slate-100">
+                      Volume Shortcut Step
+                    </span>
+                    <p className="text-xs text-slate-400">
+                      Amount to raise or lower stream audio when pressing Volume Up / Volume Down shortcuts.
+                    </p>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Volume shortcut step percentage"
+                    className="inline-flex items-center gap-1 p-1 rounded-lg bg-white/[0.04] border border-white/8 shrink-0"
+                  >
+                    {VOLUME_STEP_OPTIONS.map((step) => {
+                      const activeStep = (gamepadBindings.volumeStepPercent ?? 5) === step;
+                      return (
+                        <button
+                          key={step}
+                          type="button"
+                          data-testid={`playback-volume-step-${step}`}
+                          aria-pressed={activeStep}
+                          onClick={() =>
+                            onUpdateGamepadBindings({
+                              ...gamepadBindings,
+                              volumeStepPercent: step,
+                            })
+                          }
+                          className={`tv-focusable px-3 py-1 text-xs font-mono font-semibold rounded-md transition-colors ${
+                            activeStep
+                              ? 'bg-[#7C5CFF] text-white'
+                              : 'text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          {step}%
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
@@ -734,7 +825,193 @@ export function SettingsView({
             </section>
           )}
 
-          {/* 3. Left Channel Sidebar */}
+          {/* 3. Chat Notifications & In-Chat Alerts */}
+          {activeCategory === 'notifications' && (
+            <section
+              id="settings-cat-notifications"
+              data-testid="settings-notifications-section"
+              aria-label="Chat notification settings"
+              className="space-y-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold text-white">Chat Notifications</h2>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Choose which events slide in at the top of chat, how long they stay visible, or hide them from chat completely.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="notif-reset-defaults-btn"
+                  onClick={() =>
+                    onUpdateChatSettings({ notifications: getDefaultChatNotificationSettings() })
+                  }
+                  className="tv-focusable inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/10 border border-white/10 text-xs font-medium text-slate-200 whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  Reset Notification Defaults
+                </button>
+              </div>
+
+              {/* Global Top Alert Duration Quick Set */}
+              <div className="rounded-xl bg-[#111620] border border-white/8 px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <span className="block text-sm font-medium text-slate-100">
+                    Set All Top Alert Durations
+                  </span>
+                  <span className="block text-xs text-slate-400">
+                    Quickly apply one timer across all event types, then fine-tune any row below.
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {GLOBAL_NOTIF_DURATION_PRESETS.map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      data-testid={`notif-global-duration-${sec}`}
+                      onClick={() =>
+                        onUpdateChatSettings({
+                          notifications: applyDurationToAllNotificationRules(
+                            chatSettings.notifications,
+                            sec
+                          ),
+                        })
+                      }
+                      className="tv-focusable px-2.5 py-1 rounded-md bg-white/[0.05] hover:bg-[#7C5CFF] border border-white/10 text-xs font-mono text-slate-200 hover:text-white transition-colors"
+                    >
+                      {formatNotificationDurationLabel(sec)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Per-Event Type Notification Rules */}
+              <div className="rounded-xl bg-[#111620] border border-white/8 divide-y divide-white/8">
+                {CHAT_NOTIFICATION_DESCRIPTORS.map((desc) => {
+                  const rule = getNotificationRule(chatSettings.notifications, desc.type);
+                  return (
+                    <div
+                      key={desc.type}
+                      data-testid={`notif-rule-row-${desc.type}`}
+                      className="px-5 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <span className="block text-sm font-medium text-slate-100">
+                          {desc.label}
+                        </span>
+                        <p className="text-xs text-slate-400">{desc.description}</p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          data-testid={`notif-top-toggle-${desc.type}`}
+                          aria-pressed={rule.showTopBanner}
+                          onClick={() =>
+                            onUpdateChatSettings({
+                              notifications: updateNotificationRule(
+                                chatSettings.notifications,
+                                desc.type,
+                                { showTopBanner: !rule.showTopBanner }
+                              ),
+                            })
+                          }
+                          className={`tv-focusable px-2.5 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors ${
+                            rule.showTopBanner
+                              ? 'bg-[#7C5CFF]/25 border-[#7C5CFF]/60 text-white'
+                              : 'bg-white/[0.04] border-white/10 text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          Top Alert: {rule.showTopBanner ? 'On' : 'Off'}
+                        </button>
+
+                        <div
+                          className={`inline-flex items-center rounded-lg border border-white/10 bg-white/[0.04] transition-opacity ${
+                            rule.showTopBanner ? 'opacity-100' : 'opacity-50'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            data-testid={`notif-dur-dec-${desc.type}`}
+                            aria-label={`Decrease top alert duration for ${desc.label}`}
+                            onClick={() =>
+                              onUpdateChatSettings({
+                                notifications: updateNotificationRule(
+                                  chatSettings.notifications,
+                                  desc.type,
+                                  {
+                                    durationSeconds: stepNotificationDuration(
+                                      rule.durationSeconds,
+                                      -1
+                                    ),
+                                  }
+                                ),
+                              })
+                            }
+                            className="tv-focusable px-2 py-1 text-xs font-mono text-slate-300 hover:text-white rounded-l-lg"
+                          >
+                            -
+                          </button>
+                          <span
+                            data-testid={`notif-dur-val-${desc.type}`}
+                            className="px-2 py-1 text-xs font-mono tabular-nums text-slate-100 min-w-[68px] text-center"
+                          >
+                            {formatNotificationDurationLabel(rule.durationSeconds)}
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`notif-dur-inc-${desc.type}`}
+                            aria-label={`Increase top alert duration for ${desc.label}`}
+                            onClick={() =>
+                              onUpdateChatSettings({
+                                notifications: updateNotificationRule(
+                                  chatSettings.notifications,
+                                  desc.type,
+                                  {
+                                    durationSeconds: stepNotificationDuration(
+                                      rule.durationSeconds,
+                                      1
+                                    ),
+                                  }
+                                ),
+                              })
+                            }
+                            className="tv-focusable px-2 py-1 text-xs font-mono text-slate-300 hover:text-white rounded-r-lg"
+                          >
+                            +
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          data-testid={`notif-inchat-toggle-${desc.type}`}
+                          aria-pressed={rule.showInChat}
+                          onClick={() =>
+                            onUpdateChatSettings({
+                              notifications: updateNotificationRule(
+                                chatSettings.notifications,
+                                desc.type,
+                                { showInChat: !rule.showInChat }
+                              ),
+                            })
+                          }
+                          className={`tv-focusable px-2.5 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors ${
+                            rule.showInChat
+                              ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-100'
+                              : 'bg-rose-500/12 border-rose-500/30 text-rose-200 hover:text-white'
+                          }`}
+                        >
+                          In Chat: {rule.showInChat ? 'On' : 'Hidden'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* 4. Left Channel Sidebar */}
           {activeCategory === 'sidebar' && (
             <section
               id="settings-cat-sidebar"
@@ -961,18 +1238,32 @@ export function SettingsView({
                     Customize gamepad button shortcuts for navigation, tab switching, chat, and playback.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  data-testid="controller-bindings-reset-btn"
-                  onClick={() => {
-                    onSetCapturingAction(null);
-                    onUpdateGamepadBindings(getDefaultGamepadBindings());
-                  }}
-                  className="tv-focusable inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/10 border border-white/10 text-xs font-medium text-slate-200 whitespace-nowrap shrink-0"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                  Reset Controller Defaults
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    data-testid="controller-map-wizard-btn"
+                    onClick={() => {
+                      onSetCapturingAction(null);
+                      setIsWizardOpen(true);
+                    }}
+                    className="tv-focusable inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#7C5CFF] hover:bg-[#6B4AF0] text-xs font-semibold text-white whitespace-nowrap shrink-0"
+                  >
+                    <Gamepad2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    Map Controller
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="controller-bindings-reset-btn"
+                    onClick={() => {
+                      onSetCapturingAction(null);
+                      onUpdateGamepadBindings(getDefaultGamepadBindings());
+                    }}
+                    className="tv-focusable inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/10 border border-white/10 text-xs font-medium text-slate-200 whitespace-nowrap shrink-0"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                    Reset Controller Defaults
+                  </button>
+                </div>
               </div>
 
                 <ControllerLayoutDiagram
@@ -1096,6 +1387,48 @@ export function SettingsView({
                       </option>
                     ))}
                   </select>
+                </div>
+
+                {/* Volume Shortcut Step (1%, 5%, 10%, 20%) */}
+                <div className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5 min-w-0">
+                    <span className="block text-sm font-medium text-slate-100">
+                      Volume Shortcut Step
+                    </span>
+                    <p className="text-xs text-slate-400">
+                      Step size for Volume Up and Volume Down controller shortcuts (1%, 5%, 10%, or 20%).
+                    </p>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Volume shortcut step size"
+                    className="inline-flex items-center gap-1 p-1 rounded-lg bg-white/[0.04] border border-white/8 shrink-0"
+                  >
+                    {VOLUME_STEP_OPTIONS.map((step) => {
+                      const activeStep = (gamepadBindings.volumeStepPercent ?? 5) === step;
+                      return (
+                        <button
+                          key={step}
+                          type="button"
+                          data-testid={`controller-volume-step-${step}`}
+                          aria-pressed={activeStep}
+                          onClick={() =>
+                            onUpdateGamepadBindings({
+                              ...gamepadBindings,
+                              volumeStepPercent: step,
+                            })
+                          }
+                          className={`tv-focusable px-3 py-1 text-xs font-mono font-semibold rounded-md transition-colors ${
+                            activeStep
+                              ? 'bg-[#7C5CFF] text-white'
+                              : 'text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          {step}%
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 {/* All Bindable Actions */}
@@ -1598,6 +1931,21 @@ export function SettingsView({
           )}
         </main>
       </div>
+
+      <ControllerMappingWizard
+        isOpen={isWizardOpen}
+        initialBindings={gamepadBindings}
+        profile={
+          gamepadBindings.mappingProfile && gamepadBindings.mappingProfile !== 'auto'
+            ? gamepadBindings.mappingProfile
+            : detectedGamepadProfile
+        }
+        connectedGamepad={connectedGamepad}
+        liveInput={liveGamepadInput}
+        lastCapturedEvent={wizardCapturedEvent}
+        onApplyBindings={onUpdateGamepadBindings}
+        onClose={() => setIsWizardOpen(false)}
+      />
     </div>
   );
 }

@@ -641,10 +641,13 @@ export interface PlayerNavSnapshot {
   chatMode: 'overlay' | 'docked' | 'fullscreen-docked' | 'hidden';
   chatLayoutEditing: boolean;
   isScrollPaused: boolean;
+  hasTopChatBanner?: boolean;
   focusedArea:
     | 'osd-top'
     | 'osd-bottom'
     | 'chat-overlay-box'
+    | 'chat-event-action'
+    | 'chat-event-dismiss'
     | 'chat-scroll-paused'
     | 'chat-composer'
     | 'chat-emoji-btn'
@@ -673,6 +676,7 @@ export type PlayerNavIntent =
       kind: 'focus-target';
       target:
         | 'chat-overlay-box'
+        | 'chat-event-action'
         | 'chat-scroll-paused'
         | 'chat-input'
         | 'quality'
@@ -700,10 +704,7 @@ export function resolvePlayerNavIntent(
 
   // When OSD is hidden and user is not inside chat, floating pill, or top banner,
   // any D-Pad press cleanly wakes the OSD first so focus lands predictably on Play.
-  if (
-    !state.osdVisible &&
-    state.focusedArea === 'none'
-  ) {
+  if (!state.osdVisible && state.focusedArea === 'none') {
     return { kind: 'wake-osd' };
   }
 
@@ -715,20 +716,41 @@ export function resolvePlayerNavIntent(
       if (state.chatMode === 'overlay') {
         return { kind: 'focus-target', target: 'chat-overlay-box' };
       }
+      if (state.hasTopChatBanner) {
+        return { kind: 'focus-target', target: 'chat-event-action' };
+      }
       return { kind: 'stay' };
     }
     if (state.focusedArea === 'chat-scroll-paused') {
       if (state.chatMode === 'overlay') {
         return { kind: 'focus-target', target: 'chat-overlay-box' };
       }
+      if (state.hasTopChatBanner) {
+        return { kind: 'focus-target', target: 'chat-event-action' };
+      }
       return { kind: 'stay' };
     }
     if (state.focusedArea === 'chat-overlay-box') {
+      if (state.hasTopChatBanner) {
+        return { kind: 'focus-target', target: 'chat-event-action' };
+      }
+      return { kind: 'stay' };
+    }
+    if (state.focusedArea === 'chat-event-action' || state.focusedArea === 'chat-event-dismiss') {
       return { kind: 'stay' };
     }
   }
 
   if (direction === 'ArrowDown') {
+    if (state.focusedArea === 'chat-event-action' || state.focusedArea === 'chat-event-dismiss') {
+      if (state.chatMode === 'overlay') {
+        return { kind: 'focus-target', target: 'chat-overlay-box' };
+      }
+      if (state.isScrollPaused) {
+        return { kind: 'focus-target', target: 'chat-scroll-paused' };
+      }
+      return { kind: 'focus-target', target: 'chat-input' };
+    }
     if (state.focusedArea === 'chat-overlay-box') {
       if (state.isScrollPaused) {
         return { kind: 'focus-target', target: 'chat-scroll-paused' };
@@ -742,11 +764,24 @@ export function resolvePlayerNavIntent(
 
   if (
     direction === 'ArrowLeft' &&
-    (state.focusedArea === 'chat-emoji-btn' ||
+    (state.focusedArea === 'chat-event-action' ||
+      state.focusedArea === 'chat-emoji-btn' ||
       state.focusedArea === 'chat-scroll-paused' ||
       state.focusedArea === 'chat-overlay-box')
   ) {
+    if (state.focusedArea === 'chat-event-action') {
+      return { kind: 'focus-target', target: 'follow' };
+    }
     return { kind: 'focus-target', target: 'quality' };
+  }
+
+  if (
+    direction === 'ArrowRight' &&
+    state.focusedArea === 'osd-top' &&
+    state.focusedControl === 'follow' &&
+    state.hasTopChatBanner
+  ) {
+    return { kind: 'focus-target', target: 'chat-event-action' };
   }
 
   if ((direction === 'ArrowUp' || direction === 'ArrowDown') && !state.hasOpenMenu) {

@@ -90,6 +90,7 @@ export interface ParsedIrcPrivmsg {
   announcementColor?: string;
   isGigantified?: boolean;
   isFirstMessage?: boolean;
+  isSelf?: boolean;
   isMention?: boolean;
   isDirectReply?: boolean;
   replyTo?: ChatMessageReply;
@@ -371,6 +372,8 @@ export function parseIrcMessage(
       return null;
     }
 
+    const cleanViewerNotice = (viewerLogin || '').trim().replace(/^@+/, '').toLowerCase();
+    const isSelfNotice = Boolean(cleanViewerNotice && login === cleanViewerNotice);
     const mentionCheck = isMentioningUser(userText || systemText || '', viewerLogin);
 
     return {
@@ -387,7 +390,8 @@ export function parseIrcMessage(
       systemText: systemText || undefined,
       highlightLabel,
       announcementColor,
-      isMention: mentionCheck.mentioned && login !== (viewerLogin || '').trim().toLowerCase(),
+      isSelf: isSelfNotice || undefined,
+      isMention: mentionCheck.mentioned && !isSelfNotice,
       isDirectReply: false,
     };
   }
@@ -445,8 +449,9 @@ export function parseIrcMessage(
   }
 
   const cleanViewer = (viewerLogin || '').trim().replace(/^@+/, '').toLowerCase();
+  const isSelf = Boolean(cleanViewer && fallbackLogin === cleanViewer);
   const mentionCheck =
-    cleanViewer && fallbackLogin !== cleanViewer
+    cleanViewer && !isSelf
       ? isMentioningUser(text, cleanViewer, replyTo?.login, replyTo?.username)
       : { mentioned: false, isDirectReply: false };
 
@@ -465,6 +470,7 @@ export function parseIrcMessage(
     highlightLabel,
     isGigantified: isGigantified || undefined,
     isFirstMessage: isFirstMessage || undefined,
+    isSelf: isSelf || undefined,
     isMention: mentionCheck.mentioned || undefined,
     isDirectReply: mentionCheck.isDirectReply || undefined,
     replyTo,
@@ -504,6 +510,7 @@ export function parseIrcChatEvent(
     const channel = userNoticeMatch[1].toLowerCase();
     const userMessage = (userNoticeMatch[2] || '').trim();
     const msgId = resolveEffectiveNoticeMsgId(tags);
+    const login = (tags['login'] || '').trim().toLowerCase() || undefined;
     const displayName =
       unescapeIrcTagValue(tags['display-name'] || tags['login'] || '').trim() || 'A viewer';
     const systemMsg = unescapeIrcTagValue(tags['system-msg'] || '').trim();
@@ -522,6 +529,9 @@ export function parseIrcChatEvent(
             64
           ) || `${displayName} gifted ${count}!`,
         subtitle: totalGifted > count ? `${totalGifted.toLocaleString()} total gifted` : undefined,
+        senderLogin: login,
+        senderUsername: displayName,
+        rawMessageText: systemMsg || undefined,
         createdAt: now,
         expiresAt: now + 18_000,
         source: 'irc',
@@ -554,6 +564,9 @@ export function parseIrcChatEvent(
             64
           ) || `${gifter} gifted a sub!`,
         subtitle: truncateBannerText(userMessage, 64),
+        senderLogin: msgId.startsWith('anon') ? undefined : login,
+        senderUsername: msgId.startsWith('anon') ? undefined : displayName,
+        rawMessageText: userMessage || systemMsg || undefined,
         createdAt: now,
         expiresAt: now + 14_000,
         source: 'irc',
@@ -579,6 +592,9 @@ export function parseIrcChatEvent(
             64
           ) || `${displayName} subscribed!`,
         subtitle: truncateBannerText(userMessage, 64),
+        senderLogin: login,
+        senderUsername: displayName,
+        rawMessageText: userMessage || systemMsg || undefined,
         createdAt: now,
         expiresAt: now + 12_000,
         source: 'irc',
@@ -599,6 +615,9 @@ export function parseIrcChatEvent(
             64
           ) || `${displayName} Bits badge!`,
         subtitle: truncateBannerText(userMessage, 64),
+        senderLogin: login,
+        senderUsername: displayName,
+        rawMessageText: userMessage || systemMsg || undefined,
         createdAt: now,
         expiresAt: now + 12_000,
         source: 'irc',
@@ -633,6 +652,9 @@ export function parseIrcChatEvent(
         title:
           truncateBannerText(userMessage || systemMsg || displayName, 64) || displayName,
         subtitle: userMessage ? truncateBannerText(displayName, 40) : undefined,
+        senderLogin: login,
+        senderUsername: displayName,
+        rawMessageText: userMessage || systemMsg || undefined,
         createdAt: now,
         expiresAt: now + 24_000,
         source: 'irc',
@@ -692,6 +714,9 @@ export function parseIrcChatEvent(
             64
           ) || `${displayName} mentioned you`,
         subtitle: truncateBannerText(text, 64),
+        senderLogin: fallbackLogin,
+        senderUsername: displayName,
+        rawMessageText: text,
         createdAt: now,
         expiresAt: now + 9_000,
         source: 'irc',
@@ -707,6 +732,9 @@ export function parseIrcChatEvent(
       badgeText: amountLabel ? `PINNED · ${amountLabel}` : 'PINNED',
       title: truncateBannerText(text || displayName, 64) || displayName,
       subtitle: truncateBannerText(displayName, 40),
+      senderLogin: fallbackLogin,
+      senderUsername: displayName,
+      rawMessageText: text || undefined,
       createdAt: now,
       expiresAt: now + 45_000,
       source: 'irc',
@@ -725,6 +753,9 @@ export function parseIrcChatEvent(
           64
         ) || `${displayName} cheered!`,
       subtitle: truncateBannerText(text, 64),
+      senderLogin: fallbackLogin,
+      senderUsername: displayName,
+      rawMessageText: text || undefined,
       createdAt: now,
       expiresAt: now + 12_000,
       source: 'irc',

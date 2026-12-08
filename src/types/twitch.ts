@@ -117,12 +117,22 @@ export type ChatMessageKind =
   | 'raid'
   | 'announcement'
   | 'hype-train'
-  | 'pinned-paid';
+  | 'pinned-paid'
+  | 'poll'
+  | 'prediction';
 
 export interface ChatMessageReply {
   login: string;
   username: string;
   messageBody: string;
+}
+
+export interface ChatPollChoice {
+  id: string;
+  title: string;
+  votes: number;
+  points?: number;
+  color?: 'BLUE' | 'PINK';
 }
 
 export interface ChatMessage {
@@ -144,9 +154,36 @@ export interface ChatMessage {
   announcementColor?: string;
   isGigantified?: boolean;
   isFirstMessage?: boolean;
+  isSelf?: boolean;
   isMention?: boolean;
   isDirectReply?: boolean;
   replyTo?: ChatMessageReply;
+  eventId?: string;
+  pollChoices?: ChatPollChoice[];
+  eventSubtitle?: string;
+  eventStatus?: string;
+}
+
+export type ChatNotificationType =
+  | 'mention'
+  | 'poll'
+  | 'prediction'
+  | 'gift-sub'
+  | 'sub'
+  | 'cheer'
+  | 'hype-train'
+  | 'raid'
+  | 'announcement'
+  | 'pinned';
+
+export interface ChatNotificationRule {
+  showTopBanner: boolean;
+  durationSeconds: number;
+  showInChat: boolean;
+}
+
+export interface ChatNotificationSettings {
+  rules: Record<ChatNotificationType, ChatNotificationRule>;
 }
 
 export interface ChatOverlaySettings {
@@ -162,6 +199,7 @@ export interface ChatOverlaySettings {
   overlayHeightPercent?: number | null;
   streamOffsetPercent?: number; // -35 to +35 horizontal stream shift
   chatDelaySeconds?: number; // 0 to 30s chat delay to sync with video latency
+  notifications?: ChatNotificationSettings;
 }
 
 export interface FlatpakManifestFile {
@@ -216,23 +254,7 @@ export interface PinnedLiveAlert {
   triggeredAt: number;
 }
 
-export type ChatTopEventKind =
-  | 'layout'
-  | 'mention'
-  | 'poll'
-  | 'hype-train'
-  | 'pinned'
-  | 'gift-sub'
-  | 'sub'
-  | 'raid'
-  | 'cheer'
-  | 'announcement';
-
-export interface ChatPollChoice {
-  id: string;
-  title: string;
-  votes: number;
-}
+export type ChatTopEventKind = 'layout' | ChatNotificationType;
 
 export interface ChatTopEvent {
   id: string;
@@ -243,9 +265,13 @@ export interface ChatTopEvent {
   progressPercent?: number;
   pollChoices?: ChatPollChoice[];
   badgeText?: string;
+  senderLogin?: string;
+  senderUsername?: string;
+  rawMessageText?: string;
+  eventStatus?: string;
+  totalPoolPoints?: number;
   createdAt: number;
   expiresAt?: number;
   source?: 'irc' | 'channel-api' | 'ui';
 }
-
 

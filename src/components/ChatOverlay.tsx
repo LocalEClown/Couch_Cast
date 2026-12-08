@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   AtSign,
   BarChart3,
+  Coins,
   CornerDownRight,
   Flame,
   Gem,
@@ -13,12 +14,14 @@ import {
   Pin,
   RotateCcw,
   Send,
+  SlidersHorizontal,
   Smile,
   Sparkles,
   Star,
   X,
 } from 'lucide-react';
 import type { BttvEmote, ChatMessage, ChatOverlaySettings, ChatTopEvent } from '../types/twitch';
+import { shouldShowMessageInChat } from '../utils/chatNotifications';
 import type { SpatialDirection } from '../utils/spatialNav';
 import {
   applyOsdClearanceToOverlayBox,
@@ -61,6 +64,9 @@ export interface ChatOverlayControls {
   toggleLayoutSubMode: () => void;
   nudgeLayout: (direction: SpatialDirection, forceResize?: boolean) => boolean;
   focusChatInput: () => boolean;
+  prefillDraft: (text: string) => void;
+  focusBannerActionBtn: () => boolean;
+  hasTopBanner: () => boolean;
   isEmotePickerOpen: () => boolean;
   closeEmotePicker: (refocusToggle?: boolean) => void;
 }
@@ -75,9 +81,15 @@ interface ChatOverlayProps {
   badgeLookup?: TwitchBadgeLookup;
   ircState: 'connecting' | 'connected' | 'error';
   ircAuthMode?: 'authenticated' | 'anonymous';
+  signedInUser?: string | null;
   osdVisible?: boolean;
   topEvent?: ChatTopEvent | null;
+  recentEventsById?: Record<string, ChatTopEvent>;
   onDismissTopEvent?: (id: string) => void;
+  onOpenNotificationMenu?: (payload: {
+    event: ChatTopEvent | null;
+    message?: ChatMessage | null;
+  }) => void;
   onSendLocalMessage: (text: string) => boolean;
   onUpdateSettings?: (patch: Partial<ChatOverlaySettings>) => void;
   onRegisterControls?: (controls: ChatOverlayControls | null) => void;
@@ -167,9 +179,12 @@ export function ChatOverlay({
   settings,
   quickEmotes,
   badgeLookup,
+  signedInUser = null,
   osdVisible = true,
   topEvent = null,
+  recentEventsById = {},
   onDismissTopEvent,
+  onOpenNotificationMenu,
   onSendLocalMessage,
   onUpdateSettings,
   onRegisterControls,
@@ -181,6 +196,7 @@ export function ChatOverlay({
   const inputRef = useRef<HTMLInputElement>(null);
   const emojiToggleBtnRef = useRef<HTMLButtonElement>(null);
   const scrollPausedBtnRef = useRef<HTMLButtonElement>(null);
+  const bannerActionBtnRef = useRef<HTMLButtonElement>(null);
   const [draft, setDraft] = useState('');
   const [showEmotePicker, setShowEmotePicker] = useState(false);
   const [isScrollPaused, setIsScrollPaused] = useState(false);
@@ -190,6 +206,14 @@ export function ChatOverlay({
   const [isEditingLayout, setIsEditingLayout] = useState(false);
   const [editSubMode, setEditSubMode] = useState<'move' | 'resize'>('move');
   const [renderedTopEvent, setRenderedTopEvent] = useState<ChatTopEvent | null>(topEvent);
+
+  const hasTopBannerRef = useRef(Boolean(topEvent));
+  hasTopBannerRef.current = Boolean(topEvent);
+
+  const visibleMessages = useMemo(
+    () => messages.filter((msg) => shouldShowMessageInChat(msg, settings.notifications)),
+    [messages, settings.notifications]
+  );
 
   const isScrollPausedRef = useRef(false);
   const lastMsgIdRef = useRef<string | null>(null);
@@ -333,6 +357,30 @@ export function ChatOverlay({
     return true;
   }, []);
 
+  const prefillDraft = useCallback((text: string) => {
+    setDraft(text);
+    setShowEmotePicker(false);
+    setIsOverlayFocused(false);
+    window.setTimeout(() => {
+      if (inputRef.current) {
+        inputRef.current.focus({ preventScroll: true });
+        const len = inputRef.current.value.length;
+        try {
+          inputRef.current.setSelectionRange(len, len);
+        } catch {
+          // ignore
+        }
+      }
+    }, 20);
+  }, []);
+
+  const focusBannerActionBtn = useCallback((): boolean => {
+    if (!bannerActionBtnRef.current) return false;
+    bannerActionBtnRef.current.focus({ preventScroll: true });
+    setIsOverlayFocused(false);
+    return true;
+  }, []);
+
   const focusScrollPausedBtn = useCallback((): boolean => {
     if (!isScrollPausedRef.current || !scrollPausedBtnRef.current) return false;
     scrollPausedBtnRef.current.focus({ preventScroll: true });
@@ -379,6 +427,9 @@ export function ChatOverlay({
       toggleLayoutSubMode,
       nudgeLayout,
       focusChatInput,
+      prefillDraft,
+      focusBannerActionBtn,
+      hasTopBanner: () => hasTopBannerRef.current,
       isEmotePickerOpen: () => showEmotePickerRef.current,
       closeEmotePicker,
     });
@@ -392,6 +443,8 @@ export function ChatOverlay({
     toggleLayoutSubMode,
     nudgeLayout,
     focusChatInput,
+    prefillDraft,
+    focusBannerActionBtn,
     closeEmotePicker,
   ]);
 
@@ -481,7 +534,8 @@ export function ChatOverlay({
   // Auto-scroll on incoming messages unless user intentionally scrolled up
   useLayoutEffect(() => {
     const el = scrollRef.current;
-    const latestId = messages.length > 0 ? messages[messages.length - 1].id : null;
+    const latestId =
+      visibleMessages.length > 0 ? visibleMessages[visibleMessages.length - 1].id : null;
 
     if (!el) return;
 
@@ -495,15 +549,15 @@ export function ChatOverlay({
 
     if (latestId && latestId !== lastMsgIdRef.current) {
       const prevIdx = lastMsgIdRef.current
-        ? messages.findIndex((m) => m.id === lastMsgIdRef.current)
+        ? visibleMessages.findIndex((m) => m.id === lastMsgIdRef.current)
         : -1;
-      const added = prevIdx >= 0 ? messages.length - 1 - prevIdx : 1;
+      const added = prevIdx >= 0 ? visibleMessages.length - 1 - prevIdx : 1;
       if (added > 0) {
         setUnreadCount((count) => count + added);
       }
       lastMsgIdRef.current = latestId;
     }
-  }, [messages, hasActiveUserScrollIntent, pinToBottomNow]);
+  }, [visibleMessages, hasActiveUserScrollIntent, pinToBottomNow]);
 
   const handleChatScroll = () => {
     const el = scrollRef.current;
@@ -762,6 +816,16 @@ export function ChatOverlay({
           bar: 'bg-gradient-to-r from-sky-400 to-blue-400',
           Icon: BarChart3,
         };
+      case 'prediction':
+        return {
+          cardBorder: 'border-amber-400/45',
+          rail: 'bg-gradient-to-b from-amber-300 to-rose-500',
+          glow: 'bg-amber-500',
+          medallion: 'bg-amber-500/18 border-amber-400/40 text-amber-300',
+          labelColor: 'text-amber-300',
+          bar: 'bg-gradient-to-r from-amber-400 to-pink-400',
+          Icon: Coins,
+        };
       case 'hype-train':
         return {
           cardBorder: 'border-amber-400/45',
@@ -850,7 +914,16 @@ export function ChatOverlay({
     );
   };
 
-  const getMessageCardClass = (msg: ChatMessage): string => {
+  const isSelfChatMessage = (msg: ChatMessage): boolean => {
+    if (msg.source === 'system') return false;
+    if (msg.isSelf || msg.source === 'local') return true;
+    const cleanViewer = (signedInUser || '').trim().replace(/^@+/, '').toLowerCase();
+    if (!cleanViewer) return false;
+    const msgLogin = (msg.login || msg.username || '').trim().replace(/^@+/, '').toLowerCase();
+    return msgLogin === cleanViewer;
+  };
+
+  const getMessageCardClass = (msg: ChatMessage, isSelf: boolean): string => {
     if (msg.isMention) {
       return 'bg-red-500/24 border-l-[3px] border-red-500 rounded-r-lg px-2.5 py-1.5 -mx-1.5';
     }
@@ -871,6 +944,10 @@ export function ChatOverlay({
         return 'bg-emerald-500/18 border-l-[3px] border-emerald-400 rounded-r-lg px-2.5 py-1.5 -mx-1.5';
       case 'hype-train':
         return 'bg-amber-500/20 border-l-[3px] border-amber-400 rounded-r-lg px-2.5 py-1.5 -mx-1.5';
+      case 'poll':
+        return 'bg-sky-500/14 border border-sky-400/35 rounded-lg px-3 py-2.5 -mx-1';
+      case 'prediction':
+        return 'bg-amber-500/14 border border-amber-400/35 rounded-lg px-3 py-2.5 -mx-1';
       case 'pinned-paid':
         return 'bg-[#7C5CFF]/22 border-l-[3px] border-amber-300 rounded-r-lg px-2.5 py-1.5 -mx-1.5';
       case 'announcement': {
@@ -889,6 +966,9 @@ export function ChatOverlay({
       default:
         if (msg.bits && msg.bits > 0) {
           return 'bg-amber-500/18 border-l-[3px] border-amber-400 rounded-r-lg px-2.5 py-1.5 -mx-1.5';
+        }
+        if (isSelf) {
+          return 'bg-[#7C5CFF]/22 border-l-[3px] border-[#7C5CFF] rounded-r-lg px-2.5 py-1.5 -mx-1.5 shadow-[inset_0_0_0_1px_rgba(124,92,255,0.28)]';
         }
         return '';
     }
@@ -922,10 +1002,10 @@ export function ChatOverlay({
                 : `top-0 right-0 ${
                     osdVisible ? 'bottom-24 rounded-tl-xl' : 'bottom-0'
                   } rounded-l-xl border-r-0 transition-[bottom] duration-200`
-            } z-20 flex flex-col border ${overlayBorderClass} backdrop-blur-md overflow-clip focus:outline-none`
+            } z-20 flex flex-col border ${overlayBorderClass} backdrop-blur-md overflow-visible focus:outline-none`
           : settings.mode === 'fullscreen-docked'
-            ? 'absolute top-0 right-0 bottom-0 z-20 h-full flex flex-col border-l border-white/10 bg-[#11151E] overflow-clip'
-            : 'h-full flex flex-col border-l border-white/10 bg-[#11151E] overflow-clip shrink-0'
+            ? 'absolute top-0 right-0 bottom-0 z-20 h-full flex flex-col border-l border-white/10 bg-[#11151E] overflow-visible'
+            : 'h-full flex flex-col border-l border-white/10 bg-[#11151E] overflow-visible shrink-0'
       }
       style={overlayPositionStyle}
     >
@@ -939,7 +1019,7 @@ export function ChatOverlay({
           isTopBannerOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0 pointer-events-none'
         }`}
       >
-        <div className="overflow-hidden min-h-0">
+        <div className={`${isTopBannerOpen ? 'overflow-visible' : 'overflow-hidden'} min-h-0`}>
           <div
             className={`transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
               isTopBannerOpen ? 'translate-y-0 scale-100 opacity-100' : '-translate-y-3 scale-[0.96] opacity-0'
@@ -1062,29 +1142,51 @@ export function ChatOverlay({
                 const style = eventBannerAccent(renderedTopEvent.kind);
                 const EventIcon = style.Icon;
                 const totalPollVotes = renderedTopEvent.pollChoices
-                  ? renderedTopEvent.pollChoices.reduce((sum, c) => sum + Math.max(0, c.votes), 0)
+                  ? renderedTopEvent.pollChoices.reduce(
+                      (sum, c) => sum + Math.max(0, c.votes || c.points || 0),
+                      0
+                    )
                   : 0;
+                const actionButtonTitle =
+                  renderedTopEvent.kind === 'poll'
+                    ? 'Open Poll Menu'
+                    : renderedTopEvent.kind === 'prediction'
+                      ? 'Open Prediction Menu'
+                      : 'Open Chat Notification Menu';
                 return (
                   <div className="px-2.5 py-1.5 border-b border-white/10 bg-[#0A0D13]/65">
                     <div
                       key={renderedTopEvent.id}
                       data-testid="chat-event-banner"
                       data-event-kind={renderedTopEvent.kind}
-                      className={`relative overflow-hidden rounded-xl border bg-gradient-to-br from-[#1A2132]/96 via-[#141926]/96 to-[#0E121C]/98 px-2.5 py-2 pl-3.5 shadow-[0_10px_28px_rgba(0,0,0,0.48)] backdrop-blur-md cc-chat-banner-in ${style.cardBorder}`}
+                      className={`relative overflow-visible rounded-xl border bg-gradient-to-br from-[#1A2132]/96 via-[#141926]/96 to-[#0E121C]/98 ml-2 pr-2.5 py-2 pl-6 shadow-[0_10px_28px_rgba(0,0,0,0.48)] backdrop-blur-md cc-chat-banner-in ${style.cardBorder}`}
                     >
-                      {/* Colored left edge rail & subtle radial highlight */}
-                      <span
+                      {/* Half-in / half-out left action button to open Poll / Prediction / Chat Menu */}
+                      <button
+                        ref={bannerActionBtnRef}
+                        type="button"
+                        data-testid="chat-event-action-btn"
+                        onClick={() => onOpenNotificationMenu?.({ event: renderedTopEvent })}
+                        aria-label={actionButtonTitle}
+                        title={actionButtonTitle}
+                        className="tv-focusable absolute -left-[17px] top-1/2 -mt-[17px] z-30 w-[34px] h-[34px] rounded-full border border-[#7C5CFF]/75 bg-[#161D2E] hover:bg-[#7C5CFF] text-white shadow-[0_6px_18px_rgba(0,0,0,0.65)] flex items-center justify-center transition-colors"
+                      >
+                        <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />
+                      </button>
+
+                      {/* Inner clipped decoration layer so card glow/sheen stays rounded while button straddles left edge */}
+                      <div
                         aria-hidden="true"
-                        className={`absolute left-0 top-2 bottom-2 w-1 rounded-r-full ${style.rail}`}
-                      />
-                      <span
-                        aria-hidden="true"
-                        className={`pointer-events-none absolute -top-8 -left-6 w-36 h-20 rounded-full blur-2xl opacity-25 ${style.glow}`}
-                      />
-                      <span
-                        aria-hidden="true"
-                        className="pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/10 to-transparent cc-chat-alert-sheen"
-                      />
+                        className="pointer-events-none absolute inset-0 overflow-hidden rounded-xl"
+                      >
+                        <span
+                          className={`absolute left-0 top-2 bottom-2 w-1 rounded-r-full ${style.rail}`}
+                        />
+                        <span
+                          className={`absolute -top-8 -left-6 w-36 h-20 rounded-full blur-2xl opacity-25 ${style.glow}`}
+                        />
+                        <span className="absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/10 to-transparent cc-chat-alert-sheen" />
+                      </div>
 
                       <div className="relative z-10 flex items-start gap-2">
                         <div
@@ -1139,11 +1241,16 @@ export function ChatOverlay({
 
                       {renderedTopEvent.pollChoices && renderedTopEvent.pollChoices.length > 0 && (
                         <div className="relative z-10 mt-2.5 pt-2 border-t border-white/8 space-y-1.5">
-                          {renderedTopEvent.pollChoices.slice(0, 4).map((choice) => {
+                          {renderedTopEvent.pollChoices.slice(0, 4).map((choice, idx) => {
+                            const metric = Math.max(0, choice.votes || choice.points || 0);
                             const pct =
-                              totalPollVotes > 0
-                                ? Math.round((Math.max(0, choice.votes) / totalPollVotes) * 100)
-                                : 0;
+                              totalPollVotes > 0 ? Math.round((metric / totalPollVotes) * 100) : 0;
+                            const barClass =
+                              renderedTopEvent.kind === 'prediction'
+                                ? choice.color === 'PINK' || idx % 2 === 1
+                                  ? 'bg-pink-500'
+                                  : 'bg-sky-400'
+                                : style.bar;
                             return (
                               <div key={choice.id} className="space-y-0.5">
                                 <div className="flex items-center justify-between gap-2 text-[11px] text-slate-100">
@@ -1154,7 +1261,7 @@ export function ChatOverlay({
                                 </div>
                                 <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
                                   <div
-                                    className={`h-full rounded-full transition-[width] duration-300 ${style.bar}`}
+                                    className={`h-full rounded-full transition-[width] duration-300 ${barClass}`}
                                     style={{ width: `${pct}%` }}
                                   />
                                 </div>
@@ -1173,7 +1280,7 @@ export function ChatOverlay({
       </div>
 
       {/* Scrollable Message Stream with Scroll-Pause Protection */}
-      <div className="relative flex-1 min-h-0 flex flex-col">
+      <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden rounded-t-xl">
         <div
           ref={scrollRef}
           onScroll={handleChatScroll}
@@ -1218,10 +1325,105 @@ export function ChatOverlay({
           }`}
         >
           <div ref={contentRef} className="space-y-2.5">
-            {messages.map((msg) => {
-              const cardClass = getMessageCardClass(msg);
+            {visibleMessages.map((msg) => {
+              const isSelf = isSelfChatMessage(msg);
+              const cardClass = getMessageCardClass(msg, isSelf);
               const isNoticeWithoutBody =
                 Boolean(msg.systemText) && (!msg.rawText || msg.tokens.length === 0);
+
+              if (msg.kind === 'poll' || msg.kind === 'prediction') {
+                const isPred = msg.kind === 'prediction';
+                const choices = msg.pollChoices ?? [];
+                const totalMetrics = choices.reduce(
+                  (sum, c) => sum + Math.max(0, c.votes || c.points || 0),
+                  0
+                );
+                const linkedEvent =
+                  (msg.eventId && recentEventsById[msg.eventId]) ||
+                  (renderedTopEvent && renderedTopEvent.id === msg.eventId ? renderedTopEvent : null);
+
+                return (
+                  <div
+                    key={msg.id}
+                    data-testid="inchat-event-card"
+                    data-chat-kind={msg.kind}
+                    className={`break-words text-xs text-[#F1F5F9] space-y-2 ${cardClass}`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`inline-flex items-center gap-1 text-[10px] font-mono font-bold uppercase tracking-wider ${
+                          isPred ? 'text-amber-300' : 'text-sky-300'
+                        }`}
+                      >
+                        {isPred ? (
+                          <Coins className="w-3 h-3" aria-hidden="true" />
+                        ) : (
+                          <BarChart3 className="w-3 h-3" aria-hidden="true" />
+                        )}
+                        {msg.highlightLabel || (isPred ? 'PREDICTION' : 'POLL')}
+                      </span>
+                      <div className="flex items-center gap-1.5 text-[10px] font-mono text-slate-400">
+                        {msg.eventStatus && <span>{msg.eventStatus}</span>}
+                        {settings.showTimestamps && <span>{msg.timestamp}</span>}
+                      </div>
+                    </div>
+
+                    <div className="text-[13px] font-semibold text-white leading-snug">
+                      {msg.systemText || msg.rawText}
+                    </div>
+                    {msg.eventSubtitle && (
+                      <div className="text-[11px] text-slate-300/90 leading-snug">
+                        {msg.eventSubtitle}
+                      </div>
+                    )}
+
+                    {choices.length > 0 && (
+                      <div className="space-y-1.5 pt-0.5">
+                        {choices.slice(0, 4).map((choice, idx) => {
+                          const metric = Math.max(0, choice.votes || choice.points || 0);
+                          const pct =
+                            totalMetrics > 0 ? Math.round((metric / totalMetrics) * 100) : 0;
+                          const barClass = isPred
+                            ? choice.color === 'PINK' || idx % 2 === 1
+                              ? 'bg-pink-500'
+                              : 'bg-sky-400'
+                            : 'bg-sky-400';
+                          return (
+                            <div key={choice.id} className="space-y-0.5">
+                              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-100">
+                                <span className="truncate">{choice.title}</span>
+                                <span className="font-mono tabular-nums text-[10px] text-slate-300 shrink-0">
+                                  {pct}%
+                                </span>
+                              </div>
+                              <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full ${barClass}`}
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {onOpenNotificationMenu && (
+                      <button
+                        type="button"
+                        data-testid="inchat-event-open-btn"
+                        onClick={() =>
+                          onOpenNotificationMenu({ event: linkedEvent, message: msg })
+                        }
+                        className="tv-focusable w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/[0.07] hover:bg-[#7C5CFF] text-[11px] font-semibold text-slate-100 transition-colors"
+                      >
+                        <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
+                        {isPred ? 'Open Prediction Menu' : 'Open Poll Menu'}
+                      </button>
+                    )}
+                  </div>
+                );
+              }
 
               // For Twitch "Gigantify an Emote" Power-Up, find the last emote token and display it large
               let gigantifiedTokenIdx = -1;
@@ -1252,6 +1454,7 @@ export function ChatOverlay({
                 <div
                   key={msg.id}
                   data-chat-kind={msg.kind || 'normal'}
+                  data-chat-self={isSelf ? 'true' : undefined}
                   data-chat-mention={msg.isMention ? 'true' : undefined}
                   className={`break-words ${scale.text} text-[#F1F5F9] [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] ${cardClass}`}
                 >
@@ -1350,6 +1553,15 @@ export function ChatOverlay({
                           sizeClass={scale.badge}
                         />
                       ))}
+
+                      {isSelf && (
+                        <span
+                          data-testid="chat-self-badge"
+                          className="inline-block align-middle mr-1 px-1.5 py-0.5 rounded bg-[#7C5CFF] text-white text-[10px] font-mono font-bold tracking-wider uppercase"
+                        >
+                          YOU
+                        </span>
+                      )}
 
                       <span className="font-semibold mr-1.5" style={{ color: msg.color }}>
                         {msg.username}:
@@ -1476,7 +1688,7 @@ export function ChatOverlay({
       <form
         data-testid="chat-composer-bar"
         onSubmit={handleSubmit}
-        className="shrink-0 flex items-center gap-1.5 px-2.5 py-2.5 border-t border-white/10 bg-[#0B0E14]/80"
+        className="shrink-0 flex items-center gap-1.5 px-2.5 py-2.5 border-t border-white/10 bg-[#0B0E14]/80 rounded-b-xl overflow-hidden"
       >
         <button
           ref={emojiToggleBtnRef}

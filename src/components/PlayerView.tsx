@@ -4,10 +4,12 @@ import {
   Heart,
   Maximize2,
   MessageSquare,
+  Move,
   PanelLeft,
   Pause,
   Play,
   RefreshCw,
+  RotateCcw,
   SlidersHorizontal,
   Volume2,
   VolumeX,
@@ -29,6 +31,13 @@ import {
   MIN_OVERLAY_WIDTH_PCT,
 } from '../utils/chatOverlayGeometry';
 import {
+  DEFAULT_PIP_POSITION,
+  pipPixelsToRatio,
+  resolvePipBounds,
+  stepPipPositionByDirection,
+  type PipPosition,
+} from '../utils/pipGeometry';
+import {
   resolvePlayerNavIntent,
   type PlayerNavSnapshot,
   type SpatialDirection,
@@ -49,6 +58,7 @@ import { formatViewerCount } from '../utils/bttvParser';
 import { logOperationError } from '../utils/errorLogger';
 import { useTwitchChat } from '../hooks/useTwitchChat';
 import { ChannelSidebar } from './ChannelSidebar';
+import { ChatNotificationMenu, type NotificationMenuTarget } from './ChatNotificationMenu';
 import { ChatOverlay, type ChatOverlayControls } from './ChatOverlay';
 import { HlsVideoPlayer } from './HlsVideoPlayer';
 
@@ -85,8 +95,11 @@ interface PlayerViewProps {
   pinLimitNotice: string | null;
   isMuted?: boolean;
   volume?: number;
+  pipPosition?: PipPosition | null;
   onMuteChange?: (muted: boolean) => void;
   onVolumeChange?: (volume: number) => void;
+  onChangePipPosition?: (position: PipPosition | null) => void;
+  onOpenNotificationSettings?: () => void;
   onSelectChannel: (channel: StreamChannel) => void;
   onInspectChannel?: (channel: StreamChannel) => void;
   onTogglePin: (login: string) => void;
@@ -166,8 +179,11 @@ export function PlayerView({
   pinLimitNotice,
   isMuted: controlledMuted,
   volume: controlledVolume,
+  pipPosition = null,
   onMuteChange,
   onVolumeChange,
+  onChangePipPosition,
+  onOpenNotificationSettings,
   onSelectChannel,
   onInspectChannel,
   onTogglePin,
@@ -202,6 +218,11 @@ export function PlayerView({
   const chatOverlayControlsRef = useRef<ChatOverlayControls | null>(null);
   const lastDrawerRef = useRef<'channelsSidebar' | 'volume' | 'chatMode' | 'overlay' | 'quality' | null>(null);
   const lastMousePosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const didDragPipRef = useRef(false);
+  const pipPositionRef = useRef(pipPosition);
+  pipPositionRef.current = pipPosition;
+  const onChangePipPositionRef = useRef(onChangePipPosition);
+  onChangePipPositionRef.current = onChangePipPosition;
 
   const [isPlaying, setIsPlaying] = useState(true);
   const [localMuted, setLocalMuted] = useState(false);
@@ -232,7 +253,16 @@ export function PlayerView({
   const [showChatModeMenu, setShowChatModeMenu] = useState(false);
   const [showOverlaySettings, setShowOverlaySettings] = useState(false);
   const [showQualityMenu, setShowQualityMenu] = useState(false);
+  const [notificationMenuTarget, setNotificationMenuTarget] = useState<NotificationMenuTarget | null>(
+    null
+  );
   const [isChatLayoutEditing, setIsChatLayoutEditing] = useState(false);
+  const [isDraggingPip, setIsDraggingPip] = useState(false);
+  const [isPipMoveMode, setIsPipMoveMode] = useState(false);
+  const [viewportSize, setViewportSize] = useState(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    height: typeof window !== 'undefined' ? window.innerHeight : 720,
+  }));
 
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [detectedRes, setDetectedRes] = useState<string | null>(null);
@@ -244,7 +274,8 @@ export function PlayerView({
     showVolumeSlider ||
     showChatModeMenu ||
     showOverlaySettings ||
-    showQualityMenu;
+    showQualityMenu ||
+    Boolean(notificationMenuTarget);
 
   const chatDelaySeconds = clampChatDelaySeconds(chatSettings.chatDelaySeconds);
 
@@ -256,6 +287,8 @@ export function PlayerView({
     ircState,
     ircAuthMode,
     topEvent,
+    recentEventsById,
+    refreshChannelEvents,
     dismissTopEvent,
     sendLocalMessage,
   } = useTwitchChat({
@@ -263,6 +296,7 @@ export function PlayerView({
     enableBttvGlobal: chatSettings.enableBttvGlobal,
     enableBttvChannel: chatSettings.enableBttvChannel,
     chatDelaySeconds,
+    notificationSettings: chatSettings.notifications,
     signedInUser,
     oauthSessionToken,
     canSendIrc,
@@ -280,6 +314,7 @@ export function PlayerView({
     setShowChatModeMenu(false);
     setShowOverlaySettings(false);
     setShowQualityMenu(false);
+    setNotificationMenuTarget(null);
   }, []);
 
   const revealOsd = useCallback((focusTrigger = false) => {
@@ -320,10 +355,47 @@ export function PlayerView({
     if (isPip) {
       setShowOsd(false);
     } else {
+      setIsPipMoveMode(false);
       setShowOsd(true);
       setOsdActivityNonce((n) => n + 1);
     }
   }, [isPip, closeAllMenus]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onResize = () => {
+      setViewportSize({ width: window.innerWidth, height: window.innerHeight });
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // Keyboard arrow / D-Pad nudging when PiP move mode is toggled active
+  useEffect(() => {
+    if (!isPip || !isPipMoveMode) return undefined;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown' ||
+        e.key === 'ArrowLeft' ||
+        e.key === 'ArrowRight'
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        onChangePipPositionRef.current?.(
+          stepPipPositionByDirection(pipPositionRef.current, e.key)
+        );
+        return;
+      }
+      if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        setIsPipMoveMode(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [isPip, isPipMoveMode]);
 
   // Lock page-level overflow while watching fullscreen so scrolling chat or focusing bottom controls can never shift the viewport/overlay
   useEffect(() => {
@@ -375,6 +447,7 @@ export function PlayerView({
     showChatModeMenu,
     showOverlaySettings,
     showQualityMenu,
+    notificationMenuOpen: Boolean(notificationMenuTarget),
     onBack,
     cycleChatMode,
   });
@@ -385,6 +458,7 @@ export function PlayerView({
     showChatModeMenu,
     showOverlaySettings,
     showQualityMenu,
+    notificationMenuOpen: Boolean(notificationMenuTarget),
     onBack,
     cycleChatMode,
   };
@@ -394,6 +468,10 @@ export function PlayerView({
     if (!onRegisterRemoteControls) return;
     onRegisterRemoteControls({
       handleBack: () => {
+        if (remoteStateRef.current.notificationMenuOpen) {
+          setNotificationMenuTarget(null);
+          return;
+        }
         if (chatOverlayControlsRef.current?.isEmotePickerOpen()) {
           chatOverlayControlsRef.current.closeEmotePicker(true);
           return;
@@ -460,6 +538,10 @@ export function PlayerView({
       beforeSpatialMove: (direction: SpatialDirection) => {
         const chatControls = chatOverlayControlsRef.current;
         const curState = remoteStateRef.current;
+        if (curState.notificationMenuOpen) {
+          return false;
+        }
+
         const curOpenMenu =
           curState.showChannelsSidebar ||
           curState.showVolumeSlider ||
@@ -472,27 +554,40 @@ export function PlayerView({
           return chatControls.nudgeLayout(direction);
         }
 
+        // 2. When any player drawer or popover (including the left channels tab) is open,
+        // let spatial navigation move freely inside that dialog scope without OSD interception.
+        if (curOpenMenu) {
+          if (curState.showOsd) {
+            setOsdActivityNonce((n) => n + 1);
+          }
+          return false;
+        }
+
         const activeEl = document.activeElement as HTMLElement | null;
         const focusedArea: PlayerNavSnapshot['focusedArea'] =
-          chatControls?.isOverlayContainerFocused()
-            ? 'chat-overlay-box'
-            : chatControls?.isScrollPausedBtnFocused()
-              ? 'chat-scroll-paused'
-              : activeEl?.closest('[data-testid="chat-emoji-toggle-btn"]')
-                ? 'chat-emoji-btn'
-                : chatControls?.isInComposerWithoutPicker()
-                  ? 'chat-composer'
-                  : chatControls?.isInsideChatPanel()
-                    ? 'chat-panel'
-                    : activeEl?.closest('[data-testid="pinned-live-pill"]')
-                      ? 'floating-pill'
-                      : activeEl?.closest('[data-testid="update-restart-banner"]')
-                        ? 'top-banner'
-                        : activeEl && topOsdRef.current?.contains(activeEl)
-                          ? 'osd-top'
-                          : activeEl && bottomOsdRef.current?.contains(activeEl)
-                            ? 'osd-bottom'
-                            : 'none';
+          activeEl?.closest('[data-testid="chat-event-action-btn"]')
+            ? 'chat-event-action'
+            : activeEl?.closest('[data-testid="chat-event-dismiss-btn"]')
+              ? 'chat-event-dismiss'
+              : chatControls?.isOverlayContainerFocused()
+                ? 'chat-overlay-box'
+                : chatControls?.isScrollPausedBtnFocused()
+                  ? 'chat-scroll-paused'
+                  : activeEl?.closest('[data-testid="chat-emoji-toggle-btn"]')
+                    ? 'chat-emoji-btn'
+                    : chatControls?.isInComposerWithoutPicker()
+                      ? 'chat-composer'
+                      : chatControls?.isInsideChatPanel()
+                        ? 'chat-panel'
+                        : activeEl?.closest('[data-testid="pinned-live-pill"]')
+                          ? 'floating-pill'
+                          : activeEl?.closest('[data-testid="update-restart-banner"]')
+                            ? 'top-banner'
+                            : activeEl && topOsdRef.current?.contains(activeEl)
+                              ? 'osd-top'
+                              : activeEl && bottomOsdRef.current?.contains(activeEl)
+                                ? 'osd-bottom'
+                                : 'none';
 
         const focusedControl: PlayerNavSnapshot['focusedControl'] =
           activeEl === playBtnRef.current
@@ -526,6 +621,7 @@ export function PlayerView({
           chatMode: activeVod ? 'hidden' : chatSettings.mode,
           chatLayoutEditing: Boolean(chatControls?.isEditingLayout()),
           isScrollPaused: Boolean(chatControls?.isScrollPaused()),
+          hasTopChatBanner: Boolean(chatControls?.hasTopBanner()),
           focusedArea,
           focusedControl,
           hasFloatingPill,
@@ -557,6 +653,8 @@ export function PlayerView({
           switch (intent.target) {
             case 'chat-overlay-box':
               return Boolean(chatControls?.selectOverlayContainer());
+            case 'chat-event-action':
+              return Boolean(chatControls?.focusBannerActionBtn());
             case 'chat-scroll-paused':
               return Boolean(chatControls?.focusScrollPausedBtn());
             case 'chat-input': {
@@ -661,6 +759,19 @@ export function PlayerView({
           target?.focus({ preventScroll: true });
           return;
         }
+        if (activeDrawer === 'channelsSidebar') {
+          const sidebarEl = stageRef.current?.querySelector<HTMLElement>(
+            '[data-testid="channel-sidebar"]'
+          );
+          const firstChannelOrControl =
+            sidebarEl?.querySelector<HTMLElement>(
+              '[data-testid^="sidebar-pinned-item-"], [data-testid^="sidebar-followed-item-"], [data-testid^="sidebar-mini-item-"], [data-testid^="sidebar-suggested-item-"]'
+            ) ??
+            sidebarEl?.querySelector<HTMLElement>('[data-tv-autofocus="true"]') ??
+            sidebarEl?.querySelector<HTMLElement>('.tv-focusable');
+          firstChannelOrControl?.focus({ preventScroll: true });
+          return;
+        }
         const dialog = stageRef.current?.querySelector<HTMLElement>('[role="dialog"]');
         const target =
           dialog?.querySelector<HTMLElement>('[data-tv-autofocus="true"]') ??
@@ -732,6 +843,12 @@ export function PlayerView({
           e.preventDefault();
           setIsPlaying((p) => !p);
           revealOsd(false);
+        } else if (e.key.toLowerCase() === 'b') {
+          if (remoteStateRef.current.showChannelsSidebar) {
+            e.preventDefault();
+            e.stopPropagation();
+            setShowChannelsSidebar(false);
+          }
         } else if (e.key.toLowerCase() === 'm') {
           setIsMuted((m) => !m);
         } else if (e.key.toLowerCase() === 'c') {
@@ -780,6 +897,76 @@ export function PlayerView({
   };
 
   const activeVod = vod ?? null;
+  const pipBounds = isPip
+    ? resolvePipBounds({
+        viewportWidth: viewportSize.width,
+        viewportHeight: viewportSize.height,
+        position: pipPosition,
+      })
+    : null;
+  const isCustomPipPos =
+    Boolean(pipPosition) &&
+    (Math.abs((pipPosition?.xRatio ?? DEFAULT_PIP_POSITION.xRatio) - DEFAULT_PIP_POSITION.xRatio) >
+      0.015 ||
+      Math.abs((pipPosition?.yRatio ?? DEFAULT_PIP_POSITION.yRatio) - DEFAULT_PIP_POSITION.yRatio) >
+        0.015);
+
+  const startPipDrag = (e: React.PointerEvent<HTMLElement>) => {
+    if (!isPip || e.button !== 0 || !pipBounds) return;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startLeft = pipBounds.left;
+    const startTop = pipBounds.top;
+    let moved = false;
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX;
+      const dy = moveEvent.clientY - startY;
+      if (!moved && Math.hypot(dx, dy) > 5) {
+        moved = true;
+        didDragPipRef.current = true;
+        setIsDraggingPip(true);
+      }
+      if (moved) {
+        onChangePipPositionRef.current?.(
+          pipPixelsToRatio({
+            leftPx: startLeft + dx,
+            topPx: startTop + dy,
+            viewportWidth: window.innerWidth,
+            viewportHeight: window.innerHeight,
+          })
+        );
+      }
+    };
+
+    const onPointerUp = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+      setIsDraggingPip(false);
+      if (moved) {
+        window.setTimeout(() => {
+          didDragPipRef.current = false;
+        }, 120);
+      }
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+  };
+
+  const liveMenuEvent = notificationMenuTarget?.event
+    ? recentEventsById[notificationMenuTarget.event.id] ?? notificationMenuTarget.event
+    : notificationMenuTarget?.message?.eventId
+      ? recentEventsById[notificationMenuTarget.message.eventId] ?? null
+      : null;
+  const resolvedMenuTarget: NotificationMenuTarget | null = notificationMenuTarget
+    ? {
+        event: liveMenuEvent,
+        message: notificationMenuTarget.message ?? null,
+      }
+    : null;
 
   return (
     <section
@@ -793,10 +980,27 @@ export function PlayerView({
       data-quality={quality}
       data-osd-visible={!isPip && showOsd ? 'true' : 'false'}
       data-live-sync-count={String(liveSyncNonce)}
-      className={`fixed z-40 flex overflow-clip select-none transition-[width,height,right,bottom,border-radius,box-shadow] duration-300 ease-out ${
+      data-pip-move-mode={isPip && isPipMoveMode ? 'true' : undefined}
+      style={
+        isPip && pipBounds
+          ? {
+              left: `${pipBounds.left}px`,
+              top: `${pipBounds.top}px`,
+              width: `${pipBounds.width}px`,
+              height: `${pipBounds.height}px`,
+            }
+          : undefined
+      }
+      className={`fixed z-40 flex overflow-clip select-none ${
+        isDraggingPip
+          ? 'transition-none ring-2 ring-[#7C5CFF]'
+          : 'transition-[width,height,left,top,border-radius,box-shadow] duration-300 ease-out'
+      } ${
         isPip
-          ? 'flex-col right-5 bottom-5 w-[336px] sm:w-[376px] h-[244px] sm:h-[268px] max-w-[calc(100vw-2.5rem)] rounded-xl bg-[#111620] border border-white/15 shadow-[0_20px_50px_rgba(0,0,0,0.75)]'
-          : 'flex-row right-0 bottom-0 w-screen h-screen rounded-none bg-[#05070B]'
+          ? `flex-col rounded-xl bg-[#111620] border shadow-[0_20px_50px_rgba(0,0,0,0.75)] ${
+              isPipMoveMode ? 'border-[#7C5CFF] ring-2 ring-[#7C5CFF]/60' : 'border-white/15'
+            }`
+          : 'flex-row left-0 top-0 w-screen h-screen rounded-none bg-[#05070B]'
       }`}
     >
       {/* Main 1080p HLS Video Viewport (preserved DOM node across Fullscreen <-> PiP transitions) */}
@@ -836,8 +1040,15 @@ export function PlayerView({
           <>
             <div
               aria-hidden="true"
-              onClick={() => onExpandFromPip?.()}
-              className="absolute inset-0 z-10 cursor-pointer bg-black/0 hover:bg-black/20 transition-colors"
+              data-testid="pip-drag-surface"
+              onPointerDown={startPipDrag}
+              onClick={() => {
+                if (didDragPipRef.current) return;
+                onExpandFromPip?.();
+              }}
+              className={`absolute inset-0 z-10 bg-black/0 hover:bg-black/20 transition-colors ${
+                isDraggingPip ? 'cursor-grabbing' : 'cursor-grab'
+              }`}
             />
 
             <div
@@ -1004,7 +1215,6 @@ export function PlayerView({
           <div
             data-testid="player-channels-drawer"
             data-open={showChannelsSidebar ? 'true' : 'false'}
-            data-tv-scope={showChannelsSidebar ? 'true' : undefined}
             aria-hidden={!showChannelsSidebar}
             inert={!showChannelsSidebar ? true : undefined}
             className={`absolute inset-0 z-30 flex overflow-hidden ${
@@ -1070,9 +1280,12 @@ export function PlayerView({
             badgeLookup={badgeLookup}
             ircState={ircState}
             ircAuthMode={ircAuthMode}
+            signedInUser={signedInUser}
             osdVisible={showOsd}
             topEvent={topEvent}
+            recentEventsById={recentEventsById}
             onDismissTopEvent={dismissTopEvent}
+            onOpenNotificationMenu={setNotificationMenuTarget}
             onSendLocalMessage={sendLocalMessage}
             onUpdateSettings={onUpdateChatSettings}
             onRegisterControls={(controls) => {
@@ -1693,17 +1906,68 @@ export function PlayerView({
         )}
       </div>
 
-      {/* Compact Mini-Player Footer Controls in PiP Mode */}
+      {/* Compact Mini-Player Footer Controls in PiP Mode (draggable bar + Move/Reset controls) */}
       {isPip && (
-        <div className="px-3 py-2 flex items-center justify-between gap-2 bg-[#111620] border-t border-white/10 shrink-0">
+        <div
+          data-testid="pip-footer-bar"
+          onPointerDown={(e) => {
+            if ((e.target as HTMLElement).closest('button')) return;
+            startPipDrag(e);
+          }}
+          className={`px-3 py-2 flex items-center justify-between gap-2 bg-[#111620] border-t border-white/10 shrink-0 ${
+            isDraggingPip ? 'cursor-grabbing' : 'cursor-grab'
+          }`}
+        >
           <div className="min-w-0 flex-1">
             <div className="text-xs font-semibold text-white truncate">{channel.displayName}</div>
             <div className="text-[11px] text-slate-400 truncate">
-              {activeVod ? `VOD · ${activeVod.title}` : channel.category}
+              {isPipMoveMode
+                ? 'Arrows / D-Pad to move · Enter when done'
+                : activeVod
+                  ? `VOD · ${activeVod.title}`
+                  : channel.category}
             </div>
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            {isCustomPipPos && onChangePipPosition && (
+              <button
+                type="button"
+                data-testid="pip-reset-pos-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onChangePipPosition(null);
+                  setIsPipMoveMode(false);
+                }}
+                aria-label="Reset mini player to bottom-left"
+                title="Reset to bottom-left"
+                className="tv-focusable inline-flex items-center justify-center w-7 h-7 rounded-md bg-white/[0.06] hover:bg-white/15 text-slate-300 hover:text-white"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              data-testid="pip-move-btn"
+              onPointerDown={startPipDrag}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (didDragPipRef.current) return;
+                setIsPipMoveMode((prev) => !prev);
+              }}
+              aria-pressed={isPipMoveMode}
+              aria-label="Move mini player position"
+              title="Drag to move or press to move with Arrows/D-Pad"
+              className={`tv-focusable inline-flex items-center justify-center w-7 h-7 rounded-md transition-colors ${
+                isPipMoveMode || isDraggingPip
+                  ? 'bg-[#7C5CFF] text-white'
+                  : 'bg-white/[0.06] hover:bg-white/15 text-slate-200 hover:text-white'
+              }`}
+            >
+              <Move className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+
             <button
               type="button"
               data-testid="pip-play-btn"
@@ -1751,15 +2015,40 @@ export function PlayerView({
             badgeLookup={badgeLookup}
             ircState={ircState}
             ircAuthMode={ircAuthMode}
+            signedInUser={signedInUser}
             osdVisible={showOsd}
             topEvent={topEvent}
+            recentEventsById={recentEventsById}
             onDismissTopEvent={dismissTopEvent}
+            onOpenNotificationMenu={setNotificationMenuTarget}
             onSendLocalMessage={sendLocalMessage}
+            onUpdateSettings={onUpdateChatSettings}
             onRegisterControls={(controls) => {
               chatOverlayControlsRef.current = controls;
             }}
           />
         )}
+
+      {/* Interactive Poll / Prediction / Chat Alert Details Menu */}
+      {!isPip && resolvedMenuTarget && (
+        <ChatNotificationMenu
+          target={resolvedMenuTarget}
+          notificationSettings={chatSettings.notifications}
+          channelDisplayName={channel.displayName}
+          canSendIrc={canSendIrc}
+          rightOffsetCss={fullscreenDockedReserveRight}
+          onClose={() => setNotificationMenuTarget(null)}
+          onDismissTopEvent={dismissTopEvent}
+          onRefreshChannelEvents={refreshChannelEvents}
+          onReplyInChat={(prefix) => {
+            chatOverlayControlsRef.current?.prefillDraft(prefix);
+          }}
+          onUpdateNotificationSettings={(notifications) =>
+            onUpdateChatSettings({ notifications })
+          }
+          onOpenNotificationSettings={onOpenNotificationSettings}
+        />
+      )}
     </section>
   );
 }

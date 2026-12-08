@@ -1,12 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { buildBttvLookupMap, DEFAULT_BTTV_EMOTES } from '../data/bttvCatalog';
-import type { BttvEmote, ChatMessage, ChatTopEvent, StreamChannel } from '../types/twitch';
+import type {
+  BttvEmote,
+  ChatMessage,
+  ChatNotificationSettings,
+  ChatTopEvent,
+  StreamChannel,
+} from '../types/twitch';
 import { parseIrcChatEvent, parseIrcMessage, tokenizeChatMessage } from '../utils/bttvParser';
 import {
   clampChatDelaySeconds,
   partitionDueChatEntries,
   type PendingChatEntry,
 } from '../utils/chatDelayQueue';
+import {
+  computeTopEventExpiresAt,
+  createInChatEventMessage,
+  shouldShowTopEventBanner,
+} from '../utils/chatNotifications';
 import {
   buildTwitchBadgeLookup,
   type TwitchBadgeDef,
@@ -20,6 +31,7 @@ interface UseTwitchChatOptions {
   enableBttvGlobal: boolean;
   enableBttvChannel: boolean;
   chatDelaySeconds?: number;
+  notificationSettings?: ChatNotificationSettings;
   signedInUser?: string | null;
   oauthSessionToken?: string | null;
   canSendIrc?: boolean;
@@ -39,6 +51,7 @@ export function useTwitchChat({
   enableBttvGlobal,
   enableBttvChannel,
   chatDelaySeconds = 0,
+  notificationSettings,
   signedInUser,
   oauthSessionToken,
   canSendIrc = false,
@@ -53,9 +66,11 @@ export function useTwitchChat({
   const [ircTopEvent, setIrcTopEvent] = useState<ChatTopEvent | null>(null);
   const [apiEvents, setApiEvents] = useState<{
     poll: ChatTopEvent | null;
+    prediction: ChatTopEvent | null;
     hypeTrain: ChatTopEvent | null;
     pinnedMessage: ChatTopEvent | null;
-  }>({ poll: null, hypeTrain: null, pinnedMessage: null });
+  }>({ poll: null, prediction: null, hypeTrain: null, pinnedMessage: null });
+  const [recentEventsById, setRecentEventsById] = useState<Record<string, ChatTopEvent>>({});
   const [dismissedEventIds, setDismissedEventIds] = useState<string[]>([]);
   const [eventClockTick, setEventClockTick] = useState(0);
 
@@ -67,6 +82,13 @@ export function useTwitchChat({
   chatDelaySecondsRef.current = clampChatDelaySeconds(chatDelaySeconds);
   const signedInUserRef = useRef<string | null>(signedInUser ?? null);
   signedInUserRef.current = signedInUser ?? null;
+  const notificationSettingsRef = useRef<ChatNotificationSettings | undefined>(notificationSettings);
+  notificationSettingsRef.current = notificationSettings;
+
+  // Anchors first-seen timestamps for long-lived API events (e.g. polls/bets started earlier)
+  // so timed top-banner durations run from when the viewer saw them rather than expiring retroactively.
+  const eventSeenAtRef = useRef<Map<string, number>>(new Map());
+  const syncedInChatEventIdsRef = useRef<Set<string>>(new Set());
 
   interface QueuedChatPacket {
     message?: ChatMessage;
@@ -76,22 +98,77 @@ export function useTwitchChat({
   const pendingDelayQueueRef = useRef<PendingChatEntry<QueuedChatPacket>[]>([]);
   const delayFlushTimerRef = useRef<number | null>(null);
 
-  const pushIrcTopEvent = useCallback((nextEvent: ChatTopEvent) => {
-    setIrcTopEvent((prev) => {
-      // Don't let individual subgift lines immediately overwrite a multi-sub mystery gift burst
-      if (
-        prev &&
-        prev.kind === 'gift-sub' &&
-        prev.badgeText?.includes('GIFTED') &&
-        nextEvent.kind === 'gift-sub' &&
-        nextEvent.badgeText === 'GIFT SUB' &&
-        nextEvent.createdAt - prev.createdAt < 5_000
-      ) {
-        return prev;
+  const recordRecentEvent = useCallback((evt: ChatTopEvent | null | undefined) => {
+    if (!evt) return;
+    if (!eventSeenAtRef.current.has(evt.id)) {
+      const now = Date.now();
+      const ageMs = now - evt.createdAt;
+      eventSeenAtRef.current.set(evt.id, ageMs > 10_000 || ageMs < -5_000 ? now : evt.createdAt);
+    }
+    setRecentEventsById((prev) => {
+      const existing = prev[evt.id];
+      if (existing === evt) return prev;
+      const keys = Object.keys(prev);
+      const next = keys.length > 40 ? { [evt.id]: evt } : { ...prev, [evt.id]: evt };
+      if (keys.length > 40) {
+        for (const k of keys.slice(-24)) {
+          next[k] = prev[k];
+        }
+        next[evt.id] = evt;
       }
-      return nextEvent;
+      return next;
     });
   }, []);
+
+  const syncInChatPollOrPrediction = useCallback(
+    (evt: ChatTopEvent | null | undefined) => {
+      if (!evt) return;
+      recordRecentEvent(evt);
+      if (evt.kind !== 'poll' && evt.kind !== 'prediction') return;
+      const inChatMsg = createInChatEventMessage(evt, formatNowTime());
+      if (!inChatMsg) return;
+
+      const alreadyAdded = syncedInChatEventIdsRef.current.has(inChatMsg.id);
+      syncedInChatEventIdsRef.current.add(inChatMsg.id);
+
+      setMessages((prev) => {
+        if (alreadyAdded) {
+          let found = false;
+          const updated = prev.map((m) => {
+            if (m.id === inChatMsg.id) {
+              found = true;
+              return { ...inChatMsg, timestamp: m.timestamp };
+            }
+            return m;
+          });
+          return found ? updated : [...prev, inChatMsg].slice(-MAX_MESSAGES);
+        }
+        return [...prev, inChatMsg].slice(-MAX_MESSAGES);
+      });
+    },
+    [recordRecentEvent]
+  );
+
+  const pushIrcTopEvent = useCallback(
+    (nextEvent: ChatTopEvent) => {
+      recordRecentEvent(nextEvent);
+      setIrcTopEvent((prev) => {
+        // Don't let individual subgift lines immediately overwrite a multi-sub mystery gift burst
+        if (
+          prev &&
+          prev.kind === 'gift-sub' &&
+          prev.badgeText?.includes('GIFTED') &&
+          nextEvent.kind === 'gift-sub' &&
+          nextEvent.badgeText === 'GIFT SUB' &&
+          nextEvent.createdAt - prev.createdAt < 5_000
+        ) {
+          return prev;
+        }
+        return nextEvent;
+      });
+    },
+    [recordRecentEvent]
+  );
 
   const clearPendingDelayQueue = useCallback(() => {
     pendingDelayQueueRef.current = [];
@@ -122,16 +199,12 @@ export function useTwitchChat({
       for (const packet of due) {
         if (packet.message) dueMessages.push(packet.message);
         if (packet.topEvent) {
-          // Shift event expiry relative to when it actually appears after chat delay
-          const duration =
-            typeof packet.topEvent.expiresAt === 'number'
-              ? Math.max(4_000, packet.topEvent.expiresAt - packet.topEvent.createdAt)
-              : 12_000;
+          // Shift event anchor time to when it actually enters chat after chat delay
           latestDueEvent = {
             ...packet.topEvent,
             createdAt: now,
-            expiresAt: now + duration,
           };
+          eventSeenAtRef.current.set(packet.topEvent.id, now);
         }
       }
       if (dueMessages.length > 0) {
@@ -295,50 +368,71 @@ export function useTwitchChat({
   const channelDisplayRef = useRef(channel.displayName);
   channelDisplayRef.current = channel.displayName;
 
-  // Poll active channel poll / hype train / pinned message on channel change and every 30s
-  useEffect(() => {
-    let cancelled = false;
-    setIrcTopEvent(null);
-    setApiEvents({ poll: null, hypeTrain: null, pinnedMessage: null });
-    setDismissedEventIds([]);
-
-    const fetchEvents = async () => {
+  const fetchChannelEventsNow = useCallback(
+    async (channelLogin: string, signal?: AbortSignal) => {
       try {
-        const res = await fetch(`/api/twitch/channel/${encodeURIComponent(channel.login)}/events`, {
+        const res = await fetch(`/api/twitch/channel/${encodeURIComponent(channelLogin)}/events`, {
           cache: 'no-store',
+          signal,
         });
-        if (!res.ok || cancelled) return;
+        if (!res.ok) return null;
         const data = await readJsonResponse<{
           poll?: ChatTopEvent | null;
+          prediction?: ChatTopEvent | null;
           hypeTrain?: ChatTopEvent | null;
           pinnedMessage?: ChatTopEvent | null;
         }>(res);
-        if (cancelled || !data) return;
-        setApiEvents({
+        if (!data) return null;
+        if (channelLogin.toLowerCase() !== activeChannelLoginRef.current) return null;
+
+        const nextEvents = {
           poll: data.poll ?? null,
+          prediction: data.prediction ?? null,
           hypeTrain: data.hypeTrain ?? null,
           pinnedMessage: data.pinnedMessage ?? null,
-        });
+        };
+        setApiEvents(nextEvents);
+        syncInChatPollOrPrediction(nextEvents.poll);
+        syncInChatPollOrPrediction(nextEvents.prediction);
+        if (nextEvents.hypeTrain) recordRecentEvent(nextEvents.hypeTrain);
+        if (nextEvents.pinnedMessage) recordRecentEvent(nextEvents.pinnedMessage);
+        return nextEvents;
       } catch (error: unknown) {
-        if (!cancelled) {
-          logOperationError('chat.fetchChannelEvents', error, { channel: channel.login });
-        }
+        if (error instanceof Error && error.name === 'AbortError') return null;
+        logOperationError('chat.fetchChannelEvents', error, { channel: channelLogin });
+        return null;
       }
-    };
+    },
+    [recordRecentEvent, syncInChatPollOrPrediction]
+  );
 
-    void fetchEvents();
+  // Poll active channel poll / prediction / hype train / pinned message on channel change and every 25s
+  useEffect(() => {
+    const controller = new AbortController();
+    eventSeenAtRef.current.clear();
+    syncedInChatEventIdsRef.current.clear();
+    setIrcTopEvent(null);
+    setApiEvents({ poll: null, prediction: null, hypeTrain: null, pinnedMessage: null });
+    setRecentEventsById({});
+    setDismissedEventIds([]);
+
+    void fetchChannelEventsNow(channel.login, controller.signal);
     const pollTimer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      void fetchEvents();
-    }, 30_000);
+      void fetchChannelEventsNow(channel.login);
+    }, 25_000);
 
     return () => {
-      cancelled = true;
+      controller.abort();
       window.clearInterval(pollTimer);
     };
-  }, [channel.login]);
+  }, [channel.login, fetchChannelEventsNow]);
 
-  // Allow live UI / controller events to push a chat top banner cleanly
+  const refreshChannelEvents = useCallback(async () => {
+    return fetchChannelEventsNow(activeChannelLoginRef.current);
+  }, [fetchChannelEventsNow]);
+
+  // Allow live UI / controller events to push a chat top banner & in-chat poll/prediction cleanly
   useEffect(() => {
     const onCustomChatEvent = (evt: Event) => {
       const detail = (evt as CustomEvent<ChatTopEvent | null>).detail;
@@ -346,11 +440,16 @@ export function useTwitchChat({
         setIrcTopEvent(null);
         return;
       }
+      // Reset seen timestamp for fresh custom events so repeated tests run cleanly
+      eventSeenAtRef.current.set(detail.id, detail.createdAt || Date.now());
+      recordRecentEvent(detail);
+      syncInChatPollOrPrediction(detail);
+      setDismissedEventIds((prev) => prev.filter((id) => id !== detail.id));
       setIrcTopEvent(detail);
     };
     window.addEventListener('couchcast:chat-event', onCustomChatEvent);
     return () => window.removeEventListener('couchcast:chat-event', onCustomChatEvent);
-  }, []);
+  }, [recordRecentEvent, syncInChatPollOrPrediction]);
 
   // Re-tokenize existing messages immediately when channel emotes finish loading or toggles change
   useEffect(() => {
@@ -539,6 +638,7 @@ export function useTwitchChat({
                     announcementColor: parsed.announcementColor,
                     isGigantified: parsed.isGigantified,
                     isFirstMessage: parsed.isFirstMessage,
+                    isSelf: parsed.isSelf,
                     isMention: parsed.isMention,
                     isDirectReply: parsed.isDirectReply,
                     replyTo: parsed.replyTo,
@@ -629,6 +729,7 @@ export function useTwitchChat({
         const msg: ChatMessage = {
           id: `${sentLive ? 'sent' : 'local'}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           username: signedInUser || 'FedoraCouch',
+          login: (signedInUser || 'fedoracouch').trim().replace(/^@+/, '').toLowerCase(),
           color: '#A78BFA',
           badges: sentLive ? [] : ['subscriber'],
           badgeVersions: sentLive ? [] : [{ setId: 'subscriber', version: '0' }],
@@ -641,6 +742,7 @@ export function useTwitchChat({
           ),
           timestamp: formatNowTime(),
           source: sentLive ? 'irc' : 'local',
+          isSelf: true,
         };
         setMessages((prev) => [...prev.slice(-(MAX_MESSAGES - 1)), msg]);
         return true;
@@ -660,37 +762,53 @@ export function useTwitchChat({
   const topEvent = useMemo<ChatTopEvent | null>(() => {
     void eventClockTick;
     const now = Date.now();
-    const isAlive = (evt: ChatTopEvent | null): evt is ChatTopEvent => {
-      if (!evt) return false;
-      if (dismissedEventIds.includes(evt.id)) return false;
-      if (typeof evt.expiresAt === 'number' && evt.expiresAt <= now) return false;
-      return true;
+    const resolveEffectiveEvent = (evt: ChatTopEvent | null): ChatTopEvent | null => {
+      if (!evt) return null;
+      if (dismissedEventIds.includes(evt.id)) return null;
+      if (!shouldShowTopEventBanner(evt, notificationSettings)) return null;
+
+      const seenAt = eventSeenAtRef.current.get(evt.id) ?? evt.createdAt;
+      const computedExpiresAt = computeTopEventExpiresAt(
+        { ...evt, createdAt: seenAt },
+        notificationSettings
+      );
+      if (typeof computedExpiresAt === 'number' && computedExpiresAt <= now) {
+        return null;
+      }
+      return {
+        ...evt,
+        expiresAt: computedExpiresAt,
+      };
     };
 
     const candidates: ChatTopEvent[] = [];
-    if (isAlive(apiEvents.poll)) candidates.push(apiEvents.poll);
-    if (isAlive(apiEvents.hypeTrain)) candidates.push(apiEvents.hypeTrain);
-    if (isAlive(apiEvents.pinnedMessage)) candidates.push(apiEvents.pinnedMessage);
-    if (isAlive(ircTopEvent)) candidates.push(ircTopEvent);
+    for (const raw of [
+      apiEvents.poll,
+      apiEvents.prediction,
+      apiEvents.hypeTrain,
+      apiEvents.pinnedMessage,
+      ircTopEvent,
+    ]) {
+      const resolved = resolveEffectiveEvent(raw);
+      if (resolved) candidates.push(resolved);
+    }
     if (candidates.length === 0) return null;
 
     const priorityOf = (evt: ChatTopEvent): number => {
-      // Live ephemeral IRC alerts (mentions, gift subs, subs, cheers, raids) temporarily
-      // take priority over static persistent pinned comments & polls while their timer is active,
-      // then automatically fall back or collapse closed when they expire.
       switch (evt.kind) {
         case 'mention':
-          return 6;
+          return 7;
         case 'gift-sub':
         case 'sub':
         case 'cheer':
         case 'raid':
-          return 5;
+          return 6;
         case 'poll':
+        case 'prediction':
         case 'hype-train':
-          return 4;
+          return 5;
         case 'announcement':
-          return 3;
+          return 4;
         case 'pinned':
           return evt.source === 'irc' ? 4 : 2;
         default:
@@ -704,7 +822,7 @@ export function useTwitchChat({
       return b.createdAt - a.createdAt;
     });
     return candidates[0];
-  }, [apiEvents, ircTopEvent, dismissedEventIds, eventClockTick]);
+  }, [apiEvents, ircTopEvent, dismissedEventIds, eventClockTick, notificationSettings]);
 
   // Schedule exact cleanup when a timed top banner event expires so the banner slides smoothly closed
   useEffect(() => {
@@ -729,6 +847,8 @@ export function useTwitchChat({
     ircState,
     ircAuthMode,
     topEvent,
+    recentEventsById,
+    refreshChannelEvents,
     dismissTopEvent,
     sendLocalMessage,
   };

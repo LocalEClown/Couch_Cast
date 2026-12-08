@@ -8,6 +8,10 @@ import type {
 } from '../types/twitch';
 import { clampChatDelaySeconds } from './chatDelayQueue';
 import {
+  getDefaultChatNotificationSettings,
+  sanitizeChatNotificationSettings,
+} from './chatNotifications';
+import {
   MAX_OVERLAY_WIDTH_PCT,
   MIN_OVERLAY_WIDTH_PCT,
 } from './chatOverlayGeometry';
@@ -17,6 +21,11 @@ import {
   sanitizeGamepadBindings,
   type GamepadBindingsConfig,
 } from './gamepadBindings';
+
+import {
+  sanitizePipPosition,
+  type PipPosition,
+} from './pipGeometry';
 
 export const MAX_PINNED_CHANNELS = 3;
 
@@ -36,6 +45,7 @@ export const LOCAL_STORAGE_KEYS = {
   gamepadBindings: 'couchcast.gamepadBindings.v1',
   lowLatencyMode: 'couchcast.lowLatencyMode.v1',
   showVideoStats: 'couchcast.showVideoStats.v1',
+  pipPosition: 'couchcast.pipPosition.v1',
 } as const;
 
 export const MIN_STREAM_OFFSET_PCT = -35;
@@ -60,6 +70,7 @@ export const DEFAULT_CHAT_SETTINGS: ChatOverlaySettings = {
   overlayHeightPercent: null,
   streamOffsetPercent: 0,
   chatDelaySeconds: 0,
+  notifications: getDefaultChatNotificationSettings(),
 };
 
 export const DEFAULT_VIDEO_PREVIEW: VideoPreviewSettings = {
@@ -104,6 +115,7 @@ export interface LocalAccountSnapshot {
   gamepadBindings?: GamepadBindingsConfig;
   lowLatencyMode?: boolean;
   showVideoStats?: boolean;
+  pipPosition?: PipPosition | null;
 }
 
 export function clampPlayerVolume(value: unknown): number {
@@ -129,6 +141,7 @@ export function getDefaultLocalSnapshot(): LocalAccountSnapshot {
     gamepadBindings: getDefaultGamepadBindings(),
     lowLatencyMode: true,
     showVideoStats: false,
+    pipPosition: null,
   };
 }
 
@@ -228,6 +241,7 @@ export function sanitizeLocalAccountSnapshot(raw: unknown): LocalAccountSnapshot
         : null,
     streamOffsetPercent: clampStreamOffsetPercent(rawChat.streamOffsetPercent),
     chatDelaySeconds: clampChatDelaySeconds(rawChat.chatDelaySeconds),
+    notifications: sanitizeChatNotificationSettings(rawChat.notifications),
   };
 
   const quality: VideoQuality =
@@ -280,6 +294,7 @@ export function sanitizeLocalAccountSnapshot(raw: unknown): LocalAccountSnapshot
   const gamepadBindings = sanitizeGamepadBindings(rec.gamepadBindings);
   const lowLatencyMode = typeof rec.lowLatencyMode === 'boolean' ? rec.lowLatencyMode : true;
   const showVideoStats = typeof rec.showVideoStats === 'boolean' ? rec.showVideoStats : false;
+  const pipPosition = sanitizePipPosition(rec.pipPosition);
 
   return {
     user: validUser,
@@ -297,6 +312,7 @@ export function sanitizeLocalAccountSnapshot(raw: unknown): LocalAccountSnapshot
     gamepadBindings,
     lowLatencyMode,
     showVideoStats,
+    pipPosition,
   };
 }
 
@@ -538,6 +554,7 @@ export function loadLocalAccountSnapshot(explicitStorage?: Storage | null): Loca
             : null,
         streamOffsetPercent: clampStreamOffsetPercent(parsed.streamOffsetPercent),
         chatDelaySeconds: clampChatDelaySeconds(parsed.chatDelaySeconds),
+        notifications: sanitizeChatNotificationSettings(parsed.notifications),
       };
     }
 
@@ -603,6 +620,11 @@ export function loadLocalAccountSnapshot(explicitStorage?: Storage | null): Loca
     const lowLatencyMode = rawLowLatency === null ? true : rawLowLatency !== 'false';
     const rawVideoStats = storage.getItem(LOCAL_STORAGE_KEYS.showVideoStats);
     const showVideoStats = rawVideoStats === 'true';
+    let pipPosition: PipPosition | null = null;
+    const rawPipPosition = storage.getItem(LOCAL_STORAGE_KEYS.pipPosition);
+    if (rawPipPosition) {
+      pipPosition = sanitizePipPosition(JSON.parse(rawPipPosition));
+    }
 
     return {
       user: validUser,
@@ -620,6 +642,7 @@ export function loadLocalAccountSnapshot(explicitStorage?: Storage | null): Loca
       gamepadBindings,
       lowLatencyMode,
       showVideoStats,
+      pipPosition,
     };
   } catch (error: unknown) {
     logOperationError('storage.loadLocalAccountSnapshot', error);
@@ -695,6 +718,12 @@ export function saveLocalAccountSnapshot(
         LOCAL_STORAGE_KEYS.showVideoStats,
         snapshot.showVideoStats ? 'true' : 'false'
       );
+    }
+    const cleanPip = sanitizePipPosition(snapshot.pipPosition);
+    if (cleanPip) {
+      storage.setItem(LOCAL_STORAGE_KEYS.pipPosition, JSON.stringify(cleanPip));
+    } else {
+      storage.removeItem(LOCAL_STORAGE_KEYS.pipPosition);
     }
   } catch (error: unknown) {
     logOperationError('storage.saveLocalAccountSnapshot', error);

@@ -7,10 +7,16 @@ export type GamepadBindableAction =
   | 'actionY'
   | 'menu'
   | 'playPause'
+  | 'volumeUp'
+  | 'volumeDown'
   | 'toggleChatLayout'
   | 'toggleQuality'
   | 'scrollUp'
   | 'scrollDown';
+
+export type VolumeStepPercent = 1 | 5 | 10 | 20;
+
+export const VOLUME_STEP_OPTIONS: ReadonlyArray<VolumeStepPercent> = [1, 5, 10, 20];
 
 export type GamepadMappingProfile =
   | 'auto'
@@ -26,6 +32,7 @@ export interface GamepadBindingsConfig {
   buttons: Record<GamepadBindableAction, number | null>;
   enableRightStickScroll: boolean;
   mappingProfile?: GamepadMappingProfile;
+  volumeStepPercent?: VolumeStepPercent;
 }
 
 export const GAMEPAD_MAPPING_PROFILE_OPTIONS: ReadonlyArray<{
@@ -43,6 +50,33 @@ export const GAMEPAD_MAPPING_PROFILE_OPTIONS: ReadonlyArray<{
 const VALID_MAPPING_PROFILES = new Set<GamepadMappingProfile>(
   GAMEPAD_MAPPING_PROFILE_OPTIONS.map((o) => o.value)
 );
+
+const VALID_VOLUME_STEPS = new Set<VolumeStepPercent>(VOLUME_STEP_OPTIONS);
+
+export function sanitizeVolumeStepPercent(raw: unknown): VolumeStepPercent {
+  if (typeof raw === 'number' && VALID_VOLUME_STEPS.has(raw as VolumeStepPercent)) {
+    return raw as VolumeStepPercent;
+  }
+  return 5;
+}
+
+export function applyVolumeStep(
+  currentVolume: number,
+  isMuted: boolean,
+  direction: 1 | -1,
+  stepPercent: unknown = 5
+): { volume: number; isMuted: boolean } {
+  const step = sanitizeVolumeStepPercent(stepPercent);
+  const safeBase = Number.isFinite(currentVolume)
+    ? Math.max(0, Math.min(100, Math.round(currentVolume)))
+    : 80;
+  const effectiveCurrent = isMuted ? 0 : safeBase;
+  const nextVolume = Math.max(0, Math.min(100, effectiveCurrent + direction * step));
+  return {
+    volume: nextVolume,
+    isMuted: nextVolume === 0,
+  };
+}
 
 export function formatGamepadMappingProfileLabel(
   profile: GamepadMappingProfile | null | undefined
@@ -88,13 +122,15 @@ export const GAMEPAD_BINDING_DESCRIPTORS: ReadonlyArray<GamepadBindingDescriptor
   {
     action: 'bumperLeft',
     label: 'Previous Top Tab / Stream',
-    description: 'Switch left across Followed, Browse, and Search (or previous live stream).',
+    description:
+      'Switch left across Followed, Browse, Search, Profile, and Settings (or previous live stream).',
     category: 'navigation',
   },
   {
     action: 'bumperRight',
     label: 'Next Top Tab / Stream',
-    description: 'Switch right across Followed, Browse, and Search (or next live stream).',
+    description:
+      'Switch right across Followed, Browse, Search, Profile, and Settings (or next live stream).',
     category: 'navigation',
   },
   {
@@ -119,6 +155,18 @@ export const GAMEPAD_BINDING_DESCRIPTORS: ReadonlyArray<GamepadBindingDescriptor
     action: 'playPause',
     label: 'Play / Pause Stream',
     description: 'Dedicated shortcut to pause or resume playback at any time.',
+    category: 'player',
+  },
+  {
+    action: 'volumeUp',
+    label: 'Volume Up',
+    description: 'Raise stream audio volume by the configured step (1%, 5%, 10%, or 20%).',
+    category: 'player',
+  },
+  {
+    action: 'volumeDown',
+    label: 'Volume Down',
+    description: 'Lower stream audio volume by the configured step (1%, 5%, 10%, or 20%).',
     category: 'player',
   },
   {
@@ -157,6 +205,8 @@ export const DEFAULT_GAMEPAD_BINDINGS: GamepadBindingsConfig = {
     bumperRight: 5,
     menu: 9,
     playPause: null,
+    volumeUp: null,
+    volumeDown: null,
     toggleChatLayout: null,
     toggleQuality: null,
     scrollUp: null,
@@ -164,6 +214,7 @@ export const DEFAULT_GAMEPAD_BINDINGS: GamepadBindingsConfig = {
   },
   enableRightStickScroll: true,
   mappingProfile: 'auto',
+  volumeStepPercent: 5,
 };
 
 export const COMMON_GAMEPAD_BUTTON_OPTIONS: ReadonlyArray<{ index: number; label: string }> = [
@@ -215,6 +266,7 @@ export function getDefaultGamepadBindings(): GamepadBindingsConfig {
     buttons: { ...DEFAULT_GAMEPAD_BINDINGS.buttons },
     enableRightStickScroll: DEFAULT_GAMEPAD_BINDINGS.enableRightStickScroll,
     mappingProfile: 'auto',
+    volumeStepPercent: DEFAULT_GAMEPAD_BINDINGS.volumeStepPercent ?? 5,
   };
 }
 
@@ -255,6 +307,7 @@ export function sanitizeGamepadBindings(raw: unknown): GamepadBindingsConfig {
         ? rec.enableRightStickScroll
         : defaults.enableRightStickScroll,
     mappingProfile,
+    volumeStepPercent: sanitizeVolumeStepPercent(rec.volumeStepPercent),
   };
 }
 

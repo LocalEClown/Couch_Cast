@@ -293,7 +293,7 @@ describe('partitionSidebarChannels', () => {
 });
 
 describe('sanitizeLocalAccountSnapshot and disk userPreferencesStore', () => {
-  it('clamps and sanitizes chat delay, pinned streams, volume, and rejects invalid values', () => {
+  it('clamps and sanitizes chat delay, notification rules, pipPosition, pinned streams, volume, and rejects invalid values', () => {
     const clean = sanitizeLocalAccountSnapshot({
       user: 'CouchViewer',
       authMode: 'invalid-mode',
@@ -311,12 +311,19 @@ describe('sanitizeLocalAccountSnapshot and disk userPreferencesStore', () => {
         widthPercent: 5,
         streamOffsetPercent: -999,
         chatDelaySeconds: 99,
+        notifications: {
+          rules: {
+            poll: { showTopBanner: false, durationSeconds: 999, showInChat: true },
+            prediction: { showTopBanner: true, durationSeconds: 2, showInChat: false },
+          },
+        },
       },
       quality: '720p60',
       videoPreview: { enabled: false, quality: '480p' },
       sidebarSettings: { showSidebar: false, showPinned: true, showSuggestions: false, widthPx: 999 },
       playerVolume: 150,
       playerMuted: true,
+      pipPosition: { xRatio: -0.5, yRatio: 1.8 },
     });
 
     assert.equal(clean.user, 'couchviewer');
@@ -330,12 +337,18 @@ describe('sanitizeLocalAccountSnapshot and disk userPreferencesStore', () => {
     assert.equal(clean.chatSettings.widthPercent, 12);
     assert.equal(clean.chatSettings.chatDelaySeconds, 30);
     assert.equal(clean.chatSettings.streamOffsetPercent, -35);
+    assert.equal(clean.chatSettings.notifications?.rules.poll.showTopBanner, false);
+    assert.equal(clean.chatSettings.notifications?.rules.poll.durationSeconds, 180);
+    assert.equal(clean.chatSettings.notifications?.rules.poll.showInChat, true);
+    assert.equal(clean.chatSettings.notifications?.rules.prediction.showInChat, false);
+    assert.equal(clean.chatSettings.notifications?.rules.prediction.durationSeconds, 3);
     assert.equal(clean.sidebarSettings.widthPx, 420);
     assert.equal(clean.playerVolume, 100);
     assert.equal(clean.playerMuted, true);
+    assert.deepEqual(clean.pipPosition, { xRatio: 0, yRatio: 1 });
   });
 
-  it('persists chat delay, pinned streams, and playback settings atomically on disk and clears cleanly', () => {
+  it('persists chat delay, notification rules, pipPosition, pinned streams, and playback settings atomically on disk and clears cleanly', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'couchcast-prefs-test-'));
     const prefsFile = path.join(tmpDir, 'preferences.json');
     try {
@@ -363,12 +376,27 @@ describe('sanitizeLocalAccountSnapshot and disk userPreferencesStore', () => {
             overlayHeightPercent: 70,
             streamOffsetPercent: -6,
             chatDelaySeconds: 8.5,
+            notifications: {
+              rules: {
+                mention: { showTopBanner: true, durationSeconds: 5, showInChat: true },
+                poll: { showTopBanner: false, durationSeconds: 30, showInChat: true },
+                prediction: { showTopBanner: true, durationSeconds: 0, showInChat: false },
+                'gift-sub': { showTopBanner: true, durationSeconds: 15, showInChat: true },
+                sub: { showTopBanner: true, durationSeconds: 12, showInChat: true },
+                cheer: { showTopBanner: false, durationSeconds: 12, showInChat: false },
+                'hype-train': { showTopBanner: true, durationSeconds: 60, showInChat: true },
+                raid: { showTopBanner: true, durationSeconds: 20, showInChat: true },
+                announcement: { showTopBanner: true, durationSeconds: 24, showInChat: true },
+                pinned: { showTopBanner: true, durationSeconds: 45, showInChat: true },
+              },
+            },
           },
           quality: '1080p60',
           videoPreview: { enabled: false, quality: '480p' },
           sidebarSettings: { showSidebar: true, showPinned: true, showSuggestions: false, widthPx: 310 },
           playerVolume: 45,
           playerMuted: false,
+          pipPosition: { xRatio: 0.25, yRatio: 0.75 },
         },
         prefsFile
       );
@@ -381,9 +409,13 @@ describe('sanitizeLocalAccountSnapshot and disk userPreferencesStore', () => {
       assert.equal(loaded.snapshot.chatSettings.chatDelaySeconds, 8.5);
       assert.equal(loaded.snapshot.chatSettings.streamOffsetPercent, -6);
       assert.equal(loaded.snapshot.chatSettings.showTimestamps, true);
+      assert.equal(loaded.snapshot.chatSettings.notifications?.rules.poll.showTopBanner, false);
+      assert.equal(loaded.snapshot.chatSettings.notifications?.rules.prediction.showInChat, false);
+      assert.equal(loaded.snapshot.chatSettings.notifications?.rules.cheer.showInChat, false);
       assert.equal(loaded.snapshot.sidebarSettings.showSuggestions, false);
       assert.equal(loaded.snapshot.playerVolume, 45);
       assert.equal(loaded.snapshot.playerMuted, false);
+      assert.deepEqual(loaded.snapshot.pipPosition, { xRatio: 0.25, yRatio: 0.75 });
 
       clearUserPreferences(prefsFile);
       const afterClear = loadUserPreferences(prefsFile);

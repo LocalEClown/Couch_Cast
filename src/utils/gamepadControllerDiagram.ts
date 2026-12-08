@@ -55,6 +55,8 @@ const ACTION_SHORT_LABELS: Record<GamepadBindableAction, string> = {
   actionY: 'Mini Player / Chat Mode',
   menu: 'Settings / OSD',
   playPause: 'Play / Pause Stream',
+  volumeUp: 'Volume Up',
+  volumeDown: 'Volume Down',
   toggleChatLayout: 'Move & Resize Chat',
   toggleQuality: 'Video Quality Menu',
   scrollUp: 'Scroll Up',

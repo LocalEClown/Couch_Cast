@@ -49,7 +49,7 @@ import { PinnedLivePill } from './components/PinnedLivePill';
 import { PlayerView, type PlayerRemoteControls } from './components/PlayerView';
 import { LoginView } from './components/LoginView';
 import { SearchView } from './components/SearchView';
-import { SettingsView } from './components/SettingsView';
+import { SettingsView, type SettingsCategoryId } from './components/SettingsView';
 import { UnfollowHoldDialog } from './components/UnfollowHoldDialog';
 import { UpdateRestartBanner } from './components/UpdateRestartBanner';
 import { UpdateSplashOverlay } from './components/UpdateSplashOverlay';
@@ -60,8 +60,10 @@ import {
   sanitizeSplashVersion,
   type UpdateSplashState,
 } from './utils/updateSplash';
+import type { PipPosition } from './utils/pipGeometry';
 
 import {
+  applyVolumeStep,
   assignGamepadBinding,
   getDefaultGamepadBindings,
   type GamepadBindableAction,
@@ -72,6 +74,8 @@ const BROWSE_TABS: readonly Exclude<AppView, 'watch'>[] = [
   'followed',
   'browse',
   'search',
+  'login',
+  'settings',
 ];
 
 export default function App() {
@@ -138,6 +142,19 @@ export default function App() {
   const [capturingBindingAction, setCapturingBindingAction] =
     useState<GamepadBindableAction | null>(null);
   const [isControllerSettingsActive, setIsControllerSettingsActive] = useState(false);
+  const [isControllerWizardOpen, setIsControllerWizardOpen] = useState(false);
+  const [wizardCapturedEvent, setWizardCapturedEvent] = useState<{
+    buttonIndex: number;
+    seq: number;
+  } | null>(null);
+  const wizardCaptureSeqRef = useRef(0);
+  const [pipPosition, setPipPosition] = useState<PipPosition | null>(
+    initialSnapshot.pipPosition ?? null
+  );
+  const [settingsInitialCategory, setSettingsInitialCategory] = useState<
+    SettingsCategoryId | undefined
+  >(undefined);
+  const [settingsNavNonce, setSettingsNavNonce] = useState(0);
   const [signedInUser, setSignedInUser] = useState<string | null>(initialSnapshot.user);
 
   // Server-backed OAuth state (opaque session token restored from persistent storage)
@@ -175,7 +192,7 @@ export default function App() {
   const pinnedPrevLiveRef = useRef<Record<string, boolean>>({});
   const pinnedInitLoginsRef = useRef<string[]>([]);
   const isFullscreenPlayer = Boolean(playerChannel && playerMode === 'fullscreen');
-  const hasOpenModal = Boolean(inspectedChannel || unfollowTarget);
+  const hasOpenModal = Boolean(inspectedChannel || unfollowTarget || isControllerWizardOpen);
   const activeWatchLoginRef = useRef<string | null>(null);
   activeWatchLoginRef.current = isFullscreenPlayer && playerChannel ? playerChannel.login : null;
 
@@ -716,6 +733,7 @@ export default function App() {
           setShowVideoStats(Boolean(saved.showVideoStats));
           setPlayerVolume(saved.playerVolume ?? 80);
           setPlayerMuted(Boolean(saved.playerMuted));
+          setPipPosition(saved.pipPosition ?? null);
           setSignedInUser(saved.user);
           if (saved.sessionToken) {
             oauthSessionTokenRef.current = saved.sessionToken;
@@ -812,6 +830,7 @@ export default function App() {
       showVideoStats,
       playerVolume,
       playerMuted,
+      pipPosition,
     };
     if (skipNextPersistenceModeRef.current === 'all') {
       skipNextPersistenceModeRef.current = 'none';
@@ -869,6 +888,7 @@ export default function App() {
     showVideoStats,
     playerVolume,
     playerMuted,
+    pipPosition,
   ]);
 
   const handleSelectChannel = useCallback((channel: StreamChannel) => {
@@ -891,6 +911,13 @@ export default function App() {
     }
     setPlayerMode('pip');
   }, [playerChannel]);
+
+  const handleOpenNotificationSettings = useCallback(() => {
+    handleLeavePlayerToPip();
+    setSettingsInitialCategory('notifications');
+    setSettingsNavNonce((n) => n + 1);
+    setView('settings');
+  }, [handleLeavePlayerToPip]);
 
   const handleExpandFromPip = useCallback(() => {
     if (!playerChannel) return;
@@ -1016,6 +1043,7 @@ export default function App() {
     setGamepadBindings(defaults.gamepadBindings ?? getDefaultGamepadBindings());
     setLowLatencyMode(defaults.lowLatencyMode ?? true);
     setShowVideoStats(Boolean(defaults.showVideoStats));
+    setPipPosition(defaults.pipPosition ?? null);
     setCapturingBindingAction(null);
   }, []);
 
@@ -1081,6 +1109,7 @@ export default function App() {
     setCapturingBindingAction(null);
     setPlayerVolume(defaults.playerVolume ?? 80);
     setPlayerMuted(Boolean(defaults.playerMuted));
+    setPipPosition(defaults.pipPosition ?? null);
     setPinLimitNotice(null);
   }, [oauthSession?.mode, oauthSessionToken]);
 
@@ -1108,13 +1137,27 @@ export default function App() {
         return;
       }
       if (!BROWSE_TABS.includes(view)) {
-        setView(delta > 0 ? 'followed' : 'search');
+        setView(delta > 0 ? 'followed' : 'settings');
         return;
       }
       const nextTab = cycleTabOrder(BROWSE_TABS, view, delta);
       setView(nextTab);
     },
     [hasOpenModal, isFullscreenPlayer, playerChannel, visibleDirectoryChannels, directoryChannels, view]
+  );
+
+  const handleAdjustVolume = useCallback(
+    (direction: 1 | -1) => {
+      const next = applyVolumeStep(
+        playerVolume,
+        playerMuted,
+        direction,
+        gamepadBindings.volumeStepPercent
+      );
+      setPlayerVolume(next.volume);
+      setPlayerMuted(next.isMuted);
+    },
+    [playerVolume, playerMuted, gamepadBindings.volumeStepPercent]
   );
 
   const handleFocusSidebar = useCallback(() => {
@@ -1217,6 +1260,7 @@ export default function App() {
     onToggleChat: () => playerControlsRef.current?.cycleChatMode(),
     onToggleMute: () => playerControlsRef.current?.toggleMute(),
     onTogglePlay: () => playerControlsRef.current?.togglePlay(),
+    onVolumeStep: handleAdjustVolume,
     onOpenMenu: () => {
       if (hasOpenModal) return;
       if (isFullscreenPlayer) {
@@ -1278,6 +1322,14 @@ export default function App() {
               playerControlsRef.current?.togglePlay();
             }
             break;
+          case 'volumeUp':
+            if (testingControllerDiagram) return;
+            handleAdjustVolume(1);
+            break;
+          case 'volumeDown':
+            if (testingControllerDiagram) return;
+            handleAdjustVolume(-1);
+            break;
           case 'toggleChatLayout':
             if (hasOpenModal) return;
             if (isFullscreenPlayer) {
@@ -1330,11 +1382,19 @@ export default function App() {
 
   const handleRawButtonCaptured = useCallback(
     (buttonIndex: number) => {
+      if (isControllerWizardOpen) {
+        wizardCaptureSeqRef.current += 1;
+        setWizardCapturedEvent({
+          buttonIndex,
+          seq: wizardCaptureSeqRef.current,
+        });
+        return;
+      }
       if (!capturingBindingAction) return;
       setGamepadBindings((prev) => assignGamepadBinding(prev, capturingBindingAction, buttonIndex));
       setCapturingBindingAction(null);
     },
-    [capturingBindingAction]
+    [isControllerWizardOpen, capturingBindingAction]
   );
 
   const handleGamepadConfirmHoldChange = useCallback((held: boolean) => {
@@ -1348,8 +1408,8 @@ export default function App() {
     liveInput: liveGamepadInput,
   } = useGamepadNav({
     bindings: gamepadBindings,
-    captureRawButton: Boolean(capturingBindingAction),
-    trackLiveInput: view === 'settings' && isControllerSettingsActive,
+    captureRawButton: Boolean(capturingBindingAction) || isControllerWizardOpen,
+    trackLiveInput: view === 'settings' && (isControllerSettingsActive || isControllerWizardOpen),
     onRawButtonCaptured: handleRawButtonCaptured,
     onAction: handleGamepadAction,
     onRightStickScroll: spatialNav.scrollActiveRegion,
@@ -1786,7 +1846,10 @@ export default function App() {
                 detectedGamepadProfile={detectedGamepadProfile}
                 liveGamepadInput={liveGamepadInput}
                 capturingAction={capturingBindingAction}
+                wizardCapturedEvent={wizardCapturedEvent}
                 hiddenLogins={hiddenLogins}
+                initialCategory={settingsInitialCategory}
+                initialCategoryNonce={settingsNavNonce}
                 updateStatus={updateStatus}
                 isCheckingUpdates={isCheckingUpdates}
                 isInstallingUpdate={isInstallingUpdate}
@@ -1799,6 +1862,7 @@ export default function App() {
                 onUpdateGamepadBindings={setGamepadBindings}
                 onSetCapturingAction={setCapturingBindingAction}
                 onControllerPanelActiveChange={setIsControllerSettingsActive}
+                onControllerMappingWizardChange={setIsControllerWizardOpen}
                 onUnhideChannel={handleUnhideChannel}
                 onUnhideAllChannels={handleUnhideAllChannels}
                 onCheckForUpdates={handleCheckForUpdates}
@@ -1826,7 +1890,7 @@ export default function App() {
         </footer>
       </div>
 
-      {/* Persistent Animated Video Stage (animates seamlessly Fullscreen <-> Bottom-Right PiP without reloading) */}
+      {/* Persistent Animated Video Stage (animates seamlessly Fullscreen <-> Movable Bottom-Left PiP without reloading) */}
       {playerChannel && playerMode && (
         <PlayerView
           channel={playerChannel}
@@ -1853,8 +1917,11 @@ export default function App() {
           pinLimitNotice={pinLimitNotice}
           isMuted={playerMuted}
           volume={playerVolume}
+          pipPosition={pipPosition}
           onMuteChange={setPlayerMuted}
           onVolumeChange={setPlayerVolume}
+          onChangePipPosition={setPipPosition}
+          onOpenNotificationSettings={handleOpenNotificationSettings}
           onSelectChannel={handleSelectChannel}
           onInspectChannel={setInspectedChannel}
           onTogglePin={handleTogglePin}

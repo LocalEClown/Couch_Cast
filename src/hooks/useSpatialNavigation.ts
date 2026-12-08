@@ -33,6 +33,7 @@ interface UseSpatialNavigationOptions {
   onToggleChat?: () => void;
   onToggleMute?: () => void;
   onTogglePlay?: () => void;
+  onVolumeStep?: (direction: 1 | -1) => void;
   onOpenMenu?: () => void;
   onShortcutX?: () => void;
   onShortcutY?: () => void;
@@ -362,6 +363,7 @@ export function useSpatialNavigation({
   onToggleChat,
   onToggleMute,
   onTogglePlay,
+  onVolumeStep,
   onOpenMenu,
   onShortcutX,
   onShortcutY,
@@ -374,6 +376,7 @@ export function useSpatialNavigation({
     onToggleChat,
     onToggleMute,
     onTogglePlay,
+    onVolumeStep,
     onOpenMenu,
     onShortcutX,
     onShortcutY,
@@ -386,6 +389,7 @@ export function useSpatialNavigation({
     onToggleChat,
     onToggleMute,
     onTogglePlay,
+    onVolumeStep,
     onOpenMenu,
     onShortcutX,
     onShortcutY,
@@ -681,6 +685,7 @@ export function useSpatialNavigation({
   const moveFocus = useCallback(
     (direction: SpatialDirection): boolean => {
       try {
+        isViewSwitchingRef.current = false;
         setRemoteInputMode(true);
         if (handlersRef.current.onBeforeMove?.(direction)) {
           return true;
@@ -879,8 +884,12 @@ export function useSpatialNavigation({
               const pool = byZone[targetZone];
               if (pool.length === 0) continue;
 
-              // Left from leftmost Header tab ("Followed") jumps straight to top-most pinned or top sidebar channel
-              if (zone === 'header' && targetZone === 'sidebar' && direction === 'ArrowLeft') {
+              // Left from Header tab or Browse/Followed/Search main cards jumps straight to topmost pinned or top sidebar channel
+              if (
+                targetZone === 'sidebar' &&
+                direction === 'ArrowLeft' &&
+                (zone === 'header' || zone === 'main')
+              ) {
                 const topChannel = getTopSidebarChannelTarget(pool);
                 if (topChannel) return focusElement(topChannel);
               }
@@ -1043,6 +1052,8 @@ export function useSpatialNavigation({
 
   // Automatically restore clear 10-foot focus when switching top-level views
   useEffect(() => {
+    const activeBeforeSwitch = document.activeElement as HTMLElement | null;
+    const wasInHeader = Boolean(activeBeforeSwitch?.closest('header'));
     if (viewKeyRef.current !== activeViewKey) {
       viewKeyRef.current = activeViewKey;
       isViewSwitchingRef.current = true;
@@ -1054,12 +1065,17 @@ export function useSpatialNavigation({
     }
 
     const timer = window.setTimeout(() => {
+      if (!isViewSwitchingRef.current) return;
       isViewSwitchingRef.current = false;
       const active = document.activeElement as HTMLElement | null;
       const inRemoteMode = document.documentElement.dataset.inputMode === 'remote';
       if (inRemoteMode || !active || active === document.body) {
         const scope = getActiveScopeRoot();
-        const preferred = scope.querySelector<HTMLElement>('[data-tv-autofocus="true"]');
+        const headerCurrent = scope.querySelector<HTMLElement>('header [aria-current="page"]');
+        const preferred =
+          wasInHeader && headerCurrent && isElementVisible(headerCurrent)
+            ? headerCurrent
+            : (scope.querySelector<HTMLElement>('[data-tv-autofocus="true"]') ?? headerCurrent);
         if (preferred && isElementVisible(preferred)) {
           preferred.focus({ preventScroll: true });
           scrollElementIntoSafeView(preferred);
@@ -1270,6 +1286,19 @@ export function useSpatialNavigation({
         if (e.key === 'AudioVolumeMute') {
           e.preventDefault();
           handlersRef.current.onToggleMute?.();
+          return;
+        }
+
+        if (e.key === 'AudioVolumeUp' || e.key === 'VolumeUp') {
+          e.preventDefault();
+          handlersRef.current.onVolumeStep?.(1);
+          return;
+        }
+
+        if (e.key === 'AudioVolumeDown' || e.key === 'VolumeDown') {
+          e.preventDefault();
+          handlersRef.current.onVolumeStep?.(-1);
+          return;
         }
       } catch (error: unknown) {
         logOperationError('spatialNav.keydown', error, { key: e.key });

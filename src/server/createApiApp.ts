@@ -1562,6 +1562,7 @@ async function ensureFreshSessionToken(session: OAuthSessionRecord): Promise<boo
 
 async function fetchChannelActiveEvents(login: string): Promise<{
   poll: ChatTopEvent | null;
+  prediction: ChatTopEvent | null;
   hypeTrain: ChatTopEvent | null;
   pinnedMessage: ChatTopEvent | null;
 }> {
@@ -1570,42 +1571,44 @@ async function fetchChannelActiveEvents(login: string): Promise<{
   const timer = setTimeout(() => controller.abort(), 5000);
 
   let poll: ChatTopEvent | null = null;
+  let prediction: ChatTopEvent | null = null;
   let hypeTrain: ChatTopEvent | null = null;
   let pinnedMessage: ChatTopEvent | null = null;
 
-  try {
-    // Public GQL poll lookup (fails gracefully if schema changes or no active poll)
-    const gqlRes = await fetch('https://gql.twitch.tv/gql', {
-      method: 'POST',
-      signal: controller.signal,
-      headers: {
-        'Client-ID': TWITCH_PUBLIC_WEB_CLIENT_ID,
-        'Content-Type': 'application/json',
-        'User-Agent': 'CouchCast-Fedora-Flatpak/1.0',
-      },
-      body: JSON.stringify({
-        query: `query($login: String!) {
-          channel(name: $login) {
-            id
-            poll {
+  const fetchPoll = async () => {
+    try {
+      // Public GQL poll lookup (fails gracefully if schema changes or no active poll)
+      const gqlRes = await fetch('https://gql.twitch.tv/gql', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Client-ID': TWITCH_PUBLIC_WEB_CLIENT_ID,
+          'Content-Type': 'application/json',
+          'User-Agent': 'CouchCast-Fedora-Flatpak/1.0',
+        },
+        body: JSON.stringify({
+          query: `query($login: String!) {
+            channel(name: $login) {
               id
-              title
-              status
-              totalVoters
-              remainingDurationMilliseconds
-              choices {
+              poll {
                 id
                 title
-                votes { total }
+                status
+                totalVoters
+                remainingDurationMilliseconds
+                choices {
+                  id
+                  title
+                  votes { total }
+                }
               }
             }
-          }
-        }`,
-        variables: { login: cleanLogin },
-      }),
-    });
+          }`,
+          variables: { login: cleanLogin },
+        }),
+      });
 
-    if (gqlRes.ok) {
+      if (!gqlRes.ok) return;
       const json = (await gqlRes.json()) as {
         data?: {
           channel?: {
@@ -1657,19 +1660,141 @@ async function fetchChannelActiveEvents(login: string): Promise<{
               : `${totalVotes.toLocaleString()} votes`,
           badgeText: 'POLL',
           accentColor: '#38BDF8',
+          eventStatus: rawPoll.status,
           pollChoices: choices,
           createdAt: Date.now(),
           source: 'channel-api',
         };
       }
+    } catch {
+      // Non-fatal
     }
+  };
+
+  const fetchPrediction = async () => {
+    try {
+      const gqlRes = await fetch('https://gql.twitch.tv/gql', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Client-ID': TWITCH_PUBLIC_WEB_CLIENT_ID,
+          'Content-Type': 'application/json',
+          'User-Agent': 'CouchCast-Fedora-Flatpak/1.0',
+        },
+        body: JSON.stringify({
+          query: `query($login: String!) {
+            channel(name: $login) {
+              id
+              activePredictionEvents {
+                id
+                title
+                status
+                predictionWindowSeconds
+                createdAt
+                outcomes {
+                  id
+                  title
+                  color
+                  totalUsers
+                  totalPoints
+                }
+              }
+            }
+          }`,
+          variables: { login: cleanLogin },
+        }),
+      });
+
+      if (!gqlRes.ok) return;
+      const json = (await gqlRes.json()) as {
+        data?: {
+          channel?: {
+            activePredictionEvents?: Array<{
+              id?: string;
+              title?: string;
+              status?: string;
+              predictionWindowSeconds?: number;
+              createdAt?: string;
+              outcomes?: Array<{
+                id?: string;
+                title?: string;
+                color?: string;
+                totalUsers?: number;
+                totalPoints?: number;
+              }>;
+            }> | null;
+          } | null;
+        };
+      };
+
+      const events = json?.data?.channel?.activePredictionEvents;
+      const rawPred = Array.isArray(events)
+        ? events.find(
+            (e) => e && (e.status === 'ACTIVE' || e.status === 'LOCKED') && typeof e.title === 'string'
+          ) ?? events[0]
+        : null;
+
+      if (
+        rawPred &&
+        typeof rawPred.title === 'string' &&
+        (rawPred.status === 'ACTIVE' || rawPred.status === 'LOCKED')
+      ) {
+        const outcomes = Array.isArray(rawPred.outcomes)
+          ? rawPred.outcomes
+              .filter((o) => o && typeof o.title === 'string')
+              .slice(0, 6)
+              .map((o, idx) => {
+                const points = typeof o.totalPoints === 'number' ? o.totalPoints : 0;
+                const users = typeof o.totalUsers === 'number' ? o.totalUsers : 0;
+                const colorNorm: 'BLUE' | 'PINK' | undefined =
+                  o.color === 'PINK' ? 'PINK' : o.color === 'BLUE' ? 'BLUE' : undefined;
+                return {
+                  id: typeof o.id === 'string' ? o.id : `outcome-${idx}`,
+                  title: String(o.title).trim(),
+                  votes: points > 0 ? points : users,
+                  points,
+                  color: colorNorm,
+                };
+              })
+          : [];
+        const totalPoints = outcomes.reduce((acc, item) => acc + (item.points ?? 0), 0);
+        const totalUsers = Array.isArray(rawPred.outcomes)
+          ? rawPred.outcomes.reduce((acc, o) => acc + (typeof o.totalUsers === 'number' ? o.totalUsers : 0), 0)
+          : 0;
+
+        prediction = {
+          id: `pred-${rawPred.id || cleanLogin}`,
+          kind: 'prediction',
+          title: rawPred.title.trim(),
+          subtitle:
+            rawPred.status === 'LOCKED'
+              ? `Locked · ${totalPoints.toLocaleString()} pts`
+              : totalUsers > 0
+                ? `${totalPoints.toLocaleString()} pts · ${totalUsers.toLocaleString()} bettors`
+                : `${totalPoints.toLocaleString()} pts pool`,
+          badgeText: rawPred.status === 'LOCKED' ? 'BET LOCKED' : 'PREDICTION',
+          accentColor: '#F59E0B',
+          eventStatus: rawPred.status,
+          totalPoolPoints: totalPoints,
+          pollChoices: outcomes,
+          createdAt: Date.now(),
+          source: 'channel-api',
+        };
+      }
+    } catch {
+      // Non-fatal
+    }
+  };
+
+  try {
+    await Promise.allSettled([fetchPoll(), fetchPrediction()]);
   } catch {
     // Non-fatal: active events are best-effort enhancements alongside live IRC USERNOTICE events
   } finally {
     clearTimeout(timer);
   }
 
-  return { poll, hypeTrain, pinnedMessage };
+  return { poll, prediction, hypeTrain, pinnedMessage };
 }
 
 async function fetchChannelStatusesByLogins(logins: string[]): Promise<unknown[]> {

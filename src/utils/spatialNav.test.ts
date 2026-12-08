@@ -585,5 +585,48 @@ describe('resolvePlayerVerticalShortcut & resolvePlayerNavIntent', () => {
       }),
       { kind: 'focus-target', target: 'chat-input' }
     );
+
+    assert.deepEqual(
+      resolvePlayerNavIntent('ArrowUp', {
+        osdVisible: true,
+        hasOpenModal: false,
+        hasOpenMenu: false,
+        chatMode: 'overlay',
+        chatLayoutEditing: false,
+        isScrollPaused: false,
+        hasTopChatBanner: true,
+        focusedArea: 'chat-overlay-box',
+      }),
+      { kind: 'focus-target', target: 'chat-event-action' }
+    );
+
+    assert.deepEqual(
+      resolvePlayerNavIntent('ArrowLeft', {
+        osdVisible: true,
+        hasOpenModal: false,
+        hasOpenMenu: false,
+        chatMode: 'overlay',
+        chatLayoutEditing: false,
+        isScrollPaused: false,
+        hasTopChatBanner: true,
+        focusedArea: 'chat-event-action',
+      }),
+      { kind: 'focus-target', target: 'follow' }
+    );
+
+    assert.deepEqual(
+      resolvePlayerNavIntent('ArrowRight', {
+        osdVisible: true,
+        hasOpenModal: false,
+        hasOpenMenu: false,
+        chatMode: 'overlay',
+        chatLayoutEditing: false,
+        isScrollPaused: false,
+        hasTopChatBanner: true,
+        focusedArea: 'osd-top',
+        focusedControl: 'follow',
+      }),
+      { kind: 'focus-target', target: 'chat-event-action' }
+    );
   });
 });

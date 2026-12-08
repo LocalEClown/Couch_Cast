@@ -165,7 +165,7 @@ export function FollowingView({
                     <p className="text-sm text-slate-400 line-clamp-2">{channel.title}</p>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 pt-3 border-t border-white/8">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-white/8">
                     <button
                       type="button"
                       data-tv-autofocus={index === 0 ? 'true' : undefined}
@@ -176,7 +176,7 @@ export function FollowingView({
                       onBlur={() =>
                         setHoveredLogin((curr) => (curr === channel.login ? null : curr))
                       }
-                      className="tv-focusable inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#7C5CFF] hover:bg-[#6D4AEF] text-sm font-medium text-white whitespace-nowrap"
+                      className="tv-focusable inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#7C5CFF] hover:bg-[#6D4AEF] text-sm font-medium text-white whitespace-nowrap"
                     >
                       <Play className="w-4 h-4 fill-current" aria-hidden="true" />
                       {isLive ? 'Watch' : 'Open Chat'}
@@ -206,7 +206,7 @@ export function FollowingView({
                           type="button"
                           onClick={() => onUnfollow(channel.login)}
                           aria-label={`Remove ${channel.displayName} from Following`}
-                          className="tv-focusable inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium text-slate-300 hover:text-rose-300 hover:bg-white/5 whitespace-nowrap"
+                          className="tv-focusable inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-300 hover:text-rose-300 hover:bg-white/5 whitespace-nowrap"
                         >
                           <HeartOff className="w-3.5 h-3.5" aria-hidden="true" />
                           Remove

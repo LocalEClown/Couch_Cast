@@ -172,10 +172,12 @@ describe('gamepadInput', () => {
     assert.equal(released.scrollDeltaY, 0);
   });
 
-  it('respects custom controller keybinds and right-stick scroll toggle', () => {
+  it('respects custom controller keybinds (including volumeUp and volumeDown), volumeStepPercent, and right-stick scroll toggle', async () => {
+    const { applyVolumeStep, sanitizeGamepadBindings } = await import('./gamepadBindings.ts');
     const seen = new Map<number, Set<number>>();
     const buttons = Array.from({ length: 16 }, () => ({ pressed: false, value: 0 }));
     buttons[7] = { pressed: true, value: 1 };
+    buttons[10] = { pressed: true, value: 1 };
 
     const state = extractAggregatedGamepadState(
       [{ index: 0, id: 'Xbox Controller', mapping: 'standard', axes: [0, 0, 0, -0.9], buttons }],
@@ -190,18 +192,39 @@ describe('gamepadInput', () => {
           bumperRight: 7,
           menu: 9,
           playPause: null,
+          volumeUp: 10,
+          volumeDown: 11,
           toggleChatLayout: null,
           toggleQuality: null,
           scrollUp: null,
           scrollDown: null,
         },
         enableRightStickScroll: false,
+        volumeStepPercent: 10,
       }
     );
 
     assert.equal(state.buttons.bumperRight, true);
+    assert.equal(state.buttons.volumeUp, true);
+    assert.equal(state.buttons.volumeDown, false);
     assert.equal(state.scrollDeltaY, 0);
-    assert.deepEqual(state.pressedButtonIndices, [7]);
+    assert.deepEqual(state.pressedButtonIndices, [7, 10]);
+
+    assert.deepEqual(applyVolumeStep(80, false, 1, 1), { volume: 81, isMuted: false });
+    assert.deepEqual(applyVolumeStep(80, false, -1, 5), { volume: 75, isMuted: false });
+    assert.deepEqual(applyVolumeStep(80, false, 1, 10), { volume: 90, isMuted: false });
+    assert.deepEqual(applyVolumeStep(80, false, -1, 20), { volume: 60, isMuted: false });
+    assert.deepEqual(applyVolumeStep(80, true, 1, 10), { volume: 10, isMuted: false });
+    assert.deepEqual(applyVolumeStep(5, false, -1, 10), { volume: 0, isMuted: true });
+
+    const sanitized = sanitizeGamepadBindings({
+      buttons: { volumeUp: 6, volumeDown: 7 },
+      volumeStepPercent: 20,
+    });
+    assert.equal(sanitized.buttons.volumeUp, 6);
+    assert.equal(sanitized.buttons.volumeDown, 7);
+    assert.equal(sanitized.volumeStepPercent, 20);
+    assert.equal(sanitizeGamepadBindings({ volumeStepPercent: 99 }).volumeStepPercent, 5);
   });
 
   it('auto-detects and remaps Linux Bluetooth Xbox / 8BitDo HID controllers so X, Y, LB, RB, Menu, and L3/R3/Guide map accurately', () => {

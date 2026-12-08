@@ -38,6 +38,8 @@ const DISCRETE_ACTIONS: ReadonlyArray<GamepadBindableAction> = [
   'bumperRight',
   'menu',
   'playPause',
+  'volumeUp',
+  'volumeDown',
   'toggleChatLayout',
   'toggleQuality',
 ];

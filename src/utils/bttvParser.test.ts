@@ -256,4 +256,11 @@ test('isMentioningUser, parseIrcMessage, and parseIrcChatEvent detect username, 
   assert.equal(verboseResubEvt.title, 'LongSub resubbed (36m · Tier 1)');
   assert.ok((verboseResubEvt.subtitle?.length ?? 0) <= 64);
   assert.ok(verboseResubEvt.subtitle?.endsWith('…'));
+
+  const selfLine =
+    '@display-name=AlexLiver12;id=self-1 :alexliver12!alexliver12@alexliver12.tmi.twitch.tv PRIVMSG #xqc :Hello from my couch!';
+  const parsedSelf = parseIrcMessage(selfLine, 'AlexLiver12');
+  assert.ok(parsedSelf);
+  assert.equal(parsedSelf.isSelf, true);
+  assert.equal(parsedSelf.isMention, undefined);
 });
