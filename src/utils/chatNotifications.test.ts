@@ -32,14 +32,20 @@ function makeMessage(overrides: Partial<ChatMessage>): ChatMessage {
 describe('chatNotifications settings & sanitization', () => {
   it('provides clean defaults with polls and predictions enabled in both top banner and chat feed', () => {
     const defaults = getDefaultChatNotificationSettings();
+    assert.equal(defaults.rules.mention.durationSeconds, 10);
     assert.equal(defaults.rules.poll.showTopBanner, true);
     assert.equal(defaults.rules.poll.showInChat, true);
-    assert.equal(defaults.rules.poll.durationSeconds, 0);
+    assert.equal(defaults.rules.poll.durationSeconds, 15);
     assert.equal(defaults.rules.prediction.showTopBanner, true);
     assert.equal(defaults.rules.prediction.showInChat, true);
-    assert.equal(defaults.rules.prediction.durationSeconds, 0);
+    assert.equal(defaults.rules.prediction.durationSeconds, 90);
     assert.equal(defaults.rules['gift-sub'].durationSeconds, 15);
-    assert.equal(defaults.rules.mention.durationSeconds, 9);
+    assert.equal(defaults.rules.sub.durationSeconds, 10);
+    assert.equal(defaults.rules.cheer.durationSeconds, 15);
+    assert.equal(defaults.rules['hype-train'].durationSeconds, 15);
+    assert.equal(defaults.rules.raid.durationSeconds, 10);
+    assert.equal(defaults.rules.announcement.durationSeconds, 90);
+    assert.equal(defaults.rules.pinned.durationSeconds, 0);
   });
 
   it('sanitizes corrupt or out-of-range duration and toggle inputs safely', () => {

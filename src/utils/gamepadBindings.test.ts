@@ -43,6 +43,8 @@ test('sanitizeGamepadBindings validates valid indices, mappingProfile, preserves
   assert.equal(fallback.showKeyPrompts, true);
   assert.equal(fallback.keyPromptStyle, 'xbox');
   assert.equal(fallback.keyPromptColored, true);
+  assert.equal(fallback.buttons.menu, 8);
+  assert.equal(fallback.buttons.playPause, 9);
   assert.equal(fallback.buttons.volumeDown, 6);
   assert.equal(fallback.buttons.volumeUp, 7);
 });

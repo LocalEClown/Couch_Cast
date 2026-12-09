@@ -179,8 +179,8 @@ export const DEFAULT_GAMEPAD_BINDINGS: GamepadBindingsConfig = {
     actionY: 3, // Y / Triangle
     bumperLeft: 4, // LB / L1
     bumperRight: 5, // RB / R1
-    menu: 9, // Start / Options
-    playPause: null,
+    menu: 8, // View / Share
+    playPause: 9, // Menu / Options
     volumeUp: 7, // RT / R2
     volumeDown: 6, // LT / L2
     toggleChatLayout: null,

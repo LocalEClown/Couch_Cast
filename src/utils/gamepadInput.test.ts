@@ -255,11 +255,12 @@ describe('gamepadInput', () => {
     assert.equal(yState.buttons.bumperLeft, false);
     assert.deepEqual(yState.pressedButtonIndices, [3]);
 
-    // Physical LB is raw index 6, RB is raw index 7, Menu is raw index 11
-    const shoulderMenuState = extractAggregatedGamepadState([makePad([6, 7, 11])], new Map());
+    // Physical LB is raw index 6, RB is raw index 7, View is raw index 10 (menu=8), Menu is raw index 11 (playPause=9)
+    const shoulderMenuState = extractAggregatedGamepadState([makePad([6, 7, 10, 11])], new Map());
     assert.equal(shoulderMenuState.buttons.bumperLeft, true);
     assert.equal(shoulderMenuState.buttons.bumperRight, true);
     assert.equal(shoulderMenuState.buttons.menu, true);
+    assert.equal(shoulderMenuState.buttons.playPause, true);
 
     // Raw buttons 12..15 (Guide, L3, R3, Share) MUST NOT trigger D-Pad directions!
     const stickClickState = extractAggregatedGamepadState([makePad([12, 13, 14, 15])], new Map());
@@ -272,13 +273,15 @@ describe('gamepadInput', () => {
 
   it('auto-detects Linux wired 11-button xpad and raw PlayStation layouts', () => {
     const xpadButtons = Array.from({ length: 11 }, () => ({ pressed: false, value: 0 }));
-    xpadButtons[7] = { pressed: true, value: 1 }; // Start/Menu on 11-btn xpad
+    xpadButtons[6] = { pressed: true, value: 1 }; // View/Select on 11-btn xpad -> standard 8 (menu)
+    xpadButtons[7] = { pressed: true, value: 1 }; // Start/Menu on 11-btn xpad -> standard 9 (playPause)
     const xpadState = extractAggregatedGamepadState(
       [{ index: 0, id: 'Microsoft X-Box 360 pad', mapping: '', axes: [0, 0, -1, 0, 0, -1, 0, 0], buttons: xpadButtons }],
       new Map()
     );
     assert.equal(xpadState.activeProfile, 'linux-xpad');
     assert.equal(xpadState.buttons.menu, true);
+    assert.equal(xpadState.buttons.playPause, true);
 
     const psButtons = Array.from({ length: 13 }, () => ({ pressed: false, value: 0 }));
     psButtons[2] = { pressed: true, value: 1 }; // Triangle on raw DualSense -> standard Y (3)
