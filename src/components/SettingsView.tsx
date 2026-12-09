@@ -432,7 +432,7 @@ export function SettingsView({
         <nav
           aria-label="Settings categories"
           data-testid="settings-category-nav"
-          className="flex items-center gap-2 overflow-x-auto tv-no-scrollbar py-1"
+          className="-mx-2.5 px-2.5 py-2 flex items-center gap-2 overflow-x-auto tv-no-scrollbar"
         >
           {SETTINGS_NAV_ITEMS.map((item, idx) => {
             const Icon = item.icon;

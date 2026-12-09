@@ -200,7 +200,7 @@ export function BrowseView({
       {/* Category Filter Row + Live Refresh */}
       <section aria-label="Stream directory" className="space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/8 pb-4">
-          <div className="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0">
+          <div className="-mx-2.5 px-2.5 py-2 flex items-center gap-2 overflow-x-auto tv-no-scrollbar">
             {categories.map((category) => {
               const selected = activeCategory === category;
               return (

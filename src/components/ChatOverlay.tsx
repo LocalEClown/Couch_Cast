@@ -1814,7 +1814,7 @@ export function ChatOverlay({
           {/* Scrollable Tab Panel Content */}
           <div
             data-testid={`emote-tabpanel-${activeEmoteTab}`}
-            className="overflow-y-auto tv-scroll pr-0.5 space-y-2.5 max-h-44"
+            className="-mx-2 px-2 py-1.5 overflow-y-auto tv-scroll space-y-2.5 max-h-44"
           >
             {activeEmoteTab === 'twitch' && (
               <div data-testid="emote-section-twitch-global">
@@ -1967,7 +1967,7 @@ export function ChatOverlay({
       <form
         data-testid="chat-composer-bar"
         onSubmit={handleSubmit}
-        className="shrink-0 flex items-center gap-1.5 px-2.5 py-2.5 border-t border-white/10 bg-[#0B0E14]/80 rounded-b-xl overflow-hidden"
+        className="shrink-0 flex items-center gap-2 px-3 py-3 border-t border-white/10 bg-[#0B0E14]/80 rounded-b-xl"
       >
         <button
           ref={emojiToggleBtnRef}

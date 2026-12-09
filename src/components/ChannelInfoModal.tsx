@@ -437,7 +437,7 @@ export function ChannelInfoModal({
               ) : (
                 <div
                   data-testid="channel-info-vod-row"
-                  className="flex items-stretch gap-3 overflow-x-auto tv-scroll pb-2 pt-0.5"
+                  className="-mx-2.5 px-2.5 py-2 flex items-stretch gap-3 overflow-x-auto tv-scroll"
                 >
                   {rowVods.map((vod: ChannelVod) => (
                     <button

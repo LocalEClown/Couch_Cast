@@ -346,7 +346,7 @@ export function ChannelSidebar({
     keyPrefix: string,
     roleNoun: string
   ) => (
-    <ul className="flex flex-row lg:flex-col items-center gap-1 flex-wrap lg:flex-nowrap justify-center py-0.5 pl-2">
+    <ul className="flex flex-row lg:flex-col items-center gap-1 flex-wrap lg:flex-nowrap justify-center py-1.5 px-2">
       {channels.map((channel) => {
         const isLive = channel.isLive !== false;
         const isHighlighted = activePreviewChannel?.login === channel.login;
@@ -401,7 +401,7 @@ export function ChannelSidebar({
       {/* Unified Single-Row Top Toolbar (same height in minimized & expanded modes) */}
       <div
         className={`h-12 shrink-0 flex items-center border-b border-white/8 ${
-          isMinimized ? 'px-1.5 justify-center' : 'px-2.5 justify-between gap-1.5'
+          isMinimized ? 'px-2 justify-center' : 'px-2.5 justify-between gap-1.5'
         }`}
       >
         {!isMinimized ? (
@@ -506,7 +506,7 @@ export function ChannelSidebar({
       </div>
 
       {/* Main Screen-Height Channel Stack: Pinned (top) + Followed Live & Expand Tab (flex-1 middle) */}
-      <div className="flex-1 min-h-0 flex flex-col px-2.5 pt-2.5 pb-1 gap-2 overflow-hidden">
+      <div className="flex-1 min-h-0 flex flex-col px-2.5 pt-2.5 pb-2 gap-2 overflow-hidden">
         {!isMinimized && pinLimitNotice && (
           <div
             role="status"
@@ -637,8 +637,8 @@ export function ChannelSidebar({
                   ref={followedListBoxRef}
                   className={
                     showAllFollowed
-                      ? 'flex-1 min-h-0 overflow-y-auto tv-scroll py-1.5 pr-0.5'
-                      : 'min-h-0 overflow-hidden py-1.5'
+                      ? '-mx-2 px-2 flex-1 min-h-0 overflow-y-auto tv-scroll py-2'
+                      : '-mx-2 px-2 min-h-0 overflow-hidden py-2'
                   }
                 >
                   {isMinimized ? (

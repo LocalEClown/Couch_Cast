@@ -170,7 +170,7 @@ export function SearchView({
           data-tv-group="search-form"
           className="flex flex-col sm:flex-row sm:items-center gap-3 max-w-2xl"
         >
-          <div className="flex items-center flex-1 rounded-xl bg-[#141923] border border-white/12 focus-within:border-[#7C5CFF] px-3.5 gap-2.5 min-w-0">
+          <div className="flex items-center flex-1 rounded-xl bg-[#141923] border border-white/12 focus-within:border-[#7C5CFF] focus-within:shadow-[0_0_0_2px_#7c5cff,0_0_0_5px_rgba(124,92,255,0.30)] transition-shadow px-3.5 gap-2.5 min-w-0">
             <Search
               className="w-5 h-5 text-slate-400 pointer-events-none shrink-0"
               aria-hidden="true"
@@ -183,6 +183,7 @@ export function SearchView({
               data-testid="search-channels-input"
               data-tv-autofocus="true"
               data-tv-focus-key="search-query-input"
+              data-tv-ring="parent"
               type="text"
               value={query}
               onChange={(e) => {
