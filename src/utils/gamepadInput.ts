@@ -106,6 +106,9 @@ export function detectGamepadMappingProfile(
     return 'nintendo-raw';
   }
 
+  if (/dinput|directinput|joystick|usb gamepad|pc gamepad|generic/i.test(id)) {
+    return 'dinput-raw';
+  }
   if (btnCount === 11) {
     return 'linux-xpad';
   }
@@ -131,6 +134,21 @@ const STANDARD_TO_RAW_MAP: Record<
   Exclude<ResolvedGamepadMappingProfile, 'standard'>,
   Partial<Record<number, number>>
 > = {
+  // DirectInput / Generic USB gamepads
+  'dinput-raw': {
+    0: 0,
+    1: 1,
+    2: 2,
+    3: 3,
+    4: 4,
+    5: 5,
+    6: 6,
+    7: 7,
+    8: 8,
+    9: 9,
+    10: 10,
+    11: 11,
+  },
   // Linux hid-generic / hid-microsoft / Bluetooth Xbox / 8BitDo (BTN_C=2 & BTN_Z=5 gaps)
   'linux-hid': {
     0: 0, // A / South
@@ -520,25 +538,51 @@ export function extractAggregatedGamepadState(
     state.directions.ArrowLeft = state.directions.ArrowLeft || dpadLeft || lx < -STICK_DEADZONE;
     state.directions.ArrowRight = state.directions.ArrowRight || dpadRight || lx > STICK_DEADZONE;
 
-    for (let btnIdx = 0; btnIdx < buttons.length; btnIdx += 1) {
-      if (isButtonDown(buttons[btnIdx])) {
+    const effectiveButtons: Array<GamepadButtonLike | null | undefined> = Array.from(buttons);
+    if (triggerAxes.size > 0) {
+      const sortedTriggerAxes = Array.from(triggerAxes).sort((a, b) => a - b);
+      const ltAxisIdx = sortedTriggerAxes[0];
+      const rtAxisIdx = sortedTriggerAxes.length > 1 ? sortedTriggerAxes[1] : undefined;
+      if (typeof ltAxisIdx === 'number' && typeof axes[ltAxisIdx] === 'number') {
+        const ltMag = Math.max(0, Math.min(1, (axes[ltAxisIdx] + 1) / 2));
+        if (ltMag > readTriggerMagnitude(effectiveButtons[6])) {
+          effectiveButtons[6] = { pressed: ltMag > 0.45, value: ltMag };
+        }
+      }
+      if (typeof rtAxisIdx === 'number' && typeof axes[rtAxisIdx] === 'number') {
+        const rtMag = Math.max(0, Math.min(1, (axes[rtAxisIdx] + 1) / 2));
+        if (rtMag > readTriggerMagnitude(effectiveButtons[7])) {
+          effectiveButtons[7] = { pressed: rtMag > 0.45, value: rtMag };
+        }
+      }
+    }
+
+    for (let btnIdx = 0; btnIdx < effectiveButtons.length; btnIdx += 1) {
+      if (isButtonDown(effectiveButtons[btnIdx])) {
         pressedButtonsSet.add(btnIdx);
       }
     }
 
     state.liveInput.triggers.lt = Math.max(
       state.liveInput.triggers.lt,
-      readTriggerMagnitude(buttons[6])
+      readTriggerMagnitude(effectiveButtons[6])
     );
     state.liveInput.triggers.rt = Math.max(
       state.liveInput.triggers.rt,
-      readTriggerMagnitude(buttons[7])
+      readTriggerMagnitude(effectiveButtons[7])
     );
 
     for (const action of BINDABLE_ACTIONS) {
       const mappedIdx = bindings.buttons[action];
-      if (typeof mappedIdx === 'number' && mappedIdx >= 0 && isButtonDown(buttons[mappedIdx])) {
-        state.buttons[action] = true;
+      if (typeof mappedIdx === 'number' && mappedIdx >= 0) {
+        const isDpadMatch =
+          (mappedIdx === 12 && dpadUp) ||
+          (mappedIdx === 13 && dpadDown) ||
+          (mappedIdx === 14 && dpadLeft) ||
+          (mappedIdx === 15 && dpadRight);
+        if (isDpadMatch || isButtonDown(effectiveButtons[mappedIdx])) {
+          state.buttons[action] = true;
+        }
       }
     }
 

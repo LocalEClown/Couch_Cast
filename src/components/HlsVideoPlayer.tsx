@@ -221,27 +221,25 @@ export function HlsVideoPlayer({
                     enableWorker: true,
                     lowLatencyMode: true,
                     autoStartLoad: false,
-                    backBufferLength: 6,
-                    maxBufferLength: 6,
-                    maxMaxBufferLength: 12,
-                    // Use explicit seconds instead of *Count so Twitch's inflated TARGETDURATION
-                    // never multiplies target latency to 9-18s behind live.
-                    liveSyncDuration: 1.8,
-                    liveMaxLatencyDuration: 4.0,
-                    maxLiveSyncPlaybackRate: 1.25,
+                    backBufferLength: 14,
+                    maxBufferLength: 18,
+                    maxMaxBufferLength: 36,
+                    liveSyncDuration: 3.5,
+                    liveMaxLatencyDuration: 10.0,
+                    maxLiveSyncPlaybackRate: 1,
                     liveDurationInfinity: true,
-                    highBufferWatchdogPeriod: 1,
+                    highBufferWatchdogPeriod: 2,
                   }
                 : {
                     enableWorker: true,
                     lowLatencyMode: false,
                     autoStartLoad: false,
                     backBufferLength: 20,
-                    maxBufferLength: 24,
-                    maxMaxBufferLength: 45,
+                    maxBufferLength: 30,
+                    maxMaxBufferLength: 60,
                     liveSyncDuration: 6.0,
-                    liveMaxLatencyDuration: 12.0,
-                    maxLiveSyncPlaybackRate: 1.15,
+                    liveMaxLatencyDuration: 14.0,
+                    maxLiveSyncPlaybackRate: 1,
                     liveDurationInfinity: true,
                   }
           );
@@ -252,6 +250,8 @@ export function HlsVideoPlayer({
           hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
             if (cancelled) return;
             try {
+              video.defaultPlaybackRate = 1;
+              video.playbackRate = 1;
               const targetIdx = selectHlsLevelForQuality(data.levels, qualityRef.current);
               hls.currentLevel = targetIdx;
               hls.nextLevel = targetIdx;
@@ -268,23 +268,6 @@ export function HlsVideoPlayer({
               hls.startLoad(vodId ? 0 : -1);
             }
             void startPlayback();
-          });
-
-          hls.once(Hls.Events.FRAG_BUFFERED, () => {
-            if (cancelled || vodId) return;
-            try {
-              const livePos = hls.liveSyncPosition;
-              if (
-                typeof livePos === 'number' &&
-                Number.isFinite(livePos) &&
-                livePos > 0 &&
-                Math.abs(video.currentTime - livePos) > 0.75
-              ) {
-                video.currentTime = livePos;
-              }
-            } catch {
-              // ignore seek errors before metadata ready
-            }
           });
 
           hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
@@ -586,14 +569,18 @@ export function HlsVideoPlayer({
       {(status === 'offline' || status === 'error') &&
         (compact ? (
           <div className="absolute inset-0 flex items-end bg-gradient-to-t from-black/85 via-black/25 to-transparent z-10 p-3 pointer-events-none">
-            <span className="text-xs font-medium text-slate-200 truncate">
-              {status === 'offline' ? `${displayName} is offline` : 'Stream interrupted'}
+            <span className="text-xs font-medium text-slate-200 truncate flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+              Stream offline
             </span>
           </div>
         ) : (
-          <div className="absolute inset-0 flex items-center justify-center bg-[#0B0E14]/90 backdrop-blur-sm z-10 p-6">
-            <div className="max-w-md w-full rounded-2xl bg-[#141923] border border-white/10 p-7 text-center space-y-5">
-              <Tv className="w-10 h-10 text-slate-400 mx-auto" aria-hidden="true" />
+          <div className="absolute inset-0 flex items-center justify-center bg-black/60 backdrop-blur-[2px] z-10 p-6">
+            <div className="max-w-md w-full rounded-2xl bg-[#141923]/95 border border-white/15 p-7 text-center space-y-5 shadow-2xl">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-300 text-xs font-semibold uppercase tracking-wider animate-pulse">
+                <span className="w-2 h-2 rounded-full bg-rose-400 animate-ping" />
+                Stream offline
+              </div>
               <div className="space-y-1.5">
                 <h2 className="text-xl font-semibold text-white">
                   {status === 'offline' ? `${displayName} is Offline` : 'Stream Connection Interrupted'}
@@ -603,19 +590,21 @@ export function HlsVideoPlayer({
               <div className="flex flex-wrap items-center justify-center gap-2.5">
                 <button
                   type="button"
+                  data-testid="offline-back-btn"
                   onClick={onBack}
-                  className="tv-focusable inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#7C5CFF] hover:bg-[#6D4AEF] text-sm font-medium text-white whitespace-nowrap"
+                  className="tv-focusable inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#7C5CFF] hover:bg-[#6D4AEF] text-sm font-medium text-white whitespace-nowrap shadow-lg transition-colors"
                 >
                   <ArrowLeft className="w-4 h-4" aria-hidden="true" />
                   Back to Browse
                 </button>
                 <button
                   type="button"
+                  data-testid="offline-reload-btn"
                   onClick={() => setReloadNonce((n) => n + 1)}
-                  className="tv-focusable inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-sm font-medium text-white whitespace-nowrap"
+                  className="tv-focusable inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-sm font-medium text-white whitespace-nowrap shadow-lg transition-colors"
                 >
                   <RefreshCw className="w-4 h-4" aria-hidden="true" />
-                  Retry HLS
+                  Try reloading
                 </button>
               </div>
             </div>

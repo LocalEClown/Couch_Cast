@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  applyVolumeStep,
   assignGamepadBinding,
   formatGamepadButtonLabel,
+  formatKeyPromptVisual,
   getDefaultGamepadBindings,
   sanitizeGamepadBindings,
 } from './gamepadBindings.ts';
@@ -19,6 +21,9 @@ test('sanitizeGamepadBindings validates valid indices, mappingProfile, preserves
     },
     enableRightStickScroll: false,
     mappingProfile: 'linux-hid',
+    showKeyPrompts: false,
+    keyPromptStyle: 'playstation',
+    keyPromptColored: false,
   });
 
   assert.equal(clean.buttons.bumperLeft, 6);
@@ -29,9 +34,17 @@ test('sanitizeGamepadBindings validates valid indices, mappingProfile, preserves
   assert.equal(clean.buttons.back, 1);
   assert.equal(clean.enableRightStickScroll, false);
   assert.equal(clean.mappingProfile, 'linux-hid');
+  assert.equal(clean.showKeyPrompts, false);
+  assert.equal(clean.keyPromptStyle, 'playstation');
+  assert.equal(clean.keyPromptColored, false);
 
   const fallback = sanitizeGamepadBindings({ mappingProfile: 'bogus-layout' });
   assert.equal(fallback.mappingProfile, 'auto');
+  assert.equal(fallback.showKeyPrompts, true);
+  assert.equal(fallback.keyPromptStyle, 'xbox');
+  assert.equal(fallback.keyPromptColored, true);
+  assert.equal(fallback.buttons.volumeDown, 6);
+  assert.equal(fallback.buttons.volumeUp, 7);
 });
 
 test('assignGamepadBinding deduplicates conflicting button assignments cleanly', () => {
@@ -42,4 +55,35 @@ test('assignGamepadBinding deduplicates conflicting button assignments cleanly',
   assert.equal(updated.buttons.bumperLeft, null);
   assert.equal(formatGamepadButtonLabel(4), 'LB / L1');
   assert.equal(formatGamepadButtonLabel(null), 'Unassigned');
+});
+
+test('formatKeyPromptVisual formats universal, xbox, playstation, and switch prompts with colored and monochrome options', () => {
+  const xboxY = formatKeyPromptVisual(3, 'xbox', true);
+  assert.equal(xboxY?.label, 'Y');
+  assert.equal(xboxY?.shape, 'circle');
+  assert.ok(xboxY?.colorClass.includes('amber'));
+
+  const psTriangle = formatKeyPromptVisual(3, 'playstation', true);
+  assert.equal(psTriangle?.label, '△');
+
+  const switchX = formatKeyPromptVisual(3, 'switch', true);
+  assert.equal(switchX?.label, 'X');
+
+  const universalNorth = formatKeyPromptVisual(3, 'universal', false);
+  assert.equal(universalNorth?.label, '▲');
+  assert.ok(universalNorth?.colorClass.includes('border-white/30'));
+});
+
+test('applyVolumeStep raises and lowers volume by configured step and unmutes when raising from mute', () => {
+  const up = applyVolumeStep(50, false, 1, 10);
+  assert.equal(up.volume, 60);
+  assert.equal(up.isMuted, false);
+
+  const downToZero = applyVolumeStep(5, false, -1, 10);
+  assert.equal(downToZero.volume, 0);
+  assert.equal(downToZero.isMuted, true);
+
+  const unmuteUp = applyVolumeStep(40, true, 1, 5);
+  assert.equal(unmuteUp.volume, 5);
+  assert.equal(unmuteUp.isMuted, false);
 });

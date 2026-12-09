@@ -28,6 +28,9 @@ import {
   SIDEBAR_ROW_HEIGHT_PX,
 } from '../utils/sidebarLayout';
 
+import type { GamepadBindingsConfig } from '../utils/gamepadBindings';
+import { KeyPromptBadge } from './KeyPromptBadge';
+
 interface ChannelSidebarProps {
   pinnedChannels: StreamChannel[];
   followedLiveChannels: StreamChannel[];
@@ -35,6 +38,7 @@ interface ChannelSidebarProps {
   pinnedLogins: string[];
   followedLogins: string[];
   sidebarSettings: SidebarSettings;
+  gamepadBindings?: GamepadBindingsConfig | null;
   pinLimitNotice: string | null;
   embeddedInPlayer?: boolean;
   drawerOpen?: boolean;
@@ -102,6 +106,7 @@ export function ChannelSidebar({
   pinnedLogins,
   followedLogins,
   sidebarSettings,
+  gamepadBindings,
   pinLimitNotice,
   embeddedInPlayer = false,
   drawerOpen = true,
@@ -345,7 +350,7 @@ export function ChannelSidebar({
     keyPrefix: string,
     roleNoun: string
   ) => (
-    <ul className="flex flex-row lg:flex-col items-center gap-1 flex-wrap lg:flex-nowrap justify-center py-0.5">
+    <ul className="flex flex-row lg:flex-col items-center gap-1 flex-wrap lg:flex-nowrap justify-center py-0.5 pl-2">
       {channels.map((channel) => {
         const isLive = channel.isLive !== false;
         const isHighlighted = activePreviewChannel?.login === channel.login;
@@ -403,10 +408,24 @@ export function ChannelSidebar({
           isMinimized ? 'px-1.5 justify-center' : 'px-2.5 justify-between gap-1.5'
         }`}
       >
-        {!isMinimized && (
-          <span className="px-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400 truncate">
-            Channels
-          </span>
+        {!isMinimized ? (
+          <div className="flex items-center gap-1.5 min-w-0 px-1">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 truncate">
+              Channels
+            </span>
+            <KeyPromptBadge
+              action="actionX"
+              bindings={gamepadBindings}
+              testId="sidebar-key-prompt-x"
+            />
+          </div>
+        ) : (
+          <KeyPromptBadge
+            action="actionX"
+            bindings={gamepadBindings}
+            testId="sidebar-key-prompt-x"
+            className="mr-1"
+          />
         )}
 
         <div className="flex items-center gap-1 shrink-0">

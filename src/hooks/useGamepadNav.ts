@@ -38,10 +38,13 @@ const DISCRETE_ACTIONS: ReadonlyArray<GamepadBindableAction> = [
   'bumperRight',
   'menu',
   'playPause',
-  'volumeUp',
-  'volumeDown',
   'toggleChatLayout',
   'toggleQuality',
+];
+
+const REPEATABLE_BUTTON_ACTIONS: ReadonlyArray<GamepadBindableAction> = [
+  'volumeUp',
+  'volumeDown',
 ];
 
 function serializeLiveInput(snapshot: GamepadLiveInputSnapshot): string {
@@ -147,7 +150,7 @@ export function useGamepadNav({
 
     const triggerDirectional = (
       key: string,
-      action: SpatialDirection,
+      action: GamepadAction,
       pressed: boolean,
       now: number
     ) => {
@@ -232,6 +235,9 @@ export function useGamepadNav({
               for (const act of DISCRETE_ACTIONS) {
                 prevPressed.add(`btn-${act}`);
               }
+              for (const act of REPEATABLE_BUTTON_ACTIONS) {
+                prevPressed.add(`btn-${act}`);
+              }
               // If user navigated onto a wizard control button (Skip, Back, Clear, Save, Cancel),
               // pressing Confirm / A activates that button instead of assigning it as a keybind.
               const confirmBindIdx = bindingsRef.current.buttons.confirm ?? 0;
@@ -302,6 +308,9 @@ export function useGamepadNav({
 
         for (const action of DISCRETE_ACTIONS) {
           triggerDiscrete(`btn-${action}`, action, aggregated.buttons[action]);
+        }
+        for (const action of REPEATABLE_BUTTON_ACTIONS) {
+          triggerDirectional(`btn-${action}`, action, aggregated.buttons[action], now);
         }
 
         // Optional button-bound smooth scrolling (e.g. if user binds Scroll Up / Down to buttons)

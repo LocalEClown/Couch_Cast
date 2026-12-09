@@ -14,7 +14,6 @@ import {
   Pin,
   RotateCcw,
   Send,
-  SlidersHorizontal,
   Smile,
   Sparkles,
   Star,
@@ -230,8 +229,11 @@ export function ChatOverlay({
   const [editSubMode, setEditSubMode] = useState<'move' | 'resize'>('move');
   const [renderedTopEvent, setRenderedTopEvent] = useState<ChatTopEvent | null>(topEvent);
 
-  const hasTopBannerRef = useRef(Boolean(topEvent));
-  hasTopBannerRef.current = Boolean(topEvent);
+  const hasTopBannerAction = Boolean(
+    topEvent && (topEvent.kind === 'poll' || topEvent.kind === 'prediction')
+  );
+  const hasTopBannerRef = useRef(hasTopBannerAction);
+  hasTopBannerRef.current = hasTopBannerAction;
 
   const currentChannelSubEmotes = useMemo(
     () => buildChannelSubEmotes(channelName, channelDisplayName),
@@ -1210,32 +1212,36 @@ export function ChatOverlay({
                       0
                     )
                   : 0;
+                const showBannerActionBtn =
+                  renderedTopEvent.kind === 'poll' || renderedTopEvent.kind === 'prediction';
                 const actionButtonTitle =
                   renderedTopEvent.kind === 'poll'
                     ? 'Open Poll Menu'
-                    : renderedTopEvent.kind === 'prediction'
-                      ? 'Open Prediction Menu'
-                      : 'Open Chat Notification Menu';
+                    : 'Open Prediction Menu';
                 return (
                   <div className="px-2.5 py-1.5 border-b border-white/10 bg-[#0A0D13]/65">
                     <div
                       key={renderedTopEvent.id}
                       data-testid="chat-event-banner"
                       data-event-kind={renderedTopEvent.kind}
-                      className={`relative overflow-visible rounded-xl border bg-gradient-to-br from-[#1A2132]/96 via-[#141926]/96 to-[#0E121C]/98 ml-2 pr-2.5 py-2 pl-6 shadow-[0_10px_28px_rgba(0,0,0,0.48)] backdrop-blur-md cc-chat-banner-in ${style.cardBorder}`}
+                      className={`relative overflow-visible rounded-xl border bg-gradient-to-br from-[#1A2132]/96 via-[#141926]/96 to-[#0E121C]/98 ${
+                        showBannerActionBtn ? 'ml-2 pl-6' : 'pl-3.5'
+                      } pr-2.5 py-2 shadow-[0_10px_28px_rgba(0,0,0,0.48)] backdrop-blur-md cc-chat-banner-in ${style.cardBorder}`}
                     >
-                      {/* Half-in / half-out left action button to open Poll / Prediction / Chat Menu */}
-                      <button
-                        ref={bannerActionBtnRef}
-                        type="button"
-                        data-testid="chat-event-action-btn"
-                        onClick={() => onOpenNotificationMenu?.({ event: renderedTopEvent })}
-                        aria-label={actionButtonTitle}
-                        title={actionButtonTitle}
-                        className="tv-focusable absolute -left-[17px] top-1/2 -mt-[17px] z-30 w-[34px] h-[34px] rounded-full border border-[#7C5CFF]/75 bg-[#161D2E] hover:bg-[#7C5CFF] text-white shadow-[0_6px_18px_rgba(0,0,0,0.65)] flex items-center justify-center transition-colors"
-                      >
-                        <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />
-                      </button>
+                      {/* Half-in / half-out left action button ONLY when the notification is a Poll or Prediction */}
+                      {showBannerActionBtn && (
+                        <button
+                          ref={bannerActionBtnRef}
+                          type="button"
+                          data-testid="chat-event-action-btn"
+                          onClick={() => onOpenNotificationMenu?.({ event: renderedTopEvent })}
+                          aria-label={actionButtonTitle}
+                          title={actionButtonTitle}
+                          className="tv-focusable absolute -left-[17px] top-1/2 -mt-[17px] z-30 w-[34px] h-[34px] rounded-full border border-[#7C5CFF]/75 bg-[#161D2E] hover:bg-[#7C5CFF] text-white shadow-[0_6px_18px_rgba(0,0,0,0.65)] flex items-center justify-center transition-colors"
+                        >
+                          <EventIcon className="w-4 h-4" aria-hidden="true" />
+                        </button>
+                      )}
 
                       {/* Inner clipped decoration layer so card glow/sheen stays rounded while button straddles left edge */}
                       <div
@@ -1471,7 +1477,9 @@ export function ChatOverlay({
                       </div>
                     )}
 
-                    {onOpenNotificationMenu && (
+                    {onOpenNotificationMenu && (() => {
+                      const EventIcon = isPred ? Coins : BarChart3;
+                      return (
                       <button
                         type="button"
                         data-testid="inchat-event-open-btn"
@@ -1480,10 +1488,11 @@ export function ChatOverlay({
                         }
                         className="tv-focusable w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/[0.07] hover:bg-[#7C5CFF] text-[11px] font-semibold text-slate-100 transition-colors"
                       >
-                        <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
+                        <EventIcon className="w-3.5 h-3.5" aria-hidden="true" />
                         {isPred ? 'Open Prediction Menu' : 'Open Poll Menu'}
                       </button>
-                    )}
+                      );
+                    })()}
                   </div>
                 );
               }
@@ -1524,14 +1533,15 @@ export function ChatOverlay({
                   {/* Reply context quote */}
                   {msg.replyTo && (
                     <div
+                      data-testid="chat-reply-quote"
+                      title={`@${msg.replyTo.username}: ${msg.replyTo.messageBody}`}
                       className={`flex items-center gap-1 text-[11px] leading-snug mb-0.5 truncate ${
                         msg.isMention ? 'text-red-200' : 'text-slate-400'
                       }`}
                     >
                       <CornerDownRight className="w-3 h-3 shrink-0" aria-hidden="true" />
                       <span className="truncate">
-                        Replying to <span className="font-semibold">@{msg.replyTo.username}</span>
-                        {msg.replyTo.messageBody ? `: ${msg.replyTo.messageBody}` : ''}
+                        Re: {msg.replyTo.messageBody || `@${msg.replyTo.username}`}
                       </span>
                     </div>
                   )}

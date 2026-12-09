@@ -4,10 +4,12 @@ import {
   Heart,
   Maximize2,
   MessageSquare,
+  Minus,
   Move,
   PanelLeft,
   Pause,
   Play,
+  Plus,
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
@@ -31,10 +33,14 @@ import {
   MIN_OVERLAY_WIDTH_PCT,
 } from '../utils/chatOverlayGeometry';
 import {
+  clampPipScale,
   DEFAULT_PIP_POSITION,
+  DEFAULT_PIP_SCALE,
   pipPixelsToRatio,
   resolvePipBounds,
+  resolvePipSidebarInsetPx,
   stepPipPositionByDirection,
+  stepPipScale,
   type PipPosition,
 } from '../utils/pipGeometry';
 import {
@@ -54,6 +60,7 @@ import {
   MAX_STREAM_OFFSET_PCT,
   MIN_STREAM_OFFSET_PCT,
 } from '../utils/localAccountStorage';
+import type { GamepadBindingsConfig } from '../utils/gamepadBindings';
 import { formatViewerCount } from '../utils/bttvParser';
 import { logOperationError } from '../utils/errorLogger';
 import { useTwitchChat } from '../hooks/useTwitchChat';
@@ -61,6 +68,7 @@ import { ChannelSidebar } from './ChannelSidebar';
 import { ChatNotificationMenu, type NotificationMenuTarget } from './ChatNotificationMenu';
 import { ChatOverlay, type ChatOverlayControls } from './ChatOverlay';
 import { HlsVideoPlayer } from './HlsVideoPlayer';
+import { KeyPromptBadge } from './KeyPromptBadge';
 
 export interface PlayerRemoteControls {
   handleBack: () => void;
@@ -92,9 +100,11 @@ interface PlayerViewProps {
   pinnedLogins: string[];
   followedLogins: string[];
   sidebarSettings: SidebarSettings;
+  gamepadBindings?: GamepadBindingsConfig | null;
   pinLimitNotice: string | null;
   isMuted?: boolean;
   volume?: number;
+  volumeShortcutNonce?: number;
   pipPosition?: PipPosition | null;
   onMuteChange?: (muted: boolean) => void;
   onVolumeChange?: (volume: number) => void;
@@ -176,9 +186,11 @@ export function PlayerView({
   pinnedLogins,
   followedLogins,
   sidebarSettings,
+  gamepadBindings = null,
   pinLimitNotice,
   isMuted: controlledMuted,
   volume: controlledVolume,
+  volumeShortcutNonce = 0,
   pipPosition = null,
   onMuteChange,
   onVolumeChange,
@@ -249,6 +261,20 @@ export function PlayerView({
   );
   const [showOsd, setShowOsd] = useState(true);
   const [osdActivityNonce, setOsdActivityNonce] = useState(0);
+  const [showVolumeHud, setShowVolumeHud] = useState(false);
+  const volumeHudMountRef = useRef(false);
+
+  useEffect(() => {
+    if (!volumeHudMountRef.current) {
+      volumeHudMountRef.current = true;
+      return undefined;
+    }
+    setShowVolumeHud(true);
+    const timer = window.setTimeout(() => {
+      setShowVolumeHud(false);
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [volume, isMuted, volumeShortcutNonce]);
 
   // All OSD icon popovers & left channels drawer default to closed
   const [showChannelsSidebar, setShowChannelsSidebar] = useState(false);
@@ -262,6 +288,9 @@ export function PlayerView({
   const [isChatLayoutEditing, setIsChatLayoutEditing] = useState(false);
   const [isDraggingPip, setIsDraggingPip] = useState(false);
   const [isPipMoveMode, setIsPipMoveMode] = useState(false);
+  const [pipEditSubMode, setPipEditSubMode] = useState<'move' | 'resize'>('move');
+  const pipEditSubModeRef = useRef<'move' | 'resize'>('move');
+  pipEditSubModeRef.current = pipEditSubMode;
   const [viewportSize, setViewportSize] = useState(() => ({
     width: typeof window !== 'undefined' ? window.innerWidth : 1280,
     height: typeof window !== 'undefined' ? window.innerHeight : 720,
@@ -408,7 +437,7 @@ export function PlayerView({
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Continuous hold-arrow-to-move PiP loop: moves smoothly while arrow/D-Pad button is held and stops immediately on release
+  // Continuous hold-arrow-to-move or hold-arrow-to-resize PiP loop: glides smoothly while arrow/D-Pad button is held and stops immediately on release
   useEffect(() => {
     if (!isPip || !isPipMoveMode) return undefined;
 
@@ -419,6 +448,18 @@ export function PlayerView({
 
     const isArrowDir = (key: string): key is ArrowDir =>
       key === 'ArrowUp' || key === 'ArrowDown' || key === 'ArrowLeft' || key === 'ArrowRight';
+
+    const applyArrowStep = (
+      pos: PipPosition | null | undefined,
+      dir: ArrowDir,
+      stepAmount: number
+    ): PipPosition => {
+      if (pipEditSubModeRef.current === 'resize') {
+        const delta = dir === 'ArrowRight' || dir === 'ArrowUp' ? stepAmount : -stepAmount;
+        return stepPipScale(pos, delta);
+      }
+      return stepPipPositionByDirection(pos, dir, stepAmount);
+    };
 
     const tick = (now: number) => {
       if (heldDirs.size === 0) {
@@ -432,7 +473,7 @@ export function PlayerView({
 
       let nextPos = pipPositionRef.current;
       for (const dir of heldDirs) {
-        nextPos = stepPipPositionByDirection(nextPos, dir, stepRatio);
+        nextPos = applyArrowStep(nextPos, dir, stepRatio);
       }
       pipPositionRef.current = nextPos;
       onChangePipPositionRef.current?.(nextPos);
@@ -460,12 +501,33 @@ export function PlayerView({
         e.stopPropagation();
         if (!heldDirs.has(e.key)) {
           heldDirs.add(e.key);
-          // Immediate responsive initial movement on button down, followed by smooth continuous glide while held
-          const initialPos = stepPipPositionByDirection(pipPositionRef.current, e.key, 0.025);
+          const initialPos = applyArrowStep(pipPositionRef.current, e.key, 0.03);
           pipPositionRef.current = initialPos;
           onChangePipPositionRef.current?.(initialPos);
           startLoopIfNeeded();
         }
+        return;
+      }
+      if (e.key === '+' || e.key === '=' || e.key === ']') {
+        e.preventDefault();
+        e.stopPropagation();
+        const nextPos = stepPipScale(pipPositionRef.current, 0.08);
+        pipPositionRef.current = nextPos;
+        onChangePipPositionRef.current?.(nextPos);
+        return;
+      }
+      if (e.key === '-' || e.key === '_' || e.key === '[') {
+        e.preventDefault();
+        e.stopPropagation();
+        const nextPos = stepPipScale(pipPositionRef.current, -0.08);
+        pipPositionRef.current = nextPos;
+        onChangePipPositionRef.current?.(nextPos);
+        return;
+      }
+      if (e.key === 'r' || e.key === 'R') {
+        e.preventDefault();
+        e.stopPropagation();
+        setPipEditSubMode((prev) => (prev === 'move' ? 'resize' : 'move'));
         return;
       }
       if (
@@ -479,6 +541,7 @@ export function PlayerView({
         heldDirs.clear();
         stopLoopIfEmpty();
         setIsPipMoveMode(false);
+        setPipEditSubMode('move');
       }
     };
 
@@ -499,11 +562,7 @@ export function PlayerView({
     const onGamepadPipNudge = (e: Event) => {
       const detail = (e as CustomEvent<{ direction?: string }>).detail;
       if (detail?.direction && isArrowDir(detail.direction)) {
-        const nextPos = stepPipPositionByDirection(
-          pipPositionRef.current,
-          detail.direction,
-          0.045
-        );
+        const nextPos = applyArrowStep(pipPositionRef.current, detail.direction, 0.05);
         pipPositionRef.current = nextPos;
         onChangePipPositionRef.current?.(nextPos);
       }
@@ -1027,19 +1086,23 @@ export function PlayerView({
   };
 
   const activeVod = vod ?? null;
+  const pipLeftInsetPx = resolvePipSidebarInsetPx(sidebarSettings, viewportSize.width);
   const pipBounds = isPip
     ? resolvePipBounds({
         viewportWidth: viewportSize.width,
         viewportHeight: viewportSize.height,
         position: pipPosition,
+        leftInsetPx: pipLeftInsetPx,
       })
     : null;
+  const currentPipScale = clampPipScale(pipPosition?.scale ?? DEFAULT_PIP_SCALE);
   const isCustomPipPos =
     Boolean(pipPosition) &&
     (Math.abs((pipPosition?.xRatio ?? DEFAULT_PIP_POSITION.xRatio) - DEFAULT_PIP_POSITION.xRatio) >
       0.015 ||
       Math.abs((pipPosition?.yRatio ?? DEFAULT_PIP_POSITION.yRatio) - DEFAULT_PIP_POSITION.yRatio) >
-        0.015);
+        0.015 ||
+      Math.abs(currentPipScale - DEFAULT_PIP_SCALE) > 0.02);
 
   const startPipDrag = (e: React.PointerEvent<HTMLElement>) => {
     if (!isPip || e.button !== 0 || !pipBounds) return;
@@ -1047,6 +1110,7 @@ export function PlayerView({
     const startY = e.clientY;
     const startLeft = pipBounds.left;
     const startTop = pipBounds.top;
+    const startScale = pipBounds.scale;
     let moved = false;
 
     const onPointerMove = (moveEvent: PointerEvent) => {
@@ -1058,14 +1122,16 @@ export function PlayerView({
         setIsDraggingPip(true);
       }
       if (moved) {
-        onChangePipPositionRef.current?.(
-          pipPixelsToRatio({
-            leftPx: startLeft + dx,
-            topPx: startTop + dy,
-            viewportWidth: window.innerWidth,
-            viewportHeight: window.innerHeight,
-          })
-        );
+        const nextPos = pipPixelsToRatio({
+          leftPx: startLeft + dx,
+          topPx: startTop + dy,
+          viewportWidth: window.innerWidth,
+          viewportHeight: window.innerHeight,
+          leftInsetPx: resolvePipSidebarInsetPx(sidebarSettings, window.innerWidth),
+          scale: startScale,
+        });
+        pipPositionRef.current = nextPos;
+        onChangePipPositionRef.current?.(nextPos);
       }
     };
 
@@ -1079,6 +1145,39 @@ export function PlayerView({
           didDragPipRef.current = false;
         }, 120);
       }
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+  };
+
+  const startPipResizeDrag = (e: React.PointerEvent<HTMLElement>) => {
+    if (!isPip || e.button !== 0 || !pipBounds) return;
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startScale = pipBounds.scale;
+    const baseWidth = pipBounds.width / startScale;
+
+    setIsDraggingPip(true);
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX;
+      const nextScale = clampPipScale(startScale + dx / Math.max(240, baseWidth));
+      const base = pipPositionRef.current ?? DEFAULT_PIP_POSITION;
+      const nextPos: PipPosition = {
+        xRatio: base.xRatio,
+        yRatio: base.yRatio,
+        scale: nextScale,
+      };
+      pipPositionRef.current = nextPos;
+      onChangePipPositionRef.current?.(nextPos);
+    };
+
+    const onPointerUp = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+      setIsDraggingPip(false);
     };
 
     window.addEventListener('pointermove', onPointerMove);
@@ -1111,6 +1210,7 @@ export function PlayerView({
       data-osd-visible={!isPip && showOsd ? 'true' : 'false'}
       data-live-sync-count={String(liveSyncNonce)}
       data-pip-move-mode={isPip && isPipMoveMode ? 'true' : undefined}
+      data-pip-scale={isPip && pipBounds ? String(pipBounds.scale) : undefined}
       style={
         isPip && pipBounds
           ? {
@@ -1121,10 +1221,8 @@ export function PlayerView({
             }
           : undefined
       }
-      className={`fixed z-40 flex overflow-clip select-none ${
-        isDraggingPip || isPipMoveMode
-          ? 'transition-none ring-2 ring-[#7C5CFF]'
-          : 'transition-[width,height,left,top,border-radius,box-shadow] duration-300 ease-out'
+      className={`fixed z-40 flex overflow-clip select-none transition-[width,height,left,top,border-radius,box-shadow] duration-200 ease-out ${
+        isDraggingPip || isPipMoveMode ? 'ring-2 ring-[#7C5CFF]' : ''
       } ${
         isPip
           ? `flex-col rounded-xl bg-[#111620] border shadow-[0_20px_50px_rgba(0,0,0,0.75)] ${
@@ -1166,6 +1264,79 @@ export function PlayerView({
           onResolutionDetected={setDetectedRes}
         />
 
+        {/* Bottom Volume Slider HUD when volume/mute changes via shortcut */}
+        {showVolumeHud && !(!isPip && showOsd && showVolumeSlider) && (() => {
+          const effectiveVol = isMuted ? 0 : Math.max(0, Math.min(100, Math.round(volume)));
+          const isZero = isMuted || effectiveVol === 0;
+          return (
+            <div
+              role="status"
+              aria-live="polite"
+              aria-label={isZero ? 'Volume muted' : `Volume ${effectiveVol}%`}
+              data-testid="player-volume-hud"
+              data-volume-value={String(effectiveVol)}
+              className={`pointer-events-none absolute z-40 transition-all duration-200 ${
+                isPip
+                  ? 'bottom-2 left-2 right-2 rounded-lg bg-[#11151E]/95 border border-white/15 backdrop-blur-md px-2.5 py-2 shadow-2xl'
+                  : `${showOsd ? 'bottom-24' : 'bottom-8'} left-6 w-72 sm:w-80 rounded-xl bg-[#11151E]/95 border border-white/15 backdrop-blur-md px-4 py-3.5 shadow-2xl`
+              }`}
+            >
+              {!isPip && (
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-semibold tracking-wide text-slate-200">
+                    Audio Volume
+                  </span>
+                  <span className="font-mono tabular-nums text-xs font-semibold text-white">
+                    {isZero ? 'Muted' : `${effectiveVol}%`}
+                  </span>
+                </div>
+              )}
+              <div className={`flex items-center ${isPip ? 'gap-2' : 'gap-3'}`}>
+                <span
+                  className={`inline-flex items-center justify-center rounded-lg border shrink-0 ${
+                    isPip ? 'w-6 h-6' : 'w-8 h-8'
+                  } ${
+                    isZero
+                      ? 'bg-rose-500/15 border-rose-500/35 text-rose-400'
+                      : 'bg-white/10 border-white/15 text-[#A78BFA]'
+                  }`}
+                >
+                  {isZero ? (
+                    <VolumeX className={isPip ? 'w-3.5 h-3.5' : 'w-4 h-4'} aria-hidden="true" />
+                  ) : (
+                    <Volume2 className={isPip ? 'w-3.5 h-3.5' : 'w-4 h-4'} aria-hidden="true" />
+                  )}
+                </span>
+
+                <div
+                  data-testid="player-volume-hud-slider"
+                  className="relative flex-1 h-2 rounded-full bg-white/15 overflow-visible"
+                >
+                  <div
+                    className={`h-full rounded-full transition-[width] duration-150 ease-out ${
+                      isZero ? 'bg-rose-500/70' : 'bg-[#7C5CFF]'
+                    }`}
+                    style={{ width: `${effectiveVol}%` }}
+                  />
+                  <span
+                    aria-hidden="true"
+                    className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 rounded-full border-2 border-[#11151E] shadow-md transition-[left] duration-150 ease-out ${
+                      isPip ? 'w-3 h-3' : 'w-3.5 h-3.5'
+                    } ${isZero ? 'bg-rose-300' : 'bg-white'}`}
+                    style={{ left: `${effectiveVol}%` }}
+                  />
+                </div>
+
+                {isPip && (
+                  <span className="font-mono tabular-nums text-[11px] font-semibold text-slate-200 w-9 text-right shrink-0">
+                    {isZero ? 'Mute' : `${effectiveVol}%`}
+                  </span>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
         {isPip && (
           <>
             <div
@@ -1186,10 +1357,70 @@ export function PlayerView({
               className="pointer-events-none absolute inset-x-0 top-0 h-14 z-20 bg-gradient-to-b from-black/75 via-black/25 to-transparent"
             />
 
+            {/* Top-left Controller Key Prompt (Y button by default) indicating the button to focus/select PiP */}
+            <div className="pointer-events-none absolute top-2.5 left-2.5 z-30 flex items-center gap-1.5">
+              <KeyPromptBadge
+                action="actionY"
+                bindings={gamepadBindings}
+                size="sm"
+                testId="pip-key-prompt-y"
+              />
+            </div>
+
             <div
               data-testid="pip-top-controls"
-              className="absolute top-2 right-2 z-30 flex items-center gap-1.5 [transform:translateZ(0)]"
+              className="absolute top-2 right-2 z-30 flex items-center gap-1 [transform:translateZ(0)]"
             >
+              {isPipMoveMode && (
+                <>
+                  <button
+                    type="button"
+                    data-testid="pip-edit-submode-toggle"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPipEditSubMode((prev) => (prev === 'move' ? 'resize' : 'move'));
+                    }}
+                    aria-label={`Switch PiP arrow mode (currently ${pipEditSubMode})`}
+                    title="Toggle Arrows between Move and Resize"
+                    className="tv-focusable inline-flex items-center px-2 h-8 rounded-full bg-black/85 hover:bg-[#7C5CFF] border border-white/25 text-[11px] font-semibold text-white shadow-lg transition-colors"
+                  >
+                    {pipEditSubMode === 'move' ? 'Arrows: Move' : 'Arrows: Resize'}
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="pip-resize-smaller-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const nextPos = stepPipScale(pipPositionRef.current, -0.12);
+                      pipPositionRef.current = nextPos;
+                      onChangePipPosition?.(nextPos);
+                    }}
+                    aria-label="Make mini player smaller"
+                    title="Make mini player smaller (-)"
+                    className="tv-focusable inline-flex items-center justify-center w-8 h-8 rounded-full bg-black/85 hover:bg-[#7C5CFF] border border-white/25 text-white shadow-lg transition-colors"
+                  >
+                    <Minus className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="pip-resize-larger-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const nextPos = stepPipScale(pipPositionRef.current, 0.12);
+                      pipPositionRef.current = nextPos;
+                      onChangePipPosition?.(nextPos);
+                    }}
+                    aria-label="Make mini player larger"
+                    title="Make mini player larger (+)"
+                    className="tv-focusable inline-flex items-center justify-center w-8 h-8 rounded-full bg-black/85 hover:bg-[#7C5CFF] border border-white/25 text-white shadow-lg transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </>
+              )}
+
               {isCustomPipPos && onChangePipPosition && (
                 <button
                   type="button"
@@ -1198,9 +1429,10 @@ export function PlayerView({
                     e.stopPropagation();
                     onChangePipPosition(null);
                     setIsPipMoveMode(false);
+                    setPipEditSubMode('move');
                   }}
-                  aria-label="Reset mini player to bottom-left"
-                  title="Reset to bottom-left"
+                  aria-label="Reset mini player position and size"
+                  title="Reset to bottom-left default size"
                   className="tv-focusable inline-flex items-center justify-center w-8 h-8 rounded-full bg-black/80 hover:bg-white/20 border border-white/25 text-white shadow-lg transition-colors"
                 >
                   <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1214,11 +1446,15 @@ export function PlayerView({
                 onClick={(e) => {
                   e.stopPropagation();
                   if (didDragPipRef.current) return;
-                  setIsPipMoveMode((prev) => !prev);
+                  setIsPipMoveMode((prev) => {
+                    const next = !prev;
+                    if (!next) setPipEditSubMode('move');
+                    return next;
+                  });
                 }}
                 aria-pressed={isPipMoveMode}
-                aria-label="Move mini player position"
-                title="Click and hold Arrow keys / D-Pad to move mini player"
+                aria-label="Move or resize mini player"
+                title="Move or resize mini player"
                 className={`tv-focusable inline-flex items-center justify-center w-8 h-8 rounded-full border shadow-lg transition-colors ${
                   isPipMoveMode || isDraggingPip
                     ? 'bg-[#7C5CFF] border-[#C4B5FD] text-white'
@@ -1256,6 +1492,17 @@ export function PlayerView({
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
+
+            {isPipMoveMode && (
+              <div
+                data-testid="pip-resize-handle"
+                onPointerDown={startPipResizeDrag}
+                title="Drag to resize mini player"
+                className="absolute bottom-1.5 right-1.5 z-30 w-5 h-5 rounded-md bg-[#7C5CFF] border border-white/40 cursor-nwse-resize flex items-center justify-center shadow-lg"
+              >
+                <span className="w-2 h-2 border-r-2 border-b-2 border-white" />
+              </div>
+            )}
           </>
         )}
 
@@ -1414,6 +1661,7 @@ export function PlayerView({
                 pinnedLogins={pinnedLogins}
                 followedLogins={followedLogins}
                 sidebarSettings={sidebarSettings}
+                gamepadBindings={gamepadBindings}
                 pinLimitNotice={pinLimitNotice}
                 embeddedInPlayer
                 drawerOpen={showChannelsSidebar}
@@ -1436,8 +1684,8 @@ export function PlayerView({
           </div>
         )}
 
-        {/* Translucent Overlay Chat (when mode === 'overlay' and playing live) */}
-        {!isPip && !activeVod && chatSettings.mode === 'overlay' && (
+        {/* Translucent Overlay Chat (when mode === 'overlay') */}
+        {!isPip && chatSettings.mode === 'overlay' && (
           <ChatOverlay
             channelName={channel.login}
             channelDisplayName={channel.displayName}
@@ -1508,7 +1756,7 @@ export function PlayerView({
                 type="range"
                 min={0}
                 max={100}
-                step={5}
+                step={1}
                 value={isMuted ? 0 : volume}
                 onChange={(e) => {
                   const next = Number(e.target.value);
@@ -2113,7 +2361,7 @@ export function PlayerView({
             <div className="text-xs font-semibold text-white truncate">{channel.displayName}</div>
             <div className="text-[11px] text-slate-400 truncate">
               {isPipMoveMode
-                ? 'Hold Arrows / D-Pad to move · Release to stop'
+                ? `${pipEditSubMode === 'resize' ? 'Hold Arrows to resize' : 'Hold Arrows to move'} · +/- to resize (${Math.round(currentPipScale * 100)}%)`
                 : activeVod
                   ? `VOD · ${activeVod.title}`
                   : channel.category}
@@ -2156,7 +2404,6 @@ export function PlayerView({
 
       {/* Docked / Fullscreen Docked Side Chat Panel */}
       {!isPip &&
-        !activeVod &&
         (chatSettings.mode === 'docked' || chatSettings.mode === 'fullscreen-docked') && (
           <ChatOverlay
             channelName={channel.login}

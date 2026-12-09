@@ -395,21 +395,38 @@ function scrollElementIntoSafeView(el: HTMLElement): void {
       ? stickyRect.bottom
       : 0;
 
-  // Never scroll when focusing an element already inside the sticky chrome itself
-  if (stickyEl && stickyEl.contains(el)) return;
+  // When focusing an element inside the top sticky header chrome, scroll window back to the very top
+  if (stickyEl && stickyEl.contains(el)) {
+    if (window.scrollY > 0) {
+      smoothSlideWindowScrollBy(-window.scrollY);
+    }
+    return;
+  }
 
   const targetRect = el.getBoundingClientRect();
+  const docTop = targetRect.top + window.scrollY;
+
+  // When focusing a top-row card or featured banner near the top of <main>, scroll all the way to 0 so the full preview & heading are visible
+  if (window.scrollY > 0 && docTop <= 360) {
+    smoothSlideWindowScrollBy(-window.scrollY);
+    return;
+  }
+
   const deltaY = computeSafeScrollDelta({
     targetTop: targetRect.top,
     targetBottom: targetRect.bottom,
     viewportHeight: window.innerHeight,
     stickyTopBottom: stickyBottom,
-    topPadding: 16,
+    topPadding: 20,
     bottomPadding: 24,
   });
 
   if (deltaY !== 0) {
-    smoothSlideWindowScrollBy(deltaY);
+    if (deltaY < 0 && window.scrollY + deltaY <= 180) {
+      smoothSlideWindowScrollBy(-window.scrollY);
+    } else {
+      smoothSlideWindowScrollBy(deltaY);
+    }
   }
 }
 
@@ -1357,13 +1374,23 @@ export function useSpatialNavigation({
           return;
         }
 
-        if (e.key === 'AudioVolumeUp' || e.key === 'VolumeUp') {
+        if (
+          e.key === 'AudioVolumeUp' ||
+          e.key === 'VolumeUp' ||
+          e.key === '+' ||
+          e.key === '='
+        ) {
           e.preventDefault();
           handlersRef.current.onVolumeStep?.(1);
           return;
         }
 
-        if (e.key === 'AudioVolumeDown' || e.key === 'VolumeDown') {
+        if (
+          e.key === 'AudioVolumeDown' ||
+          e.key === 'VolumeDown' ||
+          e.key === '-' ||
+          e.key === '_'
+        ) {
           e.preventDefault();
           handlersRef.current.onVolumeStep?.(-1);
           return;

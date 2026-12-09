@@ -26,22 +26,22 @@ const CALLOUT_BOX_COORDS: Record<
   ControllerCalloutId,
   { x: number; y: number; width: number; height: number }
 > = {
-  lt: { x: 8, y: 84, width: 216, height: 52 },
-  lb: { x: 8, y: 162, width: 216, height: 52 },
-  leftStick: { x: 8, y: 250, width: 216, height: 52 },
-  dpad: { x: 8, y: 346, width: 216, height: 52 },
+  lt: { x: 4, y: 74, width: 240, height: 60 },
+  lb: { x: 4, y: 152, width: 240, height: 60 },
+  leftStick: { x: 4, y: 240, width: 240, height: 60 },
+  dpad: { x: 4, y: 336, width: 240, height: 60 },
 
-  view: { x: 234, y: 8, width: 160, height: 48 },
-  guide: { x: 400, y: 8, width: 160, height: 48 },
-  menu: { x: 566, y: 8, width: 160, height: 48 },
+  view: { x: 224, y: 4, width: 168, height: 56 },
+  guide: { x: 396, y: 4, width: 168, height: 56 },
+  menu: { x: 568, y: 4, width: 168, height: 56 },
 
-  rt: { x: 736, y: 74, width: 216, height: 52 },
-  rb: { x: 736, y: 136, width: 216, height: 52 },
-  y: { x: 736, y: 198, width: 216, height: 52 },
-  b: { x: 736, y: 260, width: 216, height: 52 },
-  x: { x: 736, y: 322, width: 216, height: 52 },
-  a: { x: 736, y: 384, width: 216, height: 52 },
-  rightStick: { x: 736, y: 446, width: 216, height: 52 },
+  rt: { x: 716, y: 66, width: 240, height: 56 },
+  rb: { x: 716, y: 128, width: 240, height: 56 },
+  y: { x: 716, y: 190, width: 240, height: 56 },
+  b: { x: 716, y: 252, width: 240, height: 56 },
+  x: { x: 716, y: 314, width: 240, height: 56 },
+  a: { x: 716, y: 376, width: 240, height: 56 },
+  rightStick: { x: 716, y: 438, width: 240, height: 56 },
 };
 
 function buildPolylinePoints(c: ControllerCalloutDescriptor): string {
@@ -133,25 +133,22 @@ export function ControllerLayoutDiagram({
   return (
     <div
       data-testid="controller-layout-diagram"
-      className="rounded-xl bg-[#0D121B] border border-white/8 overflow-hidden"
+      className="rounded-xl bg-[#0D121B] border border-white/10 overflow-hidden shadow-lg"
     >
       {/* Diagram Header Strip */}
-      <div className="px-5 py-3 border-b border-white/8 flex flex-wrap items-center justify-between gap-3 bg-[#111620]">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <div className="px-4 py-3 border-b border-white/8 flex flex-wrap items-center justify-between gap-2 bg-[#111620]">
+        <div className="flex items-center gap-2 min-w-0">
           <span
-            className={`w-2 h-2 rounded-full shrink-0 ${
+            className={`w-2.5 h-2.5 rounded-full shrink-0 ${
               connectedGamepad ? 'bg-emerald-400' : 'bg-slate-600'
             }`}
             aria-hidden="true"
           />
-          <span className="text-xs font-semibold text-slate-200">
+          <span className="text-sm font-semibold text-white">
             Interactive Controller Map
           </span>
-          <span className="text-slate-600" aria-hidden="true">
-            ·
-          </span>
-          <span className="text-xs text-slate-400 truncate">
-            Click any callout to rebind, or press buttons on your controller to test live
+          <span className="text-xs text-slate-400 hidden sm:inline">
+            · Click any callout to rebind
           </span>
         </div>
 
@@ -165,34 +162,34 @@ export function ControllerLayoutDiagram({
               Active: {livePressedSummary}
             </span>
           ) : (
-            <span className="text-slate-500">
-              {connectedGamepad ? 'Idle · Waiting for input' : 'Connect controller for live test'}
+            <span className="text-slate-400">
+              {connectedGamepad ? 'Ready · Press buttons to test' : 'Connect controller for live test'}
             </span>
           )}
         </div>
       </div>
 
       {/* Steam-style Interactive Vector Controller & Leader-Line Diagram */}
-      <div className="px-3 py-4 sm:px-5 sm:py-5 bg-[radial-gradient(circle_at_50%_48%,rgba(124,92,255,0.11),transparent_62%)]">
+      <div className="p-3 sm:p-4 bg-[radial-gradient(circle_at_50%_48%,rgba(124,92,255,0.14),transparent_65%)]">
         <svg
-          viewBox="0 0 960 520"
+          viewBox="0 0 960 508"
           role="img"
-          aria-label="Steam-style controller layout showing button mappings and live button presses"
+          aria-label="Interactive controller layout showing button mappings and live button presses"
           className="w-full h-auto select-none overflow-visible"
         >
           <defs>
             <linearGradient id="cc-shell-grad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#232B3E" />
-              <stop offset="55%" stopColor="#171D2B" />
-              <stop offset="100%" stopColor="#111622" />
+              <stop offset="0%" stopColor="#263046" />
+              <stop offset="55%" stopColor="#192030" />
+              <stop offset="100%" stopColor="#121724" />
             </linearGradient>
             <linearGradient id="cc-grip-grad" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#1B2232" />
               <stop offset="100%" stopColor="#101520" />
             </linearGradient>
             <radialGradient id="cc-stick-cap" cx="45%" cy="35%" r="65%">
-              <stop offset="0%" stopColor="#353F56" />
-              <stop offset="70%" stopColor="#1D2434" />
+              <stop offset="0%" stopColor="#3B4660" />
+              <stop offset="70%" stopColor="#1F2738" />
               <stop offset="100%" stopColor="#131823" />
             </radialGradient>
             <filter id="cc-press-glow" x="-30%" y="-30%" width="160%" height="160%">
@@ -204,7 +201,7 @@ export function ControllerLayoutDiagram({
             </filter>
           </defs>
 
-          {/* 1. Steam-Style Callout Leader Lines (rendered under callout anchors) */}
+          {/* 1. Steam-Style Callout Leader Lines */}
           <g aria-hidden="true">
             {callouts.map((c) => {
               const lit = c.isPressed || c.isHighlighted || hoveredCalloutId === c.id;
@@ -215,12 +212,12 @@ export function ControllerLayoutDiagram({
                     fill="none"
                     stroke={
                       c.isPressed
-                        ? '#A78BFA'
+                        ? '#C4B5FD'
                         : lit
                           ? '#7C5CFF'
-                          : 'rgba(148, 163, 184, 0.34)'
+                          : 'rgba(148, 163, 184, 0.42)'
                     }
-                    strokeWidth={c.isPressed ? 2.6 : lit ? 2 : 1.35}
+                    strokeWidth={c.isPressed ? 2.8 : lit ? 2.2 : 1.5}
                     strokeDasharray={c.boundAction || c.buttonIndex === null ? undefined : '4 3'}
                     strokeLinejoin="round"
                     strokeLinecap="round"
@@ -228,8 +225,8 @@ export function ControllerLayoutDiagram({
                   <circle
                     cx={c.anchorX}
                     cy={c.anchorY}
-                    r={c.isPressed ? 4.5 : lit ? 3.5 : 2.5}
-                    fill={c.isPressed ? '#DDD6FE' : lit ? '#7C5CFF' : '#64748B'}
+                    r={c.isPressed ? 5 : lit ? 4 : 3}
+                    fill={c.isPressed ? '#DDD6FE' : lit ? '#7C5CFF' : '#94A3B8'}
                   />
                 </g>
               );
@@ -241,16 +238,16 @@ export function ControllerLayoutDiagram({
             <path
               d="M 314 128 C 316 102, 330 88, 368 88 L 380 128 Z"
               fill={isPressed('lt') || ltFill > 0.2 ? '#7C5CFF' : '#1E2638'}
-              stroke={isActive('lt') ? '#A78BFA' : 'rgba(255,255,255,0.18)'}
-              strokeWidth={isActive('lt') ? 2.2 : 1.4}
+              stroke={isActive('lt') ? '#A78BFA' : 'rgba(255,255,255,0.24)'}
+              strokeWidth={isActive('lt') ? 2.4 : 1.6}
               filter={isPressed('lt') ? 'url(#cc-press-glow)' : undefined}
             />
             <text
               x="346"
-              y="112"
+              y="113"
               textAnchor="middle"
-              fill={isPressed('lt') ? '#FFFFFF' : '#94A3B8'}
-              fontSize="11"
+              fill={isPressed('lt') ? '#FFFFFF' : '#CBD5E1'}
+              fontSize="12"
               fontWeight="700"
               fontFamily="JetBrains Mono, monospace"
             >
@@ -262,16 +259,16 @@ export function ControllerLayoutDiagram({
             <path
               d="M 646 128 C 644 102, 630 88, 592 88 L 580 128 Z"
               fill={isPressed('rt') || rtFill > 0.2 ? '#7C5CFF' : '#1E2638'}
-              stroke={isActive('rt') ? '#A78BFA' : 'rgba(255,255,255,0.18)'}
-              strokeWidth={isActive('rt') ? 2.2 : 1.4}
+              stroke={isActive('rt') ? '#A78BFA' : 'rgba(255,255,255,0.24)'}
+              strokeWidth={isActive('rt') ? 2.4 : 1.6}
               filter={isPressed('rt') ? 'url(#cc-press-glow)' : undefined}
             />
             <text
               x="614"
-              y="112"
+              y="113"
               textAnchor="middle"
-              fill={isPressed('rt') ? '#FFFFFF' : '#94A3B8'}
-              fontSize="11"
+              fill={isPressed('rt') ? '#FFFFFF' : '#CBD5E1'}
+              fontSize="12"
               fontWeight="700"
               fontFamily="JetBrains Mono, monospace"
             >
@@ -284,16 +281,16 @@ export function ControllerLayoutDiagram({
             <path
               d="M 294 166 C 296 138, 326 126, 392 128 L 398 156 L 296 172 Z"
               fill={isPressed('lb') ? '#7C5CFF' : isActive('lb') ? '#312A5A' : '#252E42'}
-              stroke={isActive('lb') ? '#A78BFA' : 'rgba(255,255,255,0.2)'}
-              strokeWidth={isActive('lb') ? 2.2 : 1.4}
+              stroke={isActive('lb') ? '#A78BFA' : 'rgba(255,255,255,0.24)'}
+              strokeWidth={isActive('lb') ? 2.4 : 1.6}
               filter={isPressed('lb') ? 'url(#cc-press-glow)' : undefined}
             />
             <text
               x="344"
-              y="151"
+              y="152"
               textAnchor="middle"
-              fill={isPressed('lb') ? '#FFFFFF' : '#CBD5E1'}
-              fontSize="11"
+              fill={isPressed('lb') ? '#FFFFFF' : '#E2E8F0'}
+              fontSize="12"
               fontWeight="700"
               fontFamily="JetBrains Mono, monospace"
             >
@@ -305,16 +302,16 @@ export function ControllerLayoutDiagram({
             <path
               d="M 666 166 C 664 138, 634 126, 568 128 L 562 156 L 664 172 Z"
               fill={isPressed('rb') ? '#7C5CFF' : isActive('rb') ? '#312A5A' : '#252E42'}
-              stroke={isActive('rb') ? '#A78BFA' : 'rgba(255,255,255,0.2)'}
-              strokeWidth={isActive('rb') ? 2.2 : 1.4}
+              stroke={isActive('rb') ? '#A78BFA' : 'rgba(255,255,255,0.24)'}
+              strokeWidth={isActive('rb') ? 2.4 : 1.6}
               filter={isPressed('rb') ? 'url(#cc-press-glow)' : undefined}
             />
             <text
               x="616"
-              y="151"
+              y="152"
               textAnchor="middle"
-              fill={isPressed('rb') ? '#FFFFFF' : '#CBD5E1'}
-              fontSize="11"
+              fill={isPressed('rb') ? '#FFFFFF' : '#E2E8F0'}
+              fontSize="12"
               fontWeight="700"
               fontFamily="JetBrains Mono, monospace"
             >
@@ -339,28 +336,28 @@ export function ControllerLayoutDiagram({
               C 294 176, 334 154, 386 146 Z
             "
             fill="url(#cc-shell-grad)"
-            stroke="rgba(255,255,255,0.16)"
-            strokeWidth="2"
+            stroke="rgba(255,255,255,0.22)"
+            strokeWidth="2.2"
           />
 
           {/* Grip seam contours */}
           <path
             d="M 304 260 C 296 312, 290 364, 304 416"
             fill="none"
-            stroke="rgba(255,255,255,0.06)"
+            stroke="rgba(255,255,255,0.08)"
             strokeWidth="1.5"
           />
           <path
             d="M 656 260 C 664 312, 670 364, 656 416"
             fill="none"
-            stroke="rgba(255,255,255,0.06)"
+            stroke="rgba(255,255,255,0.08)"
             strokeWidth="1.5"
           />
           <path
             d="M 382 334 Q 480 344 578 334"
             fill="none"
-            stroke="rgba(255,255,255,0.07)"
-            strokeWidth="1.2"
+            stroke="rgba(255,255,255,0.09)"
+            strokeWidth="1.3"
           />
 
           {/* 5. Center Guide, View & Menu Buttons */}
@@ -370,13 +367,13 @@ export function ControllerLayoutDiagram({
               cy="186"
               r="18"
               fill={isPressed('guide') ? '#7C5CFF' : isActive('guide') ? '#312A5A' : '#121722'}
-              stroke={isActive('guide') ? '#C4B5FD' : 'rgba(255,255,255,0.22)'}
-              strokeWidth={isActive('guide') ? 2.4 : 1.5}
+              stroke={isActive('guide') ? '#C4B5FD' : 'rgba(255,255,255,0.26)'}
+              strokeWidth={isActive('guide') ? 2.4 : 1.6}
               filter={isPressed('guide') ? 'url(#cc-press-glow)' : undefined}
             />
             <path
               d="M 472 179 L 488 193 M 488 179 L 472 193"
-              stroke={isPressed('guide') ? '#FFFFFF' : '#94A3B8'}
+              stroke={isPressed('guide') ? '#FFFFFF' : '#CBD5E1'}
               strokeWidth="2.4"
               strokeLinecap="round"
             />
@@ -386,10 +383,10 @@ export function ControllerLayoutDiagram({
             <circle
               cx="438"
               cy="222"
-              r="10.5"
+              r="11"
               fill={isPressed('view') ? '#7C5CFF' : isActive('view') ? '#312A5A' : '#121722'}
-              stroke={isActive('view') ? '#C4B5FD' : 'rgba(255,255,255,0.22)'}
-              strokeWidth={isActive('view') ? 2.2 : 1.4}
+              stroke={isActive('view') ? '#C4B5FD' : 'rgba(255,255,255,0.26)'}
+              strokeWidth={isActive('view') ? 2.2 : 1.5}
               filter={isPressed('view') ? 'url(#cc-press-glow)' : undefined}
             />
             <rect
@@ -399,8 +396,8 @@ export function ControllerLayoutDiagram({
               height="5"
               rx="1"
               fill="none"
-              stroke={isPressed('view') ? '#FFFFFF' : '#94A3B8'}
-              strokeWidth="1.1"
+              stroke={isPressed('view') ? '#FFFFFF' : '#CBD5E1'}
+              strokeWidth="1.2"
             />
             <rect
               x="437"
@@ -409,8 +406,8 @@ export function ControllerLayoutDiagram({
               height="5"
               rx="1"
               fill="#121722"
-              stroke={isPressed('view') ? '#FFFFFF' : '#94A3B8'}
-              strokeWidth="1.1"
+              stroke={isPressed('view') ? '#FFFFFF' : '#CBD5E1'}
+              strokeWidth="1.2"
             />
           </g>
 
@@ -418,26 +415,26 @@ export function ControllerLayoutDiagram({
             <circle
               cx="522"
               cy="222"
-              r="10.5"
+              r="11"
               fill={isPressed('menu') ? '#7C5CFF' : isActive('menu') ? '#312A5A' : '#121722'}
-              stroke={isActive('menu') ? '#C4B5FD' : 'rgba(255,255,255,0.22)'}
-              strokeWidth={isActive('menu') ? 2.2 : 1.4}
+              stroke={isActive('menu') ? '#C4B5FD' : 'rgba(255,255,255,0.26)'}
+              strokeWidth={isActive('menu') ? 2.2 : 1.5}
               filter={isPressed('menu') ? 'url(#cc-press-glow)' : undefined}
             />
-            <line x1="517" y1="218.5" x2="527" y2="218.5" stroke={isPressed('menu') ? '#FFFFFF' : '#94A3B8'} strokeWidth="1.4" strokeLinecap="round" />
-            <line x1="517" y1="222" x2="527" y2="222" stroke={isPressed('menu') ? '#FFFFFF' : '#94A3B8'} strokeWidth="1.4" strokeLinecap="round" />
-            <line x1="517" y1="225.5" x2="527" y2="225.5" stroke={isPressed('menu') ? '#FFFFFF' : '#94A3B8'} strokeWidth="1.4" strokeLinecap="round" />
+            <line x1="517" y1="218.5" x2="527" y2="218.5" stroke={isPressed('menu') ? '#FFFFFF' : '#CBD5E1'} strokeWidth="1.5" strokeLinecap="round" />
+            <line x1="517" y1="222" x2="527" y2="222" stroke={isPressed('menu') ? '#FFFFFF' : '#CBD5E1'} strokeWidth="1.5" strokeLinecap="round" />
+            <line x1="517" y1="225.5" x2="527" y2="225.5" stroke={isPressed('menu') ? '#FFFFFF' : '#CBD5E1'} strokeWidth="1.5" strokeLinecap="round" />
           </g>
 
-          {/* 6. Left Analog Stick (live XY travel + L3 press highlight) */}
+          {/* 6. Left Analog Stick */}
           <g data-testid="diagram-btn-leftStick">
             <circle
               cx="356"
               cy="224"
               r="31"
               fill="#0E131D"
-              stroke={isActive('leftStick') ? '#7C5CFF' : 'rgba(255,255,255,0.12)'}
-              strokeWidth={isActive('leftStick') ? 2.2 : 1.4}
+              stroke={isActive('leftStick') ? '#7C5CFF' : 'rgba(255,255,255,0.16)'}
+              strokeWidth={isActive('leftStick') ? 2.2 : 1.5}
             />
             <g transform={`translate(${lxOffset}, ${lyOffset})`}>
               <circle
@@ -450,9 +447,9 @@ export function ControllerLayoutDiagram({
                     ? '#C4B5FD'
                     : isActive('leftStick')
                       ? '#7C5CFF'
-                      : 'rgba(255,255,255,0.22)'
+                      : 'rgba(255,255,255,0.26)'
                 }
-                strokeWidth={isPressed('leftStick') ? 2.8 : 1.6}
+                strokeWidth={isPressed('leftStick') ? 2.8 : 1.8}
                 filter={isPressed('leftStick') ? 'url(#cc-press-glow)' : undefined}
               />
               <circle
@@ -460,31 +457,29 @@ export function ControllerLayoutDiagram({
                 cy="224"
                 r="13"
                 fill="none"
-                stroke={isPressed('leftStick') ? '#A78BFA' : 'rgba(255,255,255,0.09)'}
+                stroke={isPressed('leftStick') ? '#A78BFA' : 'rgba(255,255,255,0.12)'}
                 strokeWidth="1.3"
               />
             </g>
           </g>
 
-          {/* 7. 4-Way Sculpted D-Pad (with per-direction live glow) */}
+          {/* 7. 4-Way Sculpted D-Pad */}
           <g data-testid="diagram-btn-dpad">
             <circle
               cx="410"
               cy="306"
               r="32"
               fill="#0E131D"
-              stroke={isActive('dpad') ? '#7C5CFF' : 'rgba(255,255,255,0.12)'}
-              strokeWidth={isActive('dpad') ? 2.2 : 1.2}
+              stroke={isActive('dpad') ? '#7C5CFF' : 'rgba(255,255,255,0.16)'}
+              strokeWidth={isActive('dpad') ? 2.2 : 1.4}
             />
-            {/* Cross Base */}
             <path
               d="M 400 280 L 420 280 L 420 296 L 436 296 L 436 316 L 420 316 L 420 332 L 400 332 L 400 316 L 384 316 L 384 296 L 400 296 Z"
               fill="#232B3D"
-              stroke="rgba(255,255,255,0.18)"
-              strokeWidth="1.3"
+              stroke="rgba(255,255,255,0.22)"
+              strokeWidth="1.4"
               strokeLinejoin="round"
             />
-            {/* Up Arm */}
             <rect
               x="402"
               y="282"
@@ -494,7 +489,6 @@ export function ControllerLayoutDiagram({
               fill={dpadUp ? '#7C5CFF' : 'transparent'}
               filter={dpadUp ? 'url(#cc-press-glow)' : undefined}
             />
-            {/* Down Arm */}
             <rect
               x="402"
               y="314"
@@ -504,7 +498,6 @@ export function ControllerLayoutDiagram({
               fill={dpadDown ? '#7C5CFF' : 'transparent'}
               filter={dpadDown ? 'url(#cc-press-glow)' : undefined}
             />
-            {/* Left Arm */}
             <rect
               x="386"
               y="298"
@@ -514,7 +507,6 @@ export function ControllerLayoutDiagram({
               fill={dpadLeft ? '#7C5CFF' : 'transparent'}
               filter={dpadLeft ? 'url(#cc-press-glow)' : undefined}
             />
-            {/* Right Arm */}
             <rect
               x="418"
               y="298"
@@ -527,15 +519,15 @@ export function ControllerLayoutDiagram({
             <circle cx="410" cy="306" r="4.5" fill="#171D2B" />
           </g>
 
-          {/* 8. Right Analog Stick (live XY travel + R3 press highlight) */}
+          {/* 8. Right Analog Stick */}
           <g data-testid="diagram-btn-rightStick">
             <circle
               cx="550"
               cy="306"
               r="31"
               fill="#0E131D"
-              stroke={isActive('rightStick') ? '#7C5CFF' : 'rgba(255,255,255,0.12)'}
-              strokeWidth={isActive('rightStick') ? 2.2 : 1.4}
+              stroke={isActive('rightStick') ? '#7C5CFF' : 'rgba(255,255,255,0.16)'}
+              strokeWidth={isActive('rightStick') ? 2.2 : 1.5}
             />
             <g transform={`translate(${rxOffset}, ${ryOffset})`}>
               <circle
@@ -548,9 +540,9 @@ export function ControllerLayoutDiagram({
                     ? '#C4B5FD'
                     : isActive('rightStick')
                       ? '#7C5CFF'
-                      : 'rgba(255,255,255,0.22)'
+                      : 'rgba(255,255,255,0.26)'
                 }
-                strokeWidth={isPressed('rightStick') ? 2.8 : 1.6}
+                strokeWidth={isPressed('rightStick') ? 2.8 : 1.8}
                 filter={isPressed('rightStick') ? 'url(#cc-press-glow)' : undefined}
               />
               <circle
@@ -558,7 +550,7 @@ export function ControllerLayoutDiagram({
                 cy="306"
                 r="13"
                 fill="none"
-                stroke={isPressed('rightStick') ? '#A78BFA' : 'rgba(255,255,255,0.09)'}
+                stroke={isPressed('rightStick') ? '#A78BFA' : 'rgba(255,255,255,0.12)'}
                 strokeWidth="1.3"
               />
             </g>
@@ -581,11 +573,11 @@ export function ControllerLayoutDiagram({
                 <circle
                   cx={btn.cx}
                   cy={btn.cy}
-                  r="14.5"
+                  r="15"
                   fill={pressed ? '#7C5CFF' : active ? '#2A234E' : '#121722'}
                   stroke={pressed ? '#DDD6FE' : active ? '#A78BFA' : accent}
-                  strokeOpacity={pressed || active ? 1 : 0.72}
-                  strokeWidth={pressed || active ? 2.4 : 1.8}
+                  strokeOpacity={pressed || active ? 1 : 0.85}
+                  strokeWidth={pressed || active ? 2.6 : 2}
                   filter={pressed ? 'url(#cc-press-glow)' : undefined}
                 />
                 <text
@@ -593,7 +585,7 @@ export function ControllerLayoutDiagram({
                   y={btn.cy + 4.5}
                   textAnchor="middle"
                   fill={pressed ? '#FFFFFF' : accent}
-                  fontSize="12.5"
+                  fontSize="13.5"
                   fontWeight="700"
                   fontFamily="Outfit, sans-serif"
                 >
@@ -603,7 +595,7 @@ export function ControllerLayoutDiagram({
             );
           })}
 
-          {/* 10. Interactive Steam-Style Callout Cards (exact pixel lock with leader lines) */}
+          {/* 10. High-Legibility Interactive Callout Cards */}
           {callouts.map((callout) => {
             const box = CALLOUT_BOX_COORDS[callout.id];
             const clickable = Boolean(callout.boundAction && onSelectCallout);
@@ -640,36 +632,36 @@ export function ControllerLayoutDiagram({
                   aria-label={`${callout.hardwareLabel}: ${callout.actionLabel}${
                     callout.isPressed ? ' (currently pressed)' : ''
                   }`}
-                  className={`tv-focusable w-full h-full px-2.5 py-1 rounded-lg border flex flex-col justify-center transition-colors ${
+                  className={`tv-focusable w-full h-full px-3 py-1.5 rounded-lg border flex flex-col justify-center transition-colors ${
                     isTop ? 'items-center text-center' : isRight ? 'items-start text-left' : 'items-end text-right'
                   } ${
                     callout.isPressed
                       ? 'bg-[#7C5CFF] border-[#DDD6FE] text-white shadow-lg'
                       : callout.isCapturing
-                        ? 'bg-[#7C5CFF]/28 border-[#7C5CFF] text-white'
+                        ? 'bg-[#7C5CFF]/30 border-[#7C5CFF] text-white'
                         : lit
-                          ? 'bg-[#1D2235] border-[#7C5CFF]/80 text-white'
-                          : 'bg-[#121723]/95 border-white/10 text-slate-200 hover:border-white/25 hover:bg-[#171E2E]'
+                          ? 'bg-[#1D2235] border-[#7C5CFF] text-white'
+                          : 'bg-[#121723]/95 border-white/15 text-slate-100 hover:border-white/30 hover:bg-[#171E2E]'
                   } ${clickable ? 'cursor-pointer' : 'cursor-default'}`}
                 >
                   <span
-                    className={`w-full truncate font-mono text-[10px] font-semibold uppercase tracking-wider leading-tight ${
+                    className={`w-full truncate font-mono text-[13px] font-bold uppercase tracking-wider leading-tight ${
                       callout.isPressed
-                        ? 'text-white/90'
+                        ? 'text-white'
                         : lit
                           ? 'text-[#C4B5FD]'
-                          : 'text-slate-400'
+                          : 'text-[#A78BFA]'
                     }`}
                   >
                     {callout.hardwareLabel}
                   </span>
                   <span
-                    className={`w-full truncate text-xs font-medium leading-tight mt-0.5 ${
+                    className={`w-full truncate text-[15px] font-semibold leading-tight mt-0.5 ${
                       callout.isPressed
-                        ? 'text-white font-semibold'
+                        ? 'text-white'
                         : callout.boundAction || callout.buttonIndex === null
-                          ? 'text-slate-100'
-                          : 'text-slate-500'
+                          ? 'text-white'
+                          : 'text-slate-400'
                     }`}
                   >
                     {callout.isCapturing ? 'Press any button...' : callout.actionLabel}

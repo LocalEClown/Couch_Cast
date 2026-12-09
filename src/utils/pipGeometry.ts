@@ -1,149 +1,214 @@
-import type { SpatialDirection } from './spatialNav';
-
 export interface PipPosition {
-  /** Normalized horizontal travel fraction: 0 = left edge, 1 = right edge */
+  /** Normalized horizontal position across available safe viewport travel [0 = left, 1 = right] */
   xRatio: number;
-  /** Normalized vertical travel fraction: 0 = top edge, 1 = bottom edge */
+  /** Normalized vertical position across available safe viewport travel [0 = top, 1 = bottom] */
   yRatio: number;
+  /** Optional size scale multiplier for the mini-player [0.7 .. 1.65], default 1 */
+  scale?: number;
 }
 
-export interface PipBounds {
-  width: number;
-  height: number;
-  left: number;
-  top: number;
-  maxLeft: number;
-  maxTop: number;
+export interface PipSidebarLayoutState {
+  showSidebar: boolean;
+  minimized?: boolean;
+  widthPx: number;
 }
 
-export const PIP_EDGE_MARGIN_PX = 20;
+export const DEFAULT_PIP_SCALE = 1;
+export const MIN_PIP_SCALE = 0.7;
+export const MAX_PIP_SCALE = 1.65;
 
+/** Default PiP placement: bottom-left corner */
 export const DEFAULT_PIP_POSITION: PipPosition = {
   xRatio: 0,
   yRatio: 1,
+  scale: DEFAULT_PIP_SCALE,
 };
 
-export function clamp01(value: unknown, fallback = 0): number {
-  const num = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(num)) return fallback;
-  return Math.max(0, Math.min(1, num));
+export const PIP_EDGE_MARGIN_PX = 20;
+const PIP_FOOTER_HEIGHT_PX = 48;
+export const PIP_MINIMIZED_SIDEBAR_WIDTH_PX = 76;
+
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(1, value));
+}
+
+export function clampPipScale(scale: number | undefined | null): number {
+  if (typeof scale !== 'number' || !Number.isFinite(scale)) {
+    return DEFAULT_PIP_SCALE;
+  }
+  return Math.round(Math.max(MIN_PIP_SCALE, Math.min(MAX_PIP_SCALE, scale)) * 100) / 100;
+}
+
+export function resolvePipSidebarInsetPx(
+  sidebar: PipSidebarLayoutState | null | undefined,
+  viewportWidth: number
+): number {
+  if (!sidebar || !sidebar.showSidebar || viewportWidth < 1024) {
+    return 0;
+  }
+  if (sidebar.minimized) {
+    return PIP_MINIMIZED_SIDEBAR_WIDTH_PX;
+  }
+  const width = Number(sidebar.widthPx);
+  return Number.isFinite(width) && width > 0 ? Math.round(width) : 280;
 }
 
 export function sanitizePipPosition(raw: unknown): PipPosition | null {
   if (!raw || typeof raw !== 'object') return null;
-  const rec = raw as Partial<PipPosition>;
-  if (
-    typeof rec.xRatio !== 'number' ||
-    !Number.isFinite(rec.xRatio) ||
-    typeof rec.yRatio !== 'number' ||
-    !Number.isFinite(rec.yRatio)
-  ) {
-    return null;
-  }
-  return {
-    xRatio: clamp01(rec.xRatio, 0),
-    yRatio: clamp01(rec.yRatio, 1),
-  };
+  const candidate = raw as Record<string, unknown>;
+  const x = Number(candidate.xRatio);
+  const y = Number(candidate.yRatio);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const rawScale = candidate.scale !== undefined ? Number(candidate.scale) : undefined;
+  const scale =
+    rawScale !== undefined && Number.isFinite(rawScale) ? clampPipScale(rawScale) : undefined;
+  return scale !== undefined && scale !== DEFAULT_PIP_SCALE
+    ? {
+        xRatio: clamp01(x),
+        yRatio: clamp01(y),
+        scale,
+      }
+    : {
+        xRatio: clamp01(x),
+        yRatio: clamp01(y),
+      };
 }
 
-export function getPipDimensionsForViewport(viewportWidth: number): {
+export function computePipDimensions(
+  viewportWidth: number,
+  scale = DEFAULT_PIP_SCALE,
+  leftInsetPx = 0
+): {
   width: number;
   height: number;
+  scale: number;
 } {
-  const isSmUp = viewportWidth >= 640;
-  const baseWidth = isSmUp ? 376 : 336;
-  const baseHeight = isSmUp ? 268 : 244;
-  const maxAllowedWidth = Math.max(220, viewportWidth - PIP_EDGE_MARGIN_PX * 2);
-  const width = Math.min(baseWidth, maxAllowedWidth);
+  const safeVw = Math.max(320, viewportWidth);
+  const baseWidth = safeVw >= 640 ? 360 : Math.min(340, Math.max(240, safeVw - 32));
+  const clampedScale = clampPipScale(scale);
+  const maxAllowedWidth = Math.max(
+    240,
+    safeVw - Math.max(0, leftInsetPx) - PIP_EDGE_MARGIN_PX * 2
+  );
+  const width = Math.min(
+    maxAllowedWidth,
+    Math.max(220, Math.round(baseWidth * clampedScale))
+  );
+  const videoHeight = Math.round((width * 9) / 16);
   return {
     width,
-    height: baseHeight,
+    height: videoHeight + PIP_FOOTER_HEIGHT_PX,
+    scale: clampedScale,
   };
 }
 
-/**
- * Resolves clamped pixel coordinates for the mini player PiP window.
- * Defaults cleanly to bottom-left (`xRatio = 0`, `yRatio = 1`).
- */
 export function resolvePipBounds(params: {
   viewportWidth: number;
   viewportHeight: number;
-  position: PipPosition | null | undefined;
-}): PipBounds {
-  const vw = Math.max(320, params.viewportWidth);
-  const vh = Math.max(280, params.viewportHeight);
-  const { width, height } = getPipDimensionsForViewport(vw);
-  const minLeft = PIP_EDGE_MARGIN_PX;
-  const minTop = PIP_EDGE_MARGIN_PX;
-  const maxLeft = Math.max(minLeft, vw - width - PIP_EDGE_MARGIN_PX);
-  const maxTop = Math.max(minTop, vh - height - PIP_EDGE_MARGIN_PX);
-
+  position?: PipPosition | null;
+  leftInsetPx?: number;
+}): {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  scale: number;
+} {
   const pos = params.position ?? DEFAULT_PIP_POSITION;
-  const xRatio = clamp01(pos.xRatio, DEFAULT_PIP_POSITION.xRatio);
-  const yRatio = clamp01(pos.yRatio, DEFAULT_PIP_POSITION.yRatio);
+  const leftInsetPx = Math.max(0, Math.round(params.leftInsetPx ?? 0));
+  const dims = computePipDimensions(params.viewportWidth, pos.scale, leftInsetPx);
 
-  const left = Math.round(minLeft + (maxLeft - minLeft) * xRatio);
-  const top = Math.round(minTop + (maxTop - minTop) * yRatio);
+  const minLeft = leftInsetPx + PIP_EDGE_MARGIN_PX;
+  const maxLeft = Math.max(
+    minLeft,
+    params.viewportWidth - dims.width - PIP_EDGE_MARGIN_PX
+  );
+  const minTop = PIP_EDGE_MARGIN_PX;
+  const maxTop = Math.max(
+    minTop,
+    params.viewportHeight - dims.height - PIP_EDGE_MARGIN_PX
+  );
+
+  const left = Math.round(minLeft + clamp01(pos.xRatio) * (maxLeft - minLeft));
+  const top = Math.round(minTop + clamp01(pos.yRatio) * (maxTop - minTop));
 
   return {
-    width,
-    height,
     left,
     top,
-    maxLeft,
-    maxTop,
+    width: dims.width,
+    height: dims.height,
+    scale: dims.scale,
   };
 }
 
-/**
- * Converts pointer-dragged pixel coordinates back into normalized clamped viewport ratios.
- */
 export function pipPixelsToRatio(params: {
   leftPx: number;
   topPx: number;
   viewportWidth: number;
   viewportHeight: number;
+  scale?: number;
+  leftInsetPx?: number;
 }): PipPosition {
-  const vw = Math.max(320, params.viewportWidth);
-  const vh = Math.max(280, params.viewportHeight);
-  const { width, height } = getPipDimensionsForViewport(vw);
-  const minLeft = PIP_EDGE_MARGIN_PX;
+  const leftInsetPx = Math.max(0, Math.round(params.leftInsetPx ?? 0));
+  const dims = computePipDimensions(params.viewportWidth, params.scale, leftInsetPx);
+  const minLeft = leftInsetPx + PIP_EDGE_MARGIN_PX;
+  const maxLeft = Math.max(
+    minLeft,
+    params.viewportWidth - dims.width - PIP_EDGE_MARGIN_PX
+  );
   const minTop = PIP_EDGE_MARGIN_PX;
-  const maxLeft = Math.max(minLeft, vw - width - PIP_EDGE_MARGIN_PX);
-  const maxTop = Math.max(minTop, vh - height - PIP_EDGE_MARGIN_PX);
+  const maxTop = Math.max(
+    minTop,
+    params.viewportHeight - dims.height - PIP_EDGE_MARGIN_PX
+  );
 
-  const travelX = maxLeft - minLeft;
-  const travelY = maxTop - minTop;
+  const spanX = maxLeft - minLeft;
+  const spanY = maxTop - minTop;
 
-  const clampedLeft = Math.max(minLeft, Math.min(maxLeft, params.leftPx));
-  const clampedTop = Math.max(minTop, Math.min(maxTop, params.topPx));
+  const xRatio = spanX > 0 ? clamp01((params.leftPx - minLeft) / spanX) : 0;
+  const yRatio = spanY > 0 ? clamp01((params.topPx - minTop) / spanY) : 1;
+  const scale = clampPipScale(params.scale);
 
-  return {
-    xRatio: travelX > 0 ? clamp01((clampedLeft - minLeft) / travelX, 0) : 0,
-    yRatio: travelY > 0 ? clamp01((clampedTop - minTop) / travelY, 1) : 1,
-  };
+  return scale !== DEFAULT_PIP_SCALE ? { xRatio, yRatio, scale } : { xRatio, yRatio };
 }
 
 export function stepPipPositionByDirection(
   current: PipPosition | null | undefined,
-  direction: SpatialDirection,
-  step = 0.12
+  direction: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight',
+  stepRatio = 0.08
 ): PipPosition {
   const base = current ?? DEFAULT_PIP_POSITION;
-  let { xRatio, yRatio } = base;
-  switch (direction) {
-    case 'ArrowLeft':
-      xRatio = clamp01(xRatio - step, 0);
-      break;
-    case 'ArrowRight':
-      xRatio = clamp01(xRatio + step, 0);
-      break;
-    case 'ArrowUp':
-      yRatio = clamp01(yRatio - step, 1);
-      break;
-    case 'ArrowDown':
-      yRatio = clamp01(yRatio + step, 1);
-      break;
-  }
-  return { xRatio, yRatio };
+  let x = base.xRatio;
+  let y = base.yRatio;
+
+  if (direction === 'ArrowLeft') x -= stepRatio;
+  else if (direction === 'ArrowRight') x += stepRatio;
+  else if (direction === 'ArrowUp') y -= stepRatio;
+  else if (direction === 'ArrowDown') y += stepRatio;
+
+  const scale = clampPipScale(base.scale);
+  return scale !== DEFAULT_PIP_SCALE
+    ? {
+        xRatio: clamp01(x),
+        yRatio: clamp01(y),
+        scale,
+      }
+    : {
+        xRatio: clamp01(x),
+        yRatio: clamp01(y),
+      };
+}
+
+export function stepPipScale(
+  current: PipPosition | null | undefined,
+  deltaScale: number
+): PipPosition {
+  const base = current ?? DEFAULT_PIP_POSITION;
+  const nextScale = clampPipScale((base.scale ?? DEFAULT_PIP_SCALE) + deltaScale);
+  return {
+    xRatio: clamp01(base.xRatio),
+    yRatio: clamp01(base.yRatio),
+    scale: nextScale,
+  };
 }

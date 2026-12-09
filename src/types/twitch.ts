@@ -46,6 +46,7 @@ export interface StreamChannel {
   displayName: string;
   title: string;
   category: string;
+  tags?: string[];
   viewers: number;
   resolution: VideoQuality;
   fps: number;
@@ -65,6 +66,20 @@ export interface StreamChannel {
     badges?: string[];
     text: string;
   }>;
+}
+
+export interface ChannelDetailedInfo {
+  login: string;
+  displayName: string;
+  description?: string;
+  followersCount?: number;
+  avatarUrl?: string;
+  bannerUrl?: string;
+  isLive?: boolean;
+  viewers?: number;
+  streamTitle?: string;
+  category?: string;
+  vods?: ChannelVod[];
 }
 
 export interface AuthCapabilities {
@@ -214,6 +229,7 @@ export interface ChannelVod {
   id: string;
   title: string;
   lengthSeconds: number;
+  duration?: string;
   viewCount: number;
   publishedAt: string;
   thumbnailUrl: string;

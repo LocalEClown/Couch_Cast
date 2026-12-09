@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Heart, Loader2, Pin, PinOff, Play, Search, Tv, X } from 'lucide-react';
+import { Heart, Loader2, Pin, Search, Tv, X } from 'lucide-react';
 import type { StreamChannel, VideoPreviewSettings } from '../types/twitch';
 import { createCustomChannel } from '../data/channels';
 import { formatViewerCount, validateChannelLogin } from '../utils/bttvParser';
@@ -31,8 +31,6 @@ export function SearchView({
   videoPreview,
   onSelectChannel,
   onInspectChannel,
-  onToggleFollow,
-  onTogglePin,
 }: SearchViewProps) {
   const [query, setQuery] = useState('');
   const [inputError, setInputError] = useState<string | null>(null);
@@ -162,7 +160,7 @@ export function SearchView({
         <div className="space-y-1.5">
           <h1 className="text-3xl font-semibold text-white">Search</h1>
           <p className="text-sm text-slate-400">
-            Find live streams by channel, category, or title, or enter any Twitch username to watch, follow, or pin.
+            Find live streams by channel, category, or title. Press A on any card to watch, or hold A for Pin, Follow, and VODs.
           </p>
         </div>
 
@@ -235,7 +233,7 @@ export function SearchView({
         )}
       </div>
 
-      {/* Direct Twitch Username Lookup Card */}
+      {/* Direct Twitch Username Lookup Card — Whole Card Selectable */}
       {directMatch && (
         <section aria-label="Direct Twitch channel match" className="space-y-3">
           <div className="flex items-center justify-between gap-3">
@@ -248,9 +246,11 @@ export function SearchView({
             )}
           </div>
 
-          <div
+          <button
+            type="button"
             data-testid="search-direct-channel-card"
-            className="rounded-xl bg-[#141923] border border-[#7C5CFF]/35 p-5 flex flex-col md:flex-row md:items-center justify-between gap-4"
+            {...getHoldHandlers(directMatch)}
+            className="tv-focusable group w-full text-left rounded-xl bg-[#141923] border border-[#7C5CFF]/35 hover:border-[#7C5CFF] p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 transition-colors"
           >
             <div className="flex items-center gap-4 min-w-0">
               <div className="w-12 h-12 rounded-full bg-[#7C5CFF]/20 border border-[#7C5CFF]/40 overflow-hidden flex items-center justify-center shrink-0">
@@ -285,6 +285,18 @@ export function SearchView({
                       · {formatViewerCount(directMatch.viewers)} viewers
                     </span>
                   )}
+                  {isLoginInList(pinnedLogins, directMatch.login) && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#7C5CFF]/20 border border-[#7C5CFF]/40 text-[11px] font-medium text-[#C4B5FD]">
+                      <Pin className="w-3 h-3" aria-hidden="true" />
+                      Pinned
+                    </span>
+                  )}
+                  {isLoginInList(followedLogins, directMatch.login) && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#7C5CFF]/20 border border-[#7C5CFF]/40 text-[11px] font-medium text-[#C4B5FD]">
+                      <Heart className="w-3 h-3 fill-current" aria-hidden="true" />
+                      Following
+                    </span>
+                  )}
                 </div>
                 <p className="text-sm text-slate-400 truncate">
                   {directMatch.title.toLowerCase().includes(`twitch.tv/${directMatch.login}`)
@@ -294,53 +306,13 @@ export function SearchView({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                data-testid="search-direct-watch-btn"
-                {...getHoldHandlers(directMatch)}
-                className="tv-focusable inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#7C5CFF] hover:bg-[#6D4AEF] text-sm font-semibold text-white whitespace-nowrap"
-              >
-                <Play className="w-4 h-4 fill-current" aria-hidden="true" />
-                {directMatch.isLive !== false ? 'Watch' : 'Open Chat'}
-              </button>
-
-              <button
-                type="button"
-                data-testid="search-direct-follow-btn"
-                onClick={() => onToggleFollow(directMatch)}
-                className={`tv-focusable inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border text-sm font-medium whitespace-nowrap ${
-                  isLoginInList(followedLogins, directMatch.login)
-                    ? 'bg-[#7C5CFF]/20 border-[#7C5CFF]/50 text-[#E9D5FF]'
-                    : 'bg-white/5 hover:bg-white/10 border-white/12 text-white'
-                }`}
-              >
-                <Heart
-                  className={`w-4 h-4 ${isLoginInList(followedLogins, directMatch.login) ? 'fill-current' : ''}`}
-                  aria-hidden="true"
-                />
-                {isLoginInList(followedLogins, directMatch.login) ? 'Following' : 'Follow'}
-              </button>
-
-              <button
-                type="button"
-                data-testid="search-direct-pin-btn"
-                onClick={() => onTogglePin(directMatch.login)}
-                className={`tv-focusable inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border text-sm font-medium whitespace-nowrap ${
-                  isLoginInList(pinnedLogins, directMatch.login)
-                    ? 'bg-[#7C5CFF]/20 border-[#7C5CFF]/50 text-[#E9D5FF]'
-                    : 'bg-white/5 hover:bg-white/10 border-white/12 text-white'
-                }`}
-              >
-                {isLoginInList(pinnedLogins, directMatch.login) ? (
-                  <PinOff className="w-4 h-4" aria-hidden="true" />
-                ) : (
-                  <Pin className="w-4 h-4" aria-hidden="true" />
-                )}
-                {isLoginInList(pinnedLogins, directMatch.login) ? 'Pinned' : 'Pin'}
-              </button>
+            <div className="flex items-center gap-3 text-xs font-mono text-slate-300 shrink-0">
+              <span className="px-3 py-1.5 rounded-lg bg-[#7C5CFF]/20 border border-[#7C5CFF]/40 text-white font-sans font-semibold">
+                {directMatch.isLive !== false ? 'Press A to Watch' : 'Press A to Open'}
+              </span>
+              <span className="text-slate-400">Hold A for menu</span>
             </div>
-          </div>
+          </button>
         </section>
       )}
 
@@ -363,7 +335,7 @@ export function SearchView({
             </p>
             <p className="text-sm text-slate-400 max-w-md mx-auto">
               {directMatch
-                ? 'Use the Direct Twitch Channel card above to watch, follow, or pin this channel directly.'
+                ? 'Select the Direct Twitch Channel card above to watch, or hold A for options.'
                 : 'Try searching a different streamer handle, category, or exact Twitch username.'}
             </p>
           </div>
@@ -375,109 +347,90 @@ export function SearchView({
               const isLive = channel.isLive !== false;
               const cardKey = `search-${channel.login}`;
               return (
-                <article
+                <button
                   key={channel.login}
+                  type="button"
+                  data-testid={`search-card-${channel.login}`}
                   data-search-login={channel.login}
+                  {...getHoldHandlers(channel)}
                   onMouseEnter={() => {
                     if (isLive) setActivePreviewKey(cardKey);
                   }}
                   onMouseLeave={() =>
                     setActivePreviewKey((curr) => (curr === cardKey ? null : curr))
                   }
-                  className="group flex flex-col rounded-xl bg-[#141923] border border-white/8 overflow-hidden"
+                  onFocus={() => {
+                    if (isLive) setActivePreviewKey(cardKey);
+                  }}
+                  onBlur={() =>
+                    setActivePreviewKey((curr) => (curr === cardKey ? null : curr))
+                  }
+                  aria-label={`Watch ${channel.displayName} (press A to watch, hold A for channel menu)`}
+                  className="tv-focusable group text-left flex flex-col rounded-xl bg-[#141923] border border-white/8 hover:border-white/20 focus-visible:border-[#7C5CFF] overflow-hidden transition-transform duration-200 focus-visible:scale-[1.015]"
                 >
-                  <button
-                    type="button"
-                    {...getHoldHandlers(channel)}
-                    onFocus={() => {
-                      if (isLive) setActivePreviewKey(cardKey);
-                    }}
-                    onBlur={() =>
-                      setActivePreviewKey((curr) => (curr === cardKey ? null : curr))
-                    }
-                    aria-label={`Watch ${channel.displayName} (hold for channel info)`}
-                    className="tv-focusable text-left flex-1 flex flex-col focus-visible:scale-[1.01]"
-                  >
-                    <div className="relative aspect-video w-full overflow-hidden bg-[#0B0E14]">
-                      <LiveStreamPreview
-                        channelLogin={channel.login}
-                        displayName={channel.displayName}
-                        thumbnail={channel.thumbnail}
-                        enabled={videoPreview.enabled && isLive}
-                        active={activePreviewKey === cardKey && isLive}
-                        previewQuality={videoPreview.quality}
-                        imgClassName={`w-full h-full object-cover transition-transform duration-300 group-hover:scale-105 ${
-                          isLive ? '' : 'opacity-45 grayscale'
-                        }`}
-                      />
-                      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/80 to-transparent" />
-                      <div className="pointer-events-none absolute bottom-3 left-3.5 right-3.5 flex items-center justify-between text-xs font-mono tabular-nums text-slate-200">
-                        <span className={isLive ? 'font-semibold text-rose-400' : 'text-slate-400'}>
-                          {isLive ? 'LIVE' : 'OFFLINE'}
-                        </span>
-                        <span>
-                          {isLive && channel.viewers > 0
-                            ? `${formatViewerCount(channel.viewers)} viewers · ${channel.resolution}`
-                            : channel.resolution}
-                        </span>
-                      </div>
-                    </div>
+                  <div className="relative aspect-video w-full overflow-hidden bg-[#0B0E14]">
+                    <LiveStreamPreview
+                      channelLogin={channel.login}
+                      displayName={channel.displayName}
+                      thumbnail={channel.thumbnail}
+                      enabled={videoPreview.enabled && isLive}
+                      active={activePreviewKey === cardKey && isLive}
+                      previewQuality={videoPreview.quality}
+                      imgClassName={`w-full h-full object-cover transition-transform duration-300 group-hover:scale-105 ${
+                        isLive ? '' : 'opacity-45 grayscale'
+                      }`}
+                    />
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/85 to-transparent" />
 
-                    <div className="p-5 flex-1 flex flex-col justify-between gap-2">
-                      <h3 className="text-lg font-semibold text-white leading-snug line-clamp-2">
+                    {(pinned || followed) && (
+                      <div className="pointer-events-none absolute top-2.5 right-2.5 flex items-center gap-1.5">
+                        {pinned && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/75 backdrop-blur-sm border border-[#7C5CFF]/50 text-[10px] font-medium text-[#C4B5FD]">
+                            <Pin className="w-2.5 h-2.5" aria-hidden="true" />
+                            Pinned
+                          </span>
+                        )}
+                        {followed && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/75 backdrop-blur-sm border border-[#7C5CFF]/50 text-[10px] font-medium text-[#C4B5FD]">
+                            <Heart className="w-2.5 h-2.5 fill-current" aria-hidden="true" />
+                            Following
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="pointer-events-none absolute bottom-3 left-3.5 right-3.5 flex items-center justify-between text-xs font-mono tabular-nums text-slate-200">
+                      <span className={isLive ? 'font-semibold text-rose-400' : 'text-slate-400'}>
+                        {isLive ? 'LIVE' : 'OFFLINE'}
+                      </span>
+                      <span>
+                        {isLive && channel.viewers > 0
+                          ? `${formatViewerCount(channel.viewers)} viewers · ${channel.resolution}`
+                          : channel.resolution}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="p-5 flex-1 flex flex-col justify-between gap-3">
+                    <div className="space-y-1.5">
+                      <h3 className="text-lg font-semibold text-white leading-snug line-clamp-2 group-hover:text-[#E9D5FF] transition-colors">
                         {channel.title}
                       </h3>
                       <div className="flex flex-wrap items-center gap-1.5 text-sm text-slate-400">
-                        <span className="font-medium text-slate-200">{channel.displayName}</span>
+                        <span className="font-semibold text-slate-100">{channel.displayName}</span>
                         <span aria-hidden="true">·</span>
                         <span>{channel.category}</span>
                       </div>
                     </div>
-                  </button>
 
-                  <div className="px-5 py-3.5 border-t border-white/8 flex items-center justify-between gap-2">
-                    <span className="text-xs font-mono tabular-nums text-slate-400 truncate">
-                      @{channel.login}
-                    </span>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => onTogglePin(channel.login)}
-                        aria-label={pinned ? `Unpin ${channel.displayName}` : `Pin ${channel.displayName}`}
-                        className={`tv-focusable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 ${
-                          pinned
-                            ? 'bg-[#7C5CFF]/20 text-[#C4B5FD] border border-[#7C5CFF]/40'
-                            : 'text-slate-300 hover:text-white hover:bg-white/8'
-                        }`}
-                      >
-                        {pinned ? (
-                          <PinOff className="w-3.5 h-3.5" aria-hidden="true" />
-                        ) : (
-                          <Pin className="w-3.5 h-3.5" aria-hidden="true" />
-                        )}
-                        {pinned ? 'Pinned' : 'Pin'}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => onToggleFollow(channel)}
-                        aria-label={followed ? `Unfollow ${channel.displayName}` : `Follow ${channel.displayName}`}
-                        className={`tv-focusable inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 ${
-                          followed
-                            ? 'bg-[#7C5CFF]/20 text-[#C4B5FD] border border-[#7C5CFF]/40'
-                            : 'text-slate-300 hover:text-white hover:bg-white/8'
-                        }`}
-                      >
-                        <Heart
-                          className={`w-3.5 h-3.5 ${followed ? 'fill-current' : ''}`}
-                          aria-hidden="true"
-                        />
-                        {followed ? 'Following' : 'Follow'}
-                      </button>
+                    <div className="pt-2.5 border-t border-white/8 flex items-center justify-between gap-2 text-xs text-slate-400">
+                      <span className="font-mono tabular-nums truncate">@{channel.login}</span>
+                      <span className="text-[11px] font-mono text-slate-400 group-focus-visible:text-[#C4B5FD] transition-colors">
+                        Press A · Hold A for menu
+                      </span>
                     </div>
                   </div>
-                </article>
+                </button>
               );
             })}
           </div>

@@ -48,6 +48,7 @@ import { FollowingView } from './components/FollowingView';
 import { PinnedLivePill } from './components/PinnedLivePill';
 import { PlayerView, type PlayerRemoteControls } from './components/PlayerView';
 import { LoginView } from './components/LoginView';
+import { KeyPromptBadge } from './components/KeyPromptBadge';
 import { SearchView } from './components/SearchView';
 import { SettingsView, type SettingsCategoryId } from './components/SettingsView';
 import { UnfollowHoldDialog } from './components/UnfollowHoldDialog';
@@ -105,6 +106,7 @@ export default function App() {
   const [unfollowTarget, setUnfollowTarget] = useState<StreamChannel | null>(null);
   const [playerMuted, setPlayerMuted] = useState<boolean>(Boolean(initialSnapshot.playerMuted));
   const [playerVolume, setPlayerVolume] = useState<number>(initialSnapshot.playerVolume ?? 80);
+  const [volumeShortcutNonce, setVolumeShortcutNonce] = useState<number>(0);
   const [lowLatencyMode, setLowLatencyMode] = useState<boolean>(
     initialSnapshot.lowLatencyMode ?? true
   );
@@ -1156,6 +1158,7 @@ export default function App() {
       );
       setPlayerVolume(next.volume);
       setPlayerMuted(next.isMuted);
+      setVolumeShortcutNonce((n) => n + 1);
     },
     [playerVolume, playerMuted, gamepadBindings.volumeStepPercent]
   );
@@ -1642,35 +1645,58 @@ export default function App() {
             </span>
           </div>
 
-          {/* Zone 2: Middle Tabs (Followed, Browse, Search) */}
+          {/* Zone 2: Middle Tabs (Followed, Browse, Search) + LB/RB Key Prompts */}
           <nav
             aria-label="Primary navigation"
-            className="order-3 w-full sm:order-none sm:w-auto flex items-center justify-around sm:justify-center gap-4 sm:gap-8 pt-1.5 sm:pt-0 border-t border-white/8 sm:border-t-0 text-sm font-medium"
+            className="order-3 w-full sm:order-none sm:w-auto flex items-center justify-around sm:justify-center gap-2 sm:gap-3 pt-1.5 sm:pt-0 border-t border-white/8 sm:border-t-0 text-sm font-medium"
           >
+            <span className="hidden sm:inline-flex items-center mr-1">
+              <KeyPromptBadge
+                action="bumperLeft"
+                bindings={gamepadBindings}
+                size="sm"
+                testId="nav-key-prompt-lb"
+              />
+            </span>
+
             <button
               type="button"
+              data-testid="nav-followed-tab"
               onClick={() => setView('followed')}
               aria-current={view === 'followed' ? 'page' : undefined}
-              className={`tv-focusable py-1 border-b-2 whitespace-nowrap shrink-0 ${
+              className={`tv-focusable relative px-3.5 py-1.5 rounded-lg border whitespace-nowrap shrink-0 transition-all duration-150 ${
                 view === 'followed'
-                  ? 'border-[#7C5CFF] text-white'
-                  : 'border-transparent text-slate-400 hover:text-white'
+                  ? 'bg-[#7C5CFF]/22 border-[#7C5CFF]/70 text-white font-semibold shadow-[0_0_18px_rgba(124,92,255,0.30)]'
+                  : 'bg-transparent border-transparent text-slate-400 hover:text-white hover:bg-white/[0.04]'
               }`}
             >
-              Followed
+              <span>Followed</span>
+              {view === 'followed' && (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-2.5 -bottom-[1px] h-0.5 rounded-full bg-[#A78BFA] shadow-[0_0_8px_#7C5CFF]"
+                />
+              )}
             </button>
 
             <button
               type="button"
+              data-testid="nav-browse-tab"
               onClick={() => setView('browse')}
               aria-current={view === 'browse' ? 'page' : undefined}
-              className={`tv-focusable py-1 border-b-2 whitespace-nowrap shrink-0 ${
+              className={`tv-focusable relative px-3.5 py-1.5 rounded-lg border whitespace-nowrap shrink-0 transition-all duration-150 ${
                 view === 'browse'
-                  ? 'border-[#7C5CFF] text-white'
-                  : 'border-transparent text-slate-400 hover:text-white'
+                  ? 'bg-[#7C5CFF]/22 border-[#7C5CFF]/70 text-white font-semibold shadow-[0_0_18px_rgba(124,92,255,0.30)]'
+                  : 'bg-transparent border-transparent text-slate-400 hover:text-white hover:bg-white/[0.04]'
               }`}
             >
-              Browse
+              <span>Browse</span>
+              {view === 'browse' && (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-2.5 -bottom-[1px] h-0.5 rounded-full bg-[#A78BFA] shadow-[0_0_8px_#7C5CFF]"
+                />
+              )}
             </button>
 
             <button
@@ -1679,15 +1705,30 @@ export default function App() {
               onClick={() => setView('search')}
               aria-current={view === 'search' ? 'page' : undefined}
               aria-label="Search"
-              className={`tv-focusable inline-flex items-center gap-1.5 py-1 border-b-2 whitespace-nowrap shrink-0 ${
+              className={`tv-focusable relative inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border whitespace-nowrap shrink-0 transition-all duration-150 ${
                 view === 'search'
-                  ? 'border-[#7C5CFF] text-white'
-                  : 'border-transparent text-slate-400 hover:text-white'
+                  ? 'bg-[#7C5CFF]/22 border-[#7C5CFF]/70 text-white font-semibold shadow-[0_0_18px_rgba(124,92,255,0.30)]'
+                  : 'bg-transparent border-transparent text-slate-400 hover:text-white hover:bg-white/[0.04]'
               }`}
             >
               <Search className="w-4 h-4" aria-hidden="true" />
-              Search
+              <span>Search</span>
+              {view === 'search' && (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-2.5 -bottom-[1px] h-0.5 rounded-full bg-[#A78BFA] shadow-[0_0_8px_#7C5CFF]"
+                />
+              )}
             </button>
+
+            <span className="hidden sm:inline-flex items-center ml-1">
+              <KeyPromptBadge
+                action="bumperRight"
+                bindings={gamepadBindings}
+                size="sm"
+                testId="nav-key-prompt-rb"
+              />
+            </span>
           </nav>
 
           {/* Zone 3: Right Utility Controls (Avatar when signed in, Log In button when signed out + Settings) */}
@@ -1700,9 +1741,9 @@ export default function App() {
                 aria-current={view === 'login' ? 'page' : undefined}
                 aria-label={`Account profile (@${effectiveAuthSession.login})`}
                 title={`Signed in: @${effectiveAuthSession.login}`}
-                className={`tv-focusable inline-flex items-center justify-center w-10 h-10 rounded-full border shrink-0 overflow-hidden ${
+                className={`tv-focusable inline-flex items-center justify-center w-10 h-10 rounded-full border shrink-0 overflow-hidden transition-all duration-150 ${
                   view === 'login'
-                    ? 'border-[#7C5CFF] bg-[#7C5CFF]/25 text-white'
+                    ? 'border-[#7C5CFF] bg-[#7C5CFF]/25 text-white ring-2 ring-[#7C5CFF]/60 shadow-[0_0_18px_rgba(124,92,255,0.35)]'
                     : 'border-[#7C5CFF]/60 bg-[#7C5CFF]/15 text-white hover:bg-[#7C5CFF]/25'
                 }`}
               >
@@ -1725,9 +1766,9 @@ export default function App() {
                 data-testid="nav-login-btn"
                 onClick={() => setView('login')}
                 aria-current={view === 'login' ? 'page' : undefined}
-                className={`tv-focusable px-3.5 py-2 rounded-lg text-sm font-semibold whitespace-nowrap shrink-0 border ${
+                className={`tv-focusable px-3.5 py-2 rounded-lg text-sm font-semibold whitespace-nowrap shrink-0 border transition-all duration-150 ${
                   view === 'login'
-                    ? 'bg-[#7C5CFF] border-[#7C5CFF] text-white'
+                    ? 'bg-[#7C5CFF] border-[#A78BFA] text-white shadow-[0_0_18px_rgba(124,92,255,0.35)]'
                     : 'bg-white/10 hover:bg-white/16 border-white/12 text-white'
                 }`}
               >
@@ -1742,9 +1783,9 @@ export default function App() {
               aria-current={view === 'settings' ? 'page' : undefined}
               aria-label="Settings"
               title="Settings"
-              className={`tv-focusable inline-flex items-center justify-center w-10 h-10 rounded-lg border shrink-0 ${
+              className={`tv-focusable relative inline-flex items-center justify-center w-10 h-10 rounded-lg border shrink-0 transition-all duration-150 ${
                 view === 'settings'
-                  ? 'bg-[#7C5CFF] border-[#7C5CFF] text-white'
+                  ? 'bg-[#7C5CFF] border-[#A78BFA] text-white shadow-[0_0_18px_rgba(124,92,255,0.35)]'
                   : 'bg-white/6 border-white/12 text-slate-300 hover:bg-white/12 hover:text-white'
               }`}
             >
@@ -1764,6 +1805,7 @@ export default function App() {
               pinnedLogins={pinnedLogins}
               followedLogins={effectiveFollowedLogins}
               sidebarSettings={sidebarSettings}
+              gamepadBindings={gamepadBindings}
               pinLimitNotice={pinLimitNotice}
               onToggleMinimize={() =>
                 handleUpdateSidebarSettings({ minimized: !sidebarSettings.minimized })
@@ -1776,7 +1818,12 @@ export default function App() {
             />
           )}
 
-          <div className="flex-1 min-w-0">
+          <div
+            key={view}
+            data-testid="active-view-stage"
+            data-active-view={view}
+            className="flex-1 min-w-0 cc-tab-switch-in"
+          >
             {view === 'browse' && (
               <BrowseView
                 channels={visibleDirectoryChannels}
@@ -1784,7 +1831,10 @@ export default function App() {
                 pinnedLogins={pinnedLogins}
                 hiddenCount={hiddenLogins.length}
                 pinLimitNotice={pinLimitNotice}
-                videoPreview={videoPreview}
+                videoPreview={{
+                  ...videoPreview,
+                  enabled: videoPreview.enabled && !playerChannel,
+                }}
                 onSelectChannel={handleSelectChannel}
                 onInspectChannel={setInspectedChannel}
                 onToggleFollow={handleToggleFollow}
@@ -1799,7 +1849,10 @@ export default function App() {
                 followedChannels={followedChannels}
                 pinnedLogins={pinnedLogins}
                 pinLimitNotice={pinLimitNotice}
-                videoPreview={videoPreview}
+                videoPreview={{
+                  ...videoPreview,
+                  enabled: videoPreview.enabled && !playerChannel,
+                }}
                 isSyncing={isSyncingFollowed}
                 isOAuthSynced={effectiveAuthSession.mode === 'oauth'}
                 onRefreshFollowed={() => void refreshFollowedStatuses()}
@@ -1819,7 +1872,10 @@ export default function App() {
                 followedLogins={effectiveFollowedLogins}
                 pinnedLogins={pinnedLogins}
                 pinLimitNotice={pinLimitNotice}
-                videoPreview={videoPreview}
+                videoPreview={{
+                  ...videoPreview,
+                  enabled: videoPreview.enabled && !playerChannel,
+                }}
                 onSelectChannel={handleSelectChannel}
                 onInspectChannel={setInspectedChannel}
                 onToggleFollow={handleToggleFollow}
@@ -1919,9 +1975,11 @@ export default function App() {
           pinnedLogins={pinnedLogins}
           followedLogins={effectiveFollowedLogins}
           sidebarSettings={sidebarSettings}
+          gamepadBindings={gamepadBindings}
           pinLimitNotice={pinLimitNotice}
           isMuted={playerMuted}
           volume={playerVolume}
+          volumeShortcutNonce={volumeShortcutNonce}
           pipPosition={pipPosition}
           onMuteChange={setPlayerMuted}
           onVolumeChange={setPlayerVolume}

@@ -1,58 +1,51 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
+  ArrowRight,
+  Clock,
   Eye,
   EyeOff,
   Film,
   Heart,
   Loader2,
+  Pause,
   Pin,
   PinOff,
   Play,
   Users,
   X,
 } from 'lucide-react';
-import type { ChannelVod, StreamChannel } from '../types/twitch';
+import type { ChannelDetailedInfo, ChannelVod, StreamChannel } from '../types/twitch';
 import { formatViewerCount } from '../utils/bttvParser';
 import { logOperationError } from '../utils/errorLogger';
-
-interface ChannelInfoResponse {
-  login: string;
-  displayName: string;
-  description: string;
-  avatarUrl?: string;
-  followersCount: number;
-  isLive: boolean;
-  streamTitle?: string;
-  category?: string;
-  viewers?: number;
-  thumbnail?: string;
-  vods: ChannelVod[];
-}
+import { readJsonResponse } from '../utils/safeJson';
 
 interface ChannelInfoModalProps {
   channel: StreamChannel | null;
   isOpen: boolean;
   isFollowed: boolean;
   isPinned: boolean;
-  isHidden: boolean;
+  isHidden?: boolean;
   onClose: () => void;
   onWatchLive: (channel: StreamChannel) => void;
   onWatchVod: (channel: StreamChannel, vod: ChannelVod) => void;
-  onTogglePin: (login: string) => void;
   onToggleFollow: (channel: StreamChannel) => void;
-  onRequestUnfollow: (channel: StreamChannel) => void;
-  onToggleHide: (login: string) => void;
+  onRequestUnfollow?: (channel: StreamChannel) => void;
+  onTogglePin: (login: string) => void;
+  onToggleHide?: (login: string) => void;
 }
 
-function formatDuration(seconds: number): string {
-  const total = Math.max(0, Math.round(seconds));
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  if (h > 0) {
-    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  }
-  return `${m}:${String(s).padStart(2, '0')}`;
+const HORIZONTAL_ROW_MAX_VODS = 5;
+
+function formatRelativeDate(iso: string | null): string {
+  if (!iso) return 'Recent broadcast';
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return 'Recent broadcast';
+  const diffHours = Math.max(1, Math.round((Date.now() - ts) / (1000 * 60 * 60)));
+  if (diffHours < 24) return `${diffHours}h ago`;
+  const days = Math.round(diffHours / 24);
+  if (days < 30) return `${days}d ago`;
+  return new Date(ts).toLocaleDateString();
 }
 
 export function ChannelInfoModal({
@@ -60,94 +53,126 @@ export function ChannelInfoModal({
   isOpen,
   isFollowed,
   isPinned,
-  isHidden,
+  isHidden = false,
   onClose,
   onWatchLive,
   onWatchVod,
-  onTogglePin,
   onToggleFollow,
-  onRequestUnfollow,
+  onTogglePin,
   onToggleHide,
 }: ChannelInfoModalProps) {
-  const watchBtnRef = useRef<HTMLButtonElement>(null);
-  const [info, setInfo] = useState<ChannelInfoResponse | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<ChannelDetailedInfo | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'overview' | 'all-vods'>('overview');
 
   useEffect(() => {
     if (!isOpen || !channel) {
       setInfo(null);
-      setError(null);
+      setIsLoading(false);
+      setErrorMessage(null);
+      setViewMode('overview');
       return;
     }
 
+    setViewMode('overview');
     let cancelled = false;
-    setLoading(true);
-    setError(null);
+    setIsLoading(true);
+    setErrorMessage(null);
 
-    const focusTimer = window.setTimeout(() => {
-      watchBtnRef.current?.focus({ preventScroll: true });
-    }, 30);
-
-    (async () => {
+    const loadChannelInfo = async () => {
       try {
         const res = await fetch(
-          `/api/twitch/channel/${encodeURIComponent(channel.login)}/info`,
-          { cache: 'no-store' }
+          `/api/twitch/channel/${encodeURIComponent(channel.login)}/info`
         );
         if (!res.ok) {
-          throw new Error(`HTTP ${res.status} loading channel details`);
+          throw new Error(`HTTP ${res.status} fetching channel info`);
         }
-        const data = (await res.json()) as ChannelInfoResponse;
-        if (!cancelled) {
-          setInfo(data);
-        }
-      } catch (err: unknown) {
-        logOperationError('channelInfo.fetch', err, { login: channel.login });
-        if (!cancelled) {
-          setError('Could not load VOD archive right now.');
-        }
+        const data = await readJsonResponse<ChannelDetailedInfo>(res);
+        if (cancelled) return;
+        setInfo(data);
+      } catch (error: unknown) {
+        if (cancelled) return;
+        logOperationError('channelInfoModal.fetch', error, { login: channel.login });
+        setErrorMessage('Could not load recent VODs right now.');
       } finally {
         if (!cancelled) {
-          setLoading(false);
+          setIsLoading(false);
         }
       }
-    })();
+    };
 
+    void loadChannelInfo();
     return () => {
       cancelled = true;
-      window.clearTimeout(focusTimer);
     };
   }, [isOpen, channel]);
 
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'GoBack') {
+        if (viewMode === 'all-vods') {
+          e.preventDefault();
+          e.stopPropagation();
+          setViewMode('overview');
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [isOpen, viewMode]);
+
   if (!isOpen || !channel) return null;
 
-  const displayTitle = info?.streamTitle || channel.title;
   const displayName = info?.displayName || channel.displayName;
   const avatarUrl = info?.avatarUrl || channel.avatarUrl;
   const isLive = info ? info.isLive : channel.isLive !== false;
-  const viewers = info?.viewers ?? channel.viewers;
-  const category = info?.category || channel.category;
+  const viewers = info?.isLive ? info.viewers : channel.viewers;
+  const streamTitle = (info?.streamTitle || channel.title || '').trim();
+  const category = info?.category || channel.category || 'Twitch';
+  const description = (
+    info?.description ||
+    `Watch ${displayName} live on CouchCast (${category}) or browse recent broadcasts below.`
+  ).trim();
   const vods = info?.vods ?? [];
+  const latestVod = vods[0] ?? null;
+  const rowVods = vods.slice(0, HORIZONTAL_ROW_MAX_VODS);
+
+  const previewThumbnail = isLive
+    ? channel.thumbnail
+    : latestVod?.thumbnailUrl || info?.bannerUrl || channel.thumbnail;
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-labelledby="channel-info-title"
+      aria-label={`${displayName} channel info and VODs`}
       data-testid="channel-info-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 lg:p-8"
+      data-view-mode={viewMode}
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-black/80 backdrop-blur-md"
       onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          onClose();
-        }
+        if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-4xl max-h-[90vh] rounded-2xl bg-[#111620] border border-white/15 shadow-2xl flex flex-col overflow-hidden">
-        {/* Header */}
-        <div className="p-6 border-b border-white/10 flex items-start justify-between gap-4">
-          <div className="flex items-start gap-4 min-w-0">
-            <div className="w-14 h-14 rounded-full bg-[#7C5CFF]/25 border border-white/15 overflow-hidden flex items-center justify-center shrink-0">
+      <div className="relative w-full max-w-4xl max-h-[90vh] flex flex-col rounded-2xl bg-[#101520] border border-white/15 shadow-[0_28px_80px_rgba(0,0,0,0.85)] overflow-hidden">
+        {/* 1. Top Streamer Name Header Bar */}
+        <div className="px-6 py-4 border-b border-white/10 bg-[#0C1018] flex items-center justify-between gap-4 shrink-0">
+          <div className="flex items-center gap-3.5 min-w-0">
+            {viewMode === 'all-vods' && (
+              <button
+                type="button"
+                data-testid="channel-info-back-to-overview-btn"
+                data-tv-autofocus="true"
+                onClick={() => setViewMode('overview')}
+                className="tv-focusable inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/8 hover:bg-white/15 border border-white/12 text-xs font-semibold text-white shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                Back
+              </button>
+            )}
+
+            <div className="w-10 h-10 rounded-full border border-white/15 bg-[#1B2232] overflow-hidden flex items-center justify-center shrink-0">
               {avatarUrl ? (
                 <img
                   src={avatarUrl}
@@ -156,47 +181,48 @@ export function ChannelInfoModal({
                   className="w-full h-full object-cover"
                 />
               ) : (
-                <span className="text-xl font-bold text-white uppercase">
+                <span className="text-sm font-bold text-white uppercase">
                   {displayName.slice(0, 1)}
                 </span>
               )}
             </div>
 
-            <div className="min-w-0 space-y-1">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <h2 id="channel-info-title" className="text-xl font-semibold text-white truncate">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2
+                  data-testid="channel-info-streamer-name"
+                  className="text-xl sm:text-2xl font-bold text-white tracking-tight truncate"
+                >
                   {displayName}
                 </h2>
-                <span className="text-xs font-mono text-slate-400">@{channel.login}</span>
                 <span
-                  className={`text-xs font-mono font-semibold ${
-                    isLive ? 'text-rose-400' : 'text-slate-400'
+                  className={`px-2 py-0.5 rounded text-[11px] font-mono font-semibold uppercase tracking-wider ${
+                    isLive
+                      ? 'bg-rose-500/20 text-rose-300 border border-rose-500/35'
+                      : 'bg-white/8 text-slate-300 border border-white/10'
                   }`}
                 >
                   {isLive ? 'LIVE' : 'OFFLINE'}
                 </span>
-                {isLive && viewers > 0 && (
-                  <span className="text-xs font-mono tabular-nums text-slate-300">
-                    · {formatViewerCount(viewers)} viewers
-                  </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-slate-400">
+                <span>@{channel.login}</span>
+                {info && (info.followersCount ?? 0) > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1">
+                      <Users className="w-3 h-3" aria-hidden="true" />
+                      {formatViewerCount(info.followersCount ?? 0)} followers
+                    </span>
+                  </>
+                )}
+                {category && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-[#C4B5FD] font-sans font-medium">{category}</span>
+                  </>
                 )}
               </div>
-
-              <p className="text-sm text-slate-200 line-clamp-2">{displayTitle}</p>
-
-              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
-                <span>{category}</span>
-                {info && info.followersCount > 0 && (
-                  <span className="inline-flex items-center gap-1 font-mono tabular-nums">
-                    <Users className="w-3.5 h-3.5" aria-hidden="true" />
-                    {formatViewerCount(info.followersCount)} followers
-                  </span>
-                )}
-              </div>
-
-              {info?.description && (
-                <p className="text-xs text-slate-400 line-clamp-2 pt-0.5">{info.description}</p>
-              )}
             </div>
           </div>
 
@@ -205,157 +231,353 @@ export function ChannelInfoModal({
             data-testid="channel-info-close-btn"
             onClick={onClose}
             aria-label="Close channel info"
-            className="tv-focusable p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 shrink-0"
+            className="tv-focusable inline-flex items-center justify-center w-9 h-9 rounded-full bg-white/8 hover:bg-white/15 border border-white/15 text-white shrink-0"
           >
-            <X className="w-5 h-5" aria-hidden="true" />
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
-        {/* Action Controls */}
-        <div className="px-6 py-4 bg-[#0D1119] border-b border-white/10 flex flex-wrap items-center gap-2.5">
-          <button
-            ref={watchBtnRef}
-            type="button"
-            data-testid="channel-info-watch-btn"
-            data-tv-autofocus="true"
-            onClick={() => {
-              onWatchLive(channel);
-              onClose();
-            }}
-            className="tv-focusable inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#7C5CFF] hover:bg-[#6D4AEF] text-sm font-semibold text-white whitespace-nowrap"
-          >
-            <Play className="w-4 h-4 fill-current" aria-hidden="true" />
-            {isLive ? 'Watch Live' : 'Open Channel'}
-          </button>
-
-          <button
-            type="button"
-            data-testid="channel-info-pin-btn"
-            onClick={() => onTogglePin(channel.login)}
-            className={`tv-focusable inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-sm font-medium whitespace-nowrap ${
-              isPinned
-                ? 'bg-[#7C5CFF]/20 border-[#7C5CFF]/50 text-[#E9D5FF]'
-                : 'bg-white/8 hover:bg-white/14 border-white/12 text-white'
-            }`}
-          >
-            {isPinned ? (
-              <PinOff className="w-4 h-4" aria-hidden="true" />
-            ) : (
-              <Pin className="w-4 h-4" aria-hidden="true" />
-            )}
-            {isPinned ? 'Unpin' : 'Pin'}
-          </button>
-
-          <button
-            type="button"
-            data-testid="channel-info-follow-btn"
-            onClick={() => {
-              if (isFollowed) {
-                onRequestUnfollow(channel);
-              } else {
-                onToggleFollow(channel);
+        {/* Modal Body: Either Channel Overview or Full VODs Page */}
+        {viewMode === 'overview' ? (
+          <div className="flex-1 min-h-0 overflow-y-auto tv-scroll px-6 py-5 space-y-5">
+            {/* 2. Top Paused Preview of Live Stream (if live) or Latest VOD (if offline) */}
+            <button
+              type="button"
+              data-testid="channel-info-paused-preview"
+              onClick={() => {
+                if (!isLive && latestVod) {
+                  onWatchVod(channel, latestVod);
+                } else {
+                  onWatchLive(channel);
+                }
+              }}
+              aria-label={
+                isLive
+                  ? `Paused preview of ${displayName} live stream — press to watch live`
+                  : latestVod
+                    ? `Paused preview of latest VOD ${latestVod.title} — press to play VOD`
+                    : `Open ${displayName} stream`
               }
-            }}
-            className={`tv-focusable inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-sm font-medium whitespace-nowrap ${
-              isFollowed
-                ? 'bg-[#7C5CFF]/20 border-[#7C5CFF]/55 text-[#E9D5FF]'
-                : 'bg-white/8 hover:bg-white/14 border-white/12 text-white'
-            }`}
-          >
-            <Heart
-              className={`w-4 h-4 ${isFollowed ? 'fill-[#7C5CFF] text-[#7C5CFF]' : 'fill-none'}`}
-              aria-hidden="true"
-            />
-            {isFollowed ? 'Unfollow' : 'Follow'}
-          </button>
+              className="tv-focusable group relative w-full aspect-video max-h-[270px] rounded-xl overflow-hidden bg-[#070A0F] border border-white/12 text-left block"
+            >
+              {previewThumbnail ? (
+                <img
+                  src={previewThumbnail}
+                  alt={isLive ? `${displayName} live stream preview` : `${displayName} latest VOD preview`}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.02]"
+                />
+              ) : (
+                <div className="w-full h-full flex items-center justify-center text-slate-600">
+                  <Film className="w-10 h-10" aria-hidden="true" />
+                </div>
+              )}
 
-          <button
-            type="button"
-            data-testid="channel-info-hide-btn"
-            onClick={() => onToggleHide(channel.login)}
-            className={`tv-focusable inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-sm font-medium whitespace-nowrap ${
-              isHidden
-                ? 'bg-amber-500/20 border-amber-500/45 text-amber-200'
-                : 'bg-white/8 hover:bg-white/14 border-white/12 text-slate-200'
-            }`}
-          >
-            {isHidden ? (
-              <Eye className="w-4 h-4" aria-hidden="true" />
-            ) : (
-              <EyeOff className="w-4 h-4" aria-hidden="true" />
-            )}
-            {isHidden ? 'Unhide in Browse' : 'Hide in Browse'}
-          </button>
-        </div>
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-black/45" />
 
-        {/* VODs List */}
-        <div className="p-6 overflow-y-auto tv-scroll space-y-4">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <Film className="w-4 h-4 text-[#A78BFA]" aria-hidden="true" />
-              <h3 className="text-sm font-semibold uppercase tracking-wider text-slate-300">
-                Recent VODs
-              </h3>
+              {/* Top-left Paused Preview Pill */}
+              <div className="pointer-events-none absolute top-3 left-3.5 right-3.5 flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-black/75 backdrop-blur-md border border-white/15 text-[11px] font-mono font-semibold text-slate-100">
+                  <Pause className="w-3 h-3 text-[#C4B5FD]" aria-hidden="true" />
+                  {isLive
+                    ? 'PAUSED LIVE PREVIEW'
+                    : latestVod
+                      ? 'PAUSED LATEST VOD PREVIEW'
+                      : 'CHANNEL PREVIEW'}
+                </span>
+
+                <span className="px-2.5 py-1 rounded-md bg-black/75 backdrop-blur-md border border-white/15 text-[11px] font-mono tabular-nums text-slate-200">
+                  {isLive
+                    ? `${formatViewerCount(viewers ?? 0)} viewers · ${channel.resolution}`
+                    : latestVod
+                      ? `${latestVod.duration ?? '0:00'} · ${formatRelativeDate(latestVod.publishedAt ?? null)}`
+                      : channel.resolution}
+                </span>
+              </div>
+
+              {/* Center Play/Resume Medallion */}
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                <div className="w-12 h-12 rounded-full bg-black/70 group-hover:bg-[#7C5CFF] border border-white/25 flex items-center justify-center text-white shadow-xl transition-colors">
+                  <Play className="w-5 h-5 fill-current ml-0.5" aria-hidden="true" />
+                </div>
+              </div>
+
+              {/* Bottom Paused Timeline Scrim */}
+              <div className="pointer-events-none absolute inset-x-3.5 bottom-3 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-xs text-slate-200 font-medium">
+                  <span className="truncate">
+                    {isLive
+                      ? streamTitle || `${displayName} Live Broadcast`
+                      : latestVod?.title || streamTitle || `${displayName} Broadcast`}
+                  </span>
+                  <span className="font-mono text-[11px] text-[#C4B5FD] shrink-0">
+                    {isLive ? 'Press A to Watch Live' : latestVod ? 'Press A to Play VOD' : 'Press A to Open'}
+                  </span>
+                </div>
+                <div className="h-1 w-full rounded-full bg-white/20 overflow-hidden">
+                  <div className="h-full w-1/3 rounded-full bg-[#7C5CFF]" />
+                </div>
+              </div>
+            </button>
+
+            {/* 3. Description Under the VOD / Stream Preview */}
+            <div
+              data-testid="channel-info-description"
+              className="rounded-xl bg-[#141A26] border border-white/8 px-4 py-3.5 space-y-1.5"
+            >
+              {streamTitle && (
+                <h3 className="text-sm font-semibold text-white leading-snug">{streamTitle}</h3>
+              )}
+              <p className="text-xs sm:text-sm text-slate-300 leading-relaxed line-clamp-2">
+                {description}
+              </p>
             </div>
-            {vods.length > 0 && (
-              <span className="text-xs font-mono tabular-nums text-slate-400">
-                {vods.length} {vods.length === 1 ? 'recording' : 'recordings'}
-              </span>
-            )}
-          </div>
 
-          {loading ? (
-            <div className="py-10 flex items-center justify-center gap-2.5 text-sm text-slate-400">
-              <Loader2 className="w-4 h-4 animate-spin text-[#7C5CFF]" aria-hidden="true" />
-              Loading channel VODs...
-            </div>
-          ) : error ? (
-            <p className="text-sm text-slate-400 py-4">{error}</p>
-          ) : vods.length === 0 ? (
-            <p className="text-sm text-slate-400 py-4">
-              No archived VOD recordings available for {displayName}.
-            </p>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {vods.map((vod) => (
+            {/* 4. Action Buttons Row (Watch / Pin / Follow / Hide in Browse) */}
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                data-testid="channel-info-watch-live-btn"
+                data-tv-autofocus="true"
+                onClick={() => onWatchLive(channel)}
+                className="tv-focusable inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#7C5CFF] hover:bg-[#6B4AF0] text-sm font-semibold text-white shadow-sm transition-colors"
+              >
+                <Play className="w-4 h-4 fill-current" aria-hidden="true" />
+                {isLive ? 'Watch Live' : 'Open Live Channel'}
+              </button>
+
+              <button
+                type="button"
+                data-testid="channel-info-pin-btn"
+                onClick={() => onTogglePin(channel.login)}
+                className={`tv-focusable inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border text-sm font-medium transition-colors ${
+                  isPinned
+                    ? 'bg-[#7C5CFF]/20 border-[#7C5CFF]/55 text-[#E9D5FF]'
+                    : 'bg-white/[0.06] hover:bg-white/12 border-white/12 text-white'
+                }`}
+              >
+                {isPinned ? (
+                  <PinOff className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Pin className="w-4 h-4" aria-hidden="true" />
+                )}
+                {isPinned ? 'Pinned' : 'Pin to Sidebar'}
+              </button>
+
+              <button
+                type="button"
+                data-testid="channel-info-follow-btn"
+                onClick={() => onToggleFollow(channel)}
+                className={`tv-focusable inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border text-sm font-medium transition-colors ${
+                  isFollowed
+                    ? 'bg-[#7C5CFF]/20 border-[#7C5CFF]/55 text-[#E9D5FF]'
+                    : 'bg-white/[0.06] hover:bg-white/12 border-white/12 text-white'
+                }`}
+              >
+                <Heart
+                  className={`w-4 h-4 ${isFollowed ? 'fill-current text-[#A78BFA]' : ''}`}
+                  aria-hidden="true"
+                />
+                {isFollowed ? 'Following' : 'Follow'}
+              </button>
+
+              {onToggleHide && (
                 <button
-                  key={vod.id}
                   type="button"
-                  data-testid={`watch-vod-btn-${vod.id}`}
-                  onClick={() => {
-                    onWatchVod(channel, vod);
-                    onClose();
-                  }}
-                  className="tv-focusable group flex gap-3 p-3 rounded-xl bg-[#0B0E14] hover:bg-white/[0.06] border border-white/10 text-left"
+                  data-testid="channel-info-hide-btn"
+                  onClick={() => onToggleHide(channel.login)}
+                  className={`tv-focusable inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border text-sm font-medium transition-colors ${
+                    isHidden
+                      ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                      : 'bg-white/[0.06] hover:bg-white/12 border-white/12 text-slate-200 hover:text-white'
+                  }`}
                 >
-                  <div className="relative w-36 aspect-video rounded-lg overflow-hidden bg-black shrink-0">
-                    <img
-                      src={vod.thumbnailUrl}
-                      alt=""
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
-                    />
-                    <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/85 text-[10px] font-mono tabular-nums text-white">
-                      {formatDuration(vod.lengthSeconds)}
-                    </span>
-                  </div>
+                  {isHidden ? (
+                    <Eye className="w-4 h-4" aria-hidden="true" />
+                  ) : (
+                    <EyeOff className="w-4 h-4" aria-hidden="true" />
+                  )}
+                  {isHidden ? 'Hidden in Browse' : 'Hide in Browse'}
+                </button>
+              )}
+            </div>
 
-                  <div className="min-w-0 flex-1 flex flex-col justify-between py-0.5">
-                    <span className="text-sm font-medium text-white line-clamp-2 leading-snug">
-                      {vod.title}
-                    </span>
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-400 pt-1">
-                      <span className="truncate">{vod.gameName}</span>
-                      <span className="shrink-0 tabular-nums">
-                        {formatViewerCount(vod.viewCount)} views
+            {/* 5. Single Horizontal Row of VODs (up to 5 VODs left-to-right + "Open All VODs" Arrow Card) */}
+            <div className="space-y-2.5 pt-1">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Film className="w-4 h-4 text-[#A78BFA]" aria-hidden="true" />
+                  <h3 className="text-sm font-semibold text-white">Recent Broadcasts (VODs)</h3>
+                </div>
+                {vods.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('all-vods')}
+                    className="tv-focusable inline-flex items-center gap-1 text-xs font-medium text-[#C4B5FD] hover:text-white rounded px-2 py-0.5"
+                  >
+                    <span>Open all VODs ({vods.length})</span>
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+
+              {isLoading ? (
+                <div className="rounded-xl bg-[#141A26] border border-white/8 p-6 flex items-center justify-center gap-2.5 text-xs text-slate-300">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#A78BFA]" aria-hidden="true" />
+                  <span>Loading recent broadcasts...</span>
+                </div>
+              ) : errorMessage ? (
+                <div className="rounded-xl bg-[#141A26] border border-white/8 p-4 text-xs text-amber-300">
+                  {errorMessage}
+                </div>
+              ) : vods.length === 0 ? (
+                <div className="rounded-xl bg-[#141A26] border border-white/8 p-6 text-center text-xs text-slate-400">
+                  No past broadcasts (VODs) published for @{channel.login}.
+                </div>
+              ) : (
+                <div
+                  data-testid="channel-info-vod-row"
+                  className="flex items-stretch gap-3 overflow-x-auto tv-scroll pb-2 pt-0.5"
+                >
+                  {rowVods.map((vod: ChannelVod) => (
+                    <button
+                      key={vod.id}
+                      type="button"
+                      data-testid={`channel-vod-card-${vod.id}`}
+                      onClick={() => onWatchVod(channel, vod)}
+                      className="tv-focusable group w-[178px] sm:w-[192px] shrink-0 text-left rounded-xl bg-[#141A26] border border-white/8 hover:border-[#7C5CFF]/60 overflow-hidden flex flex-col transition-colors"
+                    >
+                      <div className="relative aspect-video w-full bg-[#070A0F] overflow-hidden">
+                        {vod.thumbnailUrl ? (
+                          <img
+                            src={vod.thumbnailUrl}
+                            alt={vod.title}
+                            loading="lazy"
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-slate-600">
+                            <Film className="w-6 h-6" aria-hidden="true" />
+                          </div>
+                        )}
+                        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
+                        <span className="pointer-events-none absolute bottom-1.5 left-2 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-mono tabular-nums text-slate-100">
+                          <Clock className="w-2.5 h-2.5" aria-hidden="true" />
+                          {vod.duration}
+                        </span>
+                      </div>
+
+                      <div className="p-2.5 flex-1 flex flex-col justify-between gap-1.5">
+                        <h4 className="text-xs font-semibold text-white leading-snug line-clamp-2 group-hover:text-[#C4B5FD]">
+                          {vod.title}
+                        </h4>
+                        <div className="flex items-center justify-between gap-1 text-[10px] font-mono text-slate-400">
+                          <span className="truncate">{formatRelativeDate(vod.publishedAt)}</span>
+                          <span>{formatViewerCount(vod.viewCount)}v</span>
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+
+                  {/* Arrow Card at End of Horizontal Row: "Open All VODs" */}
+                  <button
+                    type="button"
+                    data-testid="channel-info-open-all-vods-btn"
+                    onClick={() => setViewMode('all-vods')}
+                    className="tv-focusable group w-[156px] sm:w-[168px] shrink-0 rounded-xl bg-[#171E2E] hover:bg-[#7C5CFF]/20 border border-[#7C5CFF]/40 hover:border-[#7C5CFF] p-4 flex flex-col items-center justify-center text-center gap-2.5 transition-colors"
+                  >
+                    <div className="w-11 h-11 rounded-full bg-[#7C5CFF]/25 group-hover:bg-[#7C5CFF] border border-[#7C5CFF]/50 flex items-center justify-center text-white transition-colors">
+                      <ArrowRight className="w-5 h-5" aria-hidden="true" />
+                    </div>
+                    <div className="space-y-0.5">
+                      <span className="block text-xs font-semibold text-white">Open All VODs</span>
+                      <span className="block text-[11px] font-mono text-[#C4B5FD]">
+                        {vods.length} {vods.length === 1 ? 'broadcast' : 'broadcasts'}
                       </span>
                     </div>
-                  </div>
-                </button>
-              ))}
+                  </button>
+                </div>
+              )}
             </div>
-          )}
-        </div>
+          </div>
+        ) : (
+          /* Full VODs Page View */
+          <div
+            data-testid="channel-info-all-vods-page"
+            className="flex-1 min-h-0 overflow-y-auto tv-scroll px-6 py-5 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-semibold text-white">
+                  All Broadcasts · {displayName}
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Select any past broadcast below to start full-screen VOD playback.
+                </p>
+              </div>
+              <span className="text-xs font-mono tabular-nums text-slate-400">
+                {vods.length} {vods.length === 1 ? 'VOD' : 'VODs'}
+              </span>
+            </div>
+
+            {vods.length === 0 ? (
+              <div className="rounded-xl bg-[#141A26] border border-white/8 p-8 text-center text-sm text-slate-400">
+                No past broadcasts available for @{channel.login}.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {vods.map((vod: ChannelVod) => (
+                  <button
+                    key={`all-${vod.id}`}
+                    type="button"
+                    data-testid={`channel-all-vod-card-${vod.id}`}
+                    onClick={() => onWatchVod(channel, vod)}
+                    className="tv-focusable group text-left rounded-xl bg-[#141A26] border border-white/8 hover:border-[#7C5CFF]/60 overflow-hidden flex flex-col transition-colors"
+                  >
+                    <div className="relative aspect-video w-full bg-[#070A0F] overflow-hidden">
+                      {vod.thumbnailUrl ? (
+                        <img
+                          src={vod.thumbnailUrl}
+                          alt={vod.title}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-slate-600">
+                          <Film className="w-7 h-7" aria-hidden="true" />
+                        </div>
+                      )}
+                      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
+                      <div className="pointer-events-none absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-100">
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/75">
+                          <Clock className="w-3 h-3" aria-hidden="true" />
+                          {vod.duration}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-black/75">
+                          {formatViewerCount(vod.viewCount)} views
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 flex-1 flex flex-col justify-between gap-2">
+                      <h4 className="text-sm font-semibold text-white leading-snug line-clamp-2 group-hover:text-[#C4B5FD] transition-colors">
+                        {vod.title}
+                      </h4>
+                      <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+                        <span className="truncate">{vod.gameName || category}</span>
+                        <span className="font-mono text-[11px] shrink-0">
+                          {formatRelativeDate(vod.publishedAt)}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
