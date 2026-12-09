@@ -364,6 +364,44 @@ describe('computeZoneFallbackOrder', () => {
       ['settings-nav', 'sidebar', 'header']
     );
   });
+
+  it('routes desktop horizontal top settings tabs cleanly to sidebar (Left), main (Down), and header (Up)', () => {
+    const desktopTopSettingsLayout = {
+      hasTopBanner: false,
+      hasHeader: true,
+      hasFloatingPill: false,
+      hasSidebar: true,
+      hasSettingsNav: true,
+      hasMain: true,
+      sidebarStackedAboveMain: false,
+      settingsNavHorizontal: true,
+    };
+
+    assert.deepEqual(
+      computeZoneFallbackOrder('settings-nav', 'ArrowLeft', desktopTopSettingsLayout),
+      ['sidebar']
+    );
+    assert.deepEqual(
+      computeZoneFallbackOrder('settings-nav', 'ArrowDown', desktopTopSettingsLayout),
+      ['main']
+    );
+    assert.deepEqual(
+      computeZoneFallbackOrder('settings-nav', 'ArrowUp', desktopTopSettingsLayout),
+      ['header']
+    );
+    assert.deepEqual(
+      computeZoneFallbackOrder('main', 'ArrowUp', desktopTopSettingsLayout),
+      ['settings-nav', 'header']
+    );
+    assert.deepEqual(
+      computeZoneFallbackOrder('main', 'ArrowLeft', desktopTopSettingsLayout),
+      ['sidebar']
+    );
+    assert.deepEqual(
+      computeZoneFallbackOrder('sidebar', 'ArrowRight', desktopTopSettingsLayout),
+      ['main']
+    );
+  });
 });
 
 describe('findColumnTransitionCandidate', () => {

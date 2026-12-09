@@ -6,8 +6,6 @@ import {
   Heart,
   PanelLeftClose,
   PanelLeftOpen,
-  Pin,
-  PinOff,
   X,
 } from 'lucide-react';
 import type { SidebarSettings, StreamChannel } from '../types/twitch';
@@ -35,7 +33,7 @@ interface ChannelSidebarProps {
   pinnedChannels: StreamChannel[];
   followedLiveChannels: StreamChannel[];
   suggestedChannels: StreamChannel[];
-  pinnedLogins: string[];
+  pinnedLogins?: string[];
   followedLogins: string[];
   sidebarSettings: SidebarSettings;
   gamepadBindings?: GamepadBindingsConfig | null;
@@ -47,7 +45,7 @@ interface ChannelSidebarProps {
   onToggleMinimize?: () => void;
   onSelectChannel: (channel: StreamChannel) => void;
   onInspectChannel?: (channel: StreamChannel) => void;
-  onTogglePin: (login: string) => void;
+  onTogglePin?: (login: string) => void;
   onToggleFollow: (channel: StreamChannel) => void;
   onResizeWidth: (widthPx: number) => void;
 }
@@ -103,7 +101,6 @@ export function ChannelSidebar({
   pinnedChannels,
   followedLiveChannels,
   suggestedChannels,
-  pinnedLogins,
   followedLogins,
   sidebarSettings,
   gamepadBindings,
@@ -115,7 +112,6 @@ export function ChannelSidebar({
   onToggleMinimize,
   onSelectChannel,
   onInspectChannel,
-  onTogglePin,
   onToggleFollow,
   onResizeWidth,
 }: ChannelSidebarProps) {
@@ -510,7 +506,7 @@ export function ChannelSidebar({
       </div>
 
       {/* Main Screen-Height Channel Stack: Pinned (top) + Followed Live & Expand Tab (flex-1 middle) */}
-      <div className="flex-1 min-h-0 flex flex-col px-2.5 py-2.5 gap-2 overflow-hidden">
+      <div className="flex-1 min-h-0 flex flex-col px-2.5 pt-2.5 pb-1 gap-2 overflow-hidden">
         {!isMinimized && pinLimitNotice && (
           <div
             role="status"
@@ -555,7 +551,7 @@ export function ChannelSidebar({
               ) : null
             ) : pinnedChannels.length === 0 ? (
               <p className="px-2 py-1 text-xs text-slate-500 leading-snug">
-                Pin up to {MAX_PINNED_CHANNELS} favorites to keep at the top.
+                Hold A on any stream to pin up to {MAX_PINNED_CHANNELS} favorites at the top.
               </p>
             ) : (
               <ul className="space-y-1">
@@ -590,16 +586,6 @@ export function ChannelSidebar({
                               : 'LIVE'
                             : 'OFF'}
                         </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => onTogglePin(channel.login)}
-                        aria-label={`Unpin ${channel.displayName}`}
-                        title="Unpin channel"
-                        className="tv-focusable w-8 h-8 inline-flex items-center justify-center rounded-lg text-[#C4B5FD] hover:text-white hover:bg-white/8 shrink-0"
-                      >
-                        <PinOff className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
                     </li>
                   );
@@ -659,67 +645,48 @@ export function ChannelSidebar({
                     renderMinimizedRowList(visibleFollowed, 'm-fol', 'followed')
                   ) : (
                     <ul className="space-y-1">
-                      {visibleFollowed.map((channel) => {
-                        const isPinned = isLoginInList(pinnedLogins, channel.login);
-                        return (
-                          <li
-                            key={`fol-${channel.login}`}
-                            className="flex items-center gap-1 h-10"
+                      {visibleFollowed.map((channel) => (
+                        <li
+                          key={`fol-${channel.login}`}
+                          className="flex items-center gap-1 h-10"
+                        >
+                          <button
+                            type="button"
+                            {...getHoldHandlers(channel)}
+                            data-testid={`sidebar-followed-item-${channel.login}`}
+                            aria-label={`Watch followed channel ${channel.displayName}`}
+                            className="tv-focusable flex-1 min-w-0 h-10 flex items-center gap-2.5 px-2 rounded-lg hover:bg-white/6 text-left"
                           >
-                            <button
-                              type="button"
-                              {...getHoldHandlers(channel)}
-                              data-testid={`sidebar-followed-item-${channel.login}`}
-                              aria-label={`Watch followed channel ${channel.displayName}`}
-                              className="tv-focusable flex-1 min-w-0 h-10 flex items-center gap-2.5 px-2 rounded-lg hover:bg-white/6 text-left"
-                            >
-                              <ChannelAvatar channel={channel} />
-                              <span className="flex-1 min-w-0">
-                                <span className="block text-[13px] leading-tight font-medium text-white truncate">
-                                  {channel.displayName}
-                                </span>
-                                <span className="block text-[11px] leading-tight text-slate-400 truncate">
-                                  {channel.category}
-                                </span>
+                            <ChannelAvatar channel={channel} />
+                            <span className="flex-1 min-w-0">
+                              <span className="block text-[13px] leading-tight font-medium text-white truncate">
+                                {channel.displayName}
                               </span>
-                              <span className="text-[11px] font-mono tabular-nums text-rose-400 shrink-0">
-                                {channel.viewers > 0 ? formatViewerCount(channel.viewers) : 'LIVE'}
+                              <span className="block text-[11px] leading-tight text-slate-400 truncate">
+                                {channel.category}
                               </span>
-                            </button>
-
-                            {sidebarSettings.showPinned && (
-                              <button
-                                type="button"
-                                onClick={() => onTogglePin(channel.login)}
-                                aria-label={
-                                  isPinned
-                                    ? `Unpin ${channel.displayName}`
-                                    : `Pin ${channel.displayName}`
-                                }
-                                title={isPinned ? 'Unpin channel' : 'Pin to top (max 3)'}
-                                className="tv-focusable w-8 h-8 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-white/8 shrink-0"
-                              >
-                                <Pin className="w-3.5 h-3.5" aria-hidden="true" />
-                              </button>
-                            )}
-                          </li>
-                        );
-                      })}
+                            </span>
+                            <span className="text-[11px] font-mono tabular-nums text-rose-400 shrink-0">
+                              {channel.viewers > 0 ? formatViewerCount(channel.viewers) : 'LIVE'}
+                            </span>
+                          </button>
+                        </li>
+                      ))}
                     </ul>
                   )}
                 </div>
 
-                {/* Small Middle Tab between last visible followed stream and first suggestion */}
+                {/* Small Middle Tab anchored right above Suggestions */}
                 {showFollowedExpandTab && (
-                  <div className="pt-1.5 pb-0.5 shrink-0 flex justify-center">
+                  <div className="mt-auto pt-1 pb-0 shrink-0 flex justify-center">
                     <button
                       type="button"
                       data-testid="sidebar-followed-expand-tab"
                       aria-expanded={showAllFollowed}
                       aria-label={
                         showAllFollowed
-                          ? 'Collapse followed channels list'
-                          : `Show ${hiddenFollowedCount} more followed channels`
+                          ? 'Show less followed channels'
+                          : `Show more followed channels (${hiddenFollowedCount} hidden)`
                       }
                       onClick={handleToggleFollowedExpand}
                       className={`tv-focusable inline-flex items-center justify-center gap-1 h-[26px] rounded-md border border-white/10 bg-white/[0.04] hover:bg-white/10 text-[11px] font-medium text-slate-300 hover:text-white transition-colors ${
@@ -735,9 +702,7 @@ export function ChannelSidebar({
                         <>
                           <ChevronDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                           <span>
-                            {isMinimized
-                              ? `+${hiddenFollowedCount}`
-                              : `Show ${hiddenFollowedCount} more followed`}
+                            {isMinimized ? `+${hiddenFollowedCount}` : 'Show more'}
                           </span>
                         </>
                       )}
@@ -793,7 +758,6 @@ export function ChannelSidebar({
             <ul className="space-y-1">
               {visibleSuggestions.map((channel) => {
                 const isFollowed = isLoginInList(followedLogins, channel.login);
-                const isPinned = isLoginInList(pinnedLogins, channel.login);
                 return (
                   <li key={`sug-${channel.login}`} className="flex items-center gap-1 h-10">
                     <button
@@ -837,26 +801,6 @@ export function ChannelSidebar({
                         aria-hidden="true"
                       />
                     </button>
-
-                    {sidebarSettings.showPinned && (
-                      <button
-                        type="button"
-                        onClick={() => onTogglePin(channel.login)}
-                        aria-label={
-                          isPinned
-                            ? `Unpin ${channel.displayName}`
-                            : `Pin ${channel.displayName}`
-                        }
-                        title={isPinned ? 'Unpin channel' : 'Pin to top (max 3)'}
-                        className={`tv-focusable w-8 h-8 inline-flex items-center justify-center rounded-lg shrink-0 ${
-                          isPinned
-                            ? 'text-[#C4B5FD] bg-[#7C5CFF]/20'
-                            : 'text-slate-400 hover:text-white hover:bg-white/8'
-                        }`}
-                      >
-                        <Pin className="w-3.5 h-3.5" aria-hidden="true" />
-                      </button>
-                    )}
                   </li>
                 );
               })}

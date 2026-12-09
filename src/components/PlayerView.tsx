@@ -69,6 +69,7 @@ import { ChatNotificationMenu, type NotificationMenuTarget } from './ChatNotific
 import { ChatOverlay, type ChatOverlayControls } from './ChatOverlay';
 import { HlsVideoPlayer } from './HlsVideoPlayer';
 import { KeyPromptBadge } from './KeyPromptBadge';
+import { MenuRangeSlider } from './MenuRangeSlider';
 
 export interface PlayerRemoteControls {
   handleBack: () => void;
@@ -1760,16 +1761,14 @@ export function PlayerView({
                     {chatSettings.opacity}%
                   </span>
                 </div>
-                <input
+                <MenuRangeSlider
                   id="chat-opacity-slider"
-                  data-tv-autofocus="true"
-                  type="range"
+                  autoFocus
                   min={20}
                   max={95}
                   step={5}
                   value={chatSettings.opacity}
-                  onChange={(e) => onUpdateChatSettings({ opacity: Number(e.target.value) })}
-                  className="tv-focusable w-full accent-[#7C5CFF] rounded"
+                  onChange={(val) => onUpdateChatSettings({ opacity: val })}
                 />
               </div>
 
@@ -1780,15 +1779,13 @@ export function PlayerView({
                     {Math.round(chatSettings.widthPercent)}%
                   </span>
                 </div>
-                <input
+                <MenuRangeSlider
                   id="chat-width-slider"
-                  type="range"
                   min={MIN_OVERLAY_WIDTH_PCT}
                   max={MAX_OVERLAY_WIDTH_PCT}
                   step={1}
                   value={chatSettings.widthPercent}
-                  onChange={(e) => onUpdateChatSettings({ widthPercent: Number(e.target.value) })}
-                  className="tv-focusable w-full accent-[#7C5CFF] rounded"
+                  onChange={(val) => onUpdateChatSettings({ widthPercent: val })}
                 />
               </div>
 
@@ -1818,20 +1815,18 @@ export function PlayerView({
                       )}
                     </div>
                   </div>
-                  <input
+                  <MenuRangeSlider
                     id="player-stream-offset-slider"
-                    data-testid="player-stream-offset-slider"
-                    type="range"
+                    testId="player-stream-offset-slider"
                     min={MIN_STREAM_OFFSET_PCT}
                     max={MAX_STREAM_OFFSET_PCT}
                     step={1}
                     value={streamOffsetPercent}
-                    onChange={(e) =>
+                    onChange={(val) =>
                       onUpdateChatSettings({
-                        streamOffsetPercent: clampStreamOffsetPercent(Number(e.target.value)),
+                        streamOffsetPercent: clampStreamOffsetPercent(val),
                       })
                     }
-                    className="tv-focusable w-full accent-[#7C5CFF] rounded"
                   />
                 </div>
               )}
@@ -1872,20 +1867,19 @@ export function PlayerView({
                   >
                     -1s
                   </button>
-                  <input
+                  <MenuRangeSlider
                     id="player-chat-delay-slider"
-                    data-testid="player-chat-delay-slider"
-                    type="range"
+                    testId="player-chat-delay-slider"
                     min={MIN_CHAT_DELAY_SEC}
                     max={MAX_CHAT_DELAY_SEC}
                     step={CHAT_DELAY_STEP_SEC}
                     value={chatDelaySeconds}
-                    onChange={(e) =>
+                    onChange={(val) =>
                       onUpdateChatSettings({
-                        chatDelaySeconds: clampChatDelaySeconds(Number(e.target.value)),
+                        chatDelaySeconds: clampChatDelaySeconds(val),
                       })
                     }
-                    className="tv-focusable flex-1 accent-[#7C5CFF] rounded"
+                    className="flex-1"
                   />
                   <button
                     type="button"

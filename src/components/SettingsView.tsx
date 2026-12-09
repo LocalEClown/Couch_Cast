@@ -6,11 +6,13 @@ import {
   Eye,
   Gamepad2,
   LayoutGrid,
+  Maximize2,
   MonitorPlay,
   RefreshCw,
   RotateCcw,
   Settings2,
   Trash2,
+  X,
 } from 'lucide-react';
 import type {
   AppUpdateStatus,
@@ -26,6 +28,7 @@ import { ControllerLayoutDiagram } from './ControllerLayoutDiagram';
 import { ControllerMappingWizard } from './ControllerMappingWizard';
 import { FlatpakView } from './FlatpakView';
 import { KeyPromptBadge } from './KeyPromptBadge';
+import { MenuRangeSlider } from './MenuRangeSlider';
 import type { GamepadLiveInputSnapshot } from '../utils/gamepadInput';
 import {
   applyDurationToAllNotificationRules,
@@ -228,6 +231,7 @@ export function SettingsView({
   const [isEmulatingMovement, setIsEmulatingMovement] = useState(false);
   const [keyboardBackHeld, setKeyboardBackHeld] = useState(false);
   const [holdBProgressPct, setHoldBProgressPct] = useState(0);
+  const [isControllerMapExpanded, setIsControllerMapExpanded] = useState(false);
   const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleteSuccess, setDeleteSuccess] = useState<string | null>(null);
@@ -241,6 +245,18 @@ export function SettingsView({
     }
   }, [initialCategory, initialCategoryNonce]);
 
+  useEffect(() => {
+    if (!isControllerMapExpanded) return undefined;
+    const handleCloseExpanded = () => {
+      if (isEmulatingMovement) return;
+      setIsControllerMapExpanded(false);
+    };
+    window.addEventListener('couchcast:close-controller-map', handleCloseExpanded);
+    return () => {
+      window.removeEventListener('couchcast:close-controller-map', handleCloseExpanded);
+    };
+  }, [isControllerMapExpanded, isEmulatingMovement]);
+
   const selectCategory = (id: PrimarySettingsCategoryId) => {
     if (capturingAction) {
       onSetCapturingAction(null);
@@ -248,6 +264,7 @@ export function SettingsView({
     if (id !== 'controller') {
       if (isWizardOpen) setIsWizardOpen(false);
       if (isEmulatingMovement) setIsEmulatingMovement(false);
+      if (isControllerMapExpanded) setIsControllerMapExpanded(false);
     }
     preserveUpdatesFocusTestIdRef.current = null;
     if (typeof window !== 'undefined' && window.scrollY !== 0) {
@@ -402,32 +419,20 @@ export function SettingsView({
   const keyPromptColored = gamepadBindings.keyPromptColored !== false;
 
   return (
-    <div className="w-full max-w-[1440px] mx-auto px-6 lg:px-10 py-8 lg:py-10 space-y-8">
-      {/* Header */}
-      <div className="border-b border-white/8 pb-6 flex flex-wrap items-center justify-between gap-4">
+    <div className="w-full max-w-[1440px] mx-auto px-6 lg:px-10 py-6 lg:py-8 space-y-6">
+      {/* Header + Top Sub-Menu Bar right underneath Settings */}
+      <div className="space-y-4 border-b border-white/8 pb-4">
         <div className="space-y-1">
           <h1 className="text-2xl lg:text-3xl font-semibold text-white tracking-tight">Settings</h1>
           <p className="text-sm text-slate-400">
             Chat and video, display and layout, controller and keymapping, notifications, and system.
           </p>
         </div>
-        <button
-          type="button"
-          data-testid="settings-reset-defaults-btn"
-          onClick={onResetDefaults}
-          className="tv-focusable inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/[0.05] hover:bg-white/10 border border-white/10 text-xs font-medium text-slate-200 whitespace-nowrap shrink-0"
-        >
-          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-          Reset Defaults
-        </button>
-      </div>
 
-      <div className="lg:grid lg:grid-cols-[224px_minmax(0,1fr)] lg:gap-8 items-start space-y-6 lg:space-y-0">
-        {/* Desktop Sticky Category Rail */}
         <nav
           aria-label="Settings categories"
           data-testid="settings-category-nav"
-          className="hidden lg:flex flex-col gap-1.5 sticky top-24 self-start"
+          className="flex items-center gap-2 overflow-x-auto tv-no-scrollbar py-1"
         >
           {SETTINGS_NAV_ITEMS.map((item, idx) => {
             const Icon = item.icon;
@@ -440,7 +445,7 @@ export function SettingsView({
                 data-tv-autofocus={idx === 0 ? 'true' : undefined}
                 aria-current={isActive ? 'page' : undefined}
                 onClick={() => selectCategory(item.id)}
-                className={`tv-focusable flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium text-left transition-all ${
+                className={`tv-focusable inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-medium whitespace-nowrap shrink-0 transition-all ${
                   isActive
                     ? 'bg-[#7C5CFF]/20 text-white border border-[#7C5CFF]/50 shadow-[0_0_14px_rgba(124,92,255,0.22)]'
                     : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.04] border border-transparent'
@@ -452,39 +457,25 @@ export function SettingsView({
                   }`}
                   aria-hidden="true"
                 />
-                <span className="truncate">{item.label}</span>
+                <span>{item.label}</span>
               </button>
             );
           })}
-        </nav>
 
-        {/* Compact Mobile/Tablet Category Strip */}
-        <nav
-          aria-label="Settings quick jump"
-          className="flex lg:hidden items-center gap-2 overflow-x-auto pb-1 border-b border-white/8"
-        >
-          {SETTINGS_NAV_ITEMS.map((item) => {
-            const isActive = activeCategory === item.id;
-            return (
-              <button
-                key={`m-${item.id}`}
-                type="button"
-                aria-current={isActive ? 'page' : undefined}
-                onClick={() => selectCategory(item.id)}
-                className={`tv-focusable px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 ${
-                  isActive
-                    ? 'bg-[#7C5CFF] text-white'
-                    : 'text-slate-300 hover:text-white bg-white/[0.04]'
-                }`}
-              >
-                {item.label}
-              </button>
-            );
-          })}
+          <button
+            type="button"
+            data-testid="settings-reset-defaults-btn"
+            onClick={onResetDefaults}
+            className="tv-focusable ml-auto inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/[0.05] hover:bg-white/10 border border-white/10 text-xs font-medium text-slate-200 whitespace-nowrap shrink-0"
+          >
+            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+            Reset Defaults
+          </button>
         </nav>
+      </div>
 
-        {/* Active Single Submenu Sheet */}
-        <main className="w-full min-w-0 space-y-8">
+      {/* Full-Width Active Single Submenu Sheet */}
+      <main className="w-full min-w-0 space-y-8">
           {/* 1. Chat and video */}
           {activeCategory === 'chat-video' && (
             <div
@@ -659,15 +650,13 @@ export function SettingsView({
                         {chatSettings.opacity}%
                       </span>
                     </div>
-                    <input
+                    <MenuRangeSlider
                       id="settings-opacity-slider"
-                      type="range"
                       min={20}
                       max={95}
                       step={5}
                       value={chatSettings.opacity}
-                      onChange={(e) => onUpdateChatSettings({ opacity: Number(e.target.value) })}
-                      className="tv-focusable w-full accent-[#7C5CFF] rounded-md"
+                      onChange={(val) => onUpdateChatSettings({ opacity: val })}
                     />
                   </div>
 
@@ -684,17 +673,13 @@ export function SettingsView({
                         {Math.round(chatSettings.widthPercent)}%
                       </span>
                     </div>
-                    <input
+                    <MenuRangeSlider
                       id="settings-width-slider"
-                      type="range"
                       min={MIN_OVERLAY_WIDTH_PCT}
                       max={MAX_OVERLAY_WIDTH_PCT}
                       step={1}
                       value={chatSettings.widthPercent}
-                      onChange={(e) =>
-                        onUpdateChatSettings({ widthPercent: Number(e.target.value) })
-                      }
-                      className="tv-focusable w-full accent-[#7C5CFF] rounded-md"
+                      onChange={(val) => onUpdateChatSettings({ widthPercent: val })}
                     />
                   </div>
 
@@ -727,20 +712,18 @@ export function SettingsView({
                           )}
                         </div>
                       </div>
-                      <input
+                      <MenuRangeSlider
                         id="settings-stream-offset-slider"
-                        data-testid="settings-stream-offset-slider"
-                        type="range"
+                        testId="settings-stream-offset-slider"
                         min={MIN_STREAM_OFFSET_PCT}
                         max={MAX_STREAM_OFFSET_PCT}
                         step={1}
                         value={streamOffsetPct}
-                        onChange={(e) =>
+                        onChange={(val) =>
                           onUpdateChatSettings({
-                            streamOffsetPercent: clampStreamOffsetPercent(Number(e.target.value)),
+                            streamOffsetPercent: clampStreamOffsetPercent(val),
                           })
                         }
-                        className="tv-focusable w-full accent-[#7C5CFF] rounded-md"
                       />
                     </div>
                   )}
@@ -769,20 +752,18 @@ export function SettingsView({
                         )}
                       </div>
                     </div>
-                    <input
+                    <MenuRangeSlider
                       id="settings-chat-delay-slider"
-                      data-testid="settings-chat-delay-slider"
-                      type="range"
+                      testId="settings-chat-delay-slider"
                       min={MIN_CHAT_DELAY_SEC}
                       max={MAX_CHAT_DELAY_SEC}
                       step={CHAT_DELAY_STEP_SEC}
                       value={chatDelaySec}
-                      onChange={(e) =>
+                      onChange={(val) =>
                         onUpdateChatSettings({
-                          chatDelaySeconds: clampChatDelaySeconds(Number(e.target.value)),
+                          chatDelaySeconds: clampChatDelaySeconds(val),
                         })
                       }
-                      className="tv-focusable w-full accent-[#7C5CFF] rounded-md"
                     />
                   </div>
 
@@ -1145,20 +1126,18 @@ export function SettingsView({
                         {sidebarSettings.widthPx}px
                       </span>
                     </div>
-                    <input
+                    <MenuRangeSlider
                       id="settings-sidebar-width-slider"
-                      data-testid="settings-sidebar-width-slider"
-                      type="range"
+                      testId="settings-sidebar-width-slider"
                       min={MIN_SIDEBAR_WIDTH}
                       max={MAX_SIDEBAR_WIDTH}
                       step={10}
                       value={sidebarSettings.widthPx}
-                      onChange={(e) =>
+                      onChange={(val) =>
                         onUpdateSidebarSettings({
-                          widthPx: clampSidebarWidth(Number(e.target.value)),
+                          widthPx: clampSidebarWidth(val),
                         })
                       }
-                      className="tv-focusable w-full accent-[#7C5CFF] rounded-md"
                     />
                   </div>
                 </div>
@@ -1213,12 +1192,60 @@ export function SettingsView({
                 data-tv-columns="true"
                 className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start"
               >
-                {/* Left Column: Large Controller Diagram + Movement Emulation Toggle */}
+                {/* Left Column: Compact Selectable Controller Map Box + Movement Emulation Toggle */}
                 <div
                   data-testid="controller-diagram-left-panel"
                   data-tv-column="controller-diagram"
-                  className="xl:col-span-7 xl:sticky xl:top-24 space-y-3.5"
+                  className="xl:col-span-6 xl:sticky xl:top-24 space-y-3.5"
                 >
+                  <button
+                    type="button"
+                    data-testid="controller-map-expand-box"
+                    onClick={() => setIsControllerMapExpanded(true)}
+                    aria-label="Open full-size interactive controller map"
+                    className="tv-focusable group block w-full text-left rounded-xl bg-[#0D121B] border border-white/12 hover:border-[#7C5CFF]/60 overflow-hidden shadow-lg transition-colors"
+                  >
+                    <div className="px-4 py-3 border-b border-white/8 flex items-center justify-between gap-2 bg-[#111620]">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                            connectedGamepad ? 'bg-emerald-400' : 'bg-slate-600'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span className="text-sm font-semibold text-white truncate">
+                          Interactive Controller Map
+                        </span>
+                      </div>
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#7C5CFF]/20 border border-[#7C5CFF]/45 text-xs font-semibold text-[#DDD6FE] group-hover:bg-[#7C5CFF]/35 shrink-0">
+                        <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        Expand &amp; Focus
+                      </span>
+                    </div>
+
+                    <ControllerLayoutDiagram
+                      compactPreview
+                      hideHeader
+                      bindings={gamepadBindings}
+                      profile={
+                        gamepadBindings.mappingProfile && gamepadBindings.mappingProfile !== 'auto'
+                          ? gamepadBindings.mappingProfile
+                          : detectedGamepadProfile
+                      }
+                      connectedGamepad={connectedGamepad}
+                      liveInput={isEmulatingMovement ? liveGamepadInput : null}
+                      capturingAction={capturingAction}
+                      hoveredAction={hoveredGamepadAction}
+                    />
+
+                    <div className="px-4 py-2.5 border-t border-white/8 bg-[#111620]/80 flex items-center justify-between gap-2 text-xs text-slate-400">
+                      <span>Select to open full-size interactive map on top of Settings</span>
+                      <span className="font-mono text-[11px] text-slate-300 shrink-0">
+                        {connectedGamepad ? 'Connected' : 'Ready'}
+                      </span>
+                    </div>
+                  </button>
+
                   <div
                     data-testid="controller-emulation-card"
                     className={`rounded-xl border px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
@@ -1285,33 +1312,13 @@ export function SettingsView({
                         : 'Emulate Movement: Off'}
                     </button>
                   </div>
-
-                  <ControllerLayoutDiagram
-                    bindings={gamepadBindings}
-                    profile={
-                      gamepadBindings.mappingProfile && gamepadBindings.mappingProfile !== 'auto'
-                        ? gamepadBindings.mappingProfile
-                        : detectedGamepadProfile
-                    }
-                    connectedGamepad={connectedGamepad}
-                    liveInput={isEmulatingMovement ? liveGamepadInput : null}
-                    capturingAction={capturingAction}
-                    hoveredAction={hoveredGamepadAction}
-                    onSelectCallout={(callout) => {
-                      if (callout.boundAction) {
-                        onSetCapturingAction(
-                          capturingAction === callout.boundAction ? null : callout.boundAction
-                        );
-                      }
-                    }}
-                  />
                 </div>
 
                 {/* Right Column: Clean, Full-Width Stacked Controller Options, Key Prompts & Bindings */}
                 <div
                   data-testid="controller-settings-right-panel"
                   data-tv-column="controller-menu"
-                  className="xl:col-span-5 space-y-5"
+                  className="xl:col-span-6 space-y-5"
                 >
                   {/* Section A: On-Screen Key Prompts (Toggle, Style: Universal/Xbox/PlayStation/Switch, Colored/Monochrome) */}
                   <div
@@ -2372,8 +2379,128 @@ export function SettingsView({
               </section>
             </div>
           )}
-        </main>
-      </div>
+      </main>
+
+      {/* Expanded Focused Full-Size Controller Map Overlay */}
+      {isControllerMapExpanded && activeCategory === 'controller' && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Expanded Interactive Controller Map"
+          data-testid="controller-map-expanded-modal"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isEmulatingMovement) {
+              setIsControllerMapExpanded(false);
+            }
+          }}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 lg:p-8"
+        >
+          <div className="w-full max-w-[1320px] max-h-[92vh] overflow-y-auto tv-scroll rounded-2xl bg-[#0D121B] border border-[#7C5CFF]/50 shadow-[0_24px_80px_rgba(0,0,0,0.88)]">
+            <div className="px-5 py-4 border-b border-white/10 bg-[#111620] flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5 min-w-0">
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                      isEmulatingMovement
+                        ? 'bg-emerald-400 animate-pulse'
+                        : connectedGamepad
+                          ? 'bg-emerald-400'
+                          : 'bg-slate-500'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <h2 className="text-base sm:text-lg font-semibold text-white">
+                    Interactive Controller Map
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-400">
+                  {isEmulatingMovement
+                    ? 'Live input test active — sticks, D-Pad, and buttons animate on the map. Hold B for 1 second to turn off.'
+                    : 'Select any callout to rebind its button, or turn on Emulate Movement to test inputs live.'}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-testid="controller-expanded-test-mode-toggle"
+                  data-tv-autofocus="true"
+                  aria-pressed={isEmulatingMovement}
+                  onClick={() => {
+                    setHoldBProgressPct(0);
+                    setKeyboardBackHeld(false);
+                    setIsEmulatingMovement((prev) => !prev);
+                  }}
+                  className={`tv-focusable px-3.5 py-2 rounded-lg border text-xs font-semibold whitespace-nowrap transition-colors ${
+                    isEmulatingMovement
+                      ? 'bg-emerald-500/25 border-emerald-400 text-emerald-100 hover:bg-emerald-500/35'
+                      : 'bg-white/[0.06] hover:bg-white/12 border-white/12 text-slate-100'
+                  }`}
+                >
+                  {isEmulatingMovement
+                    ? 'Emulate Movement: On (Hold B 1s)'
+                    : 'Emulate Movement: Off'}
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="controller-map-close-btn"
+                  onClick={() => {
+                    setHoldBProgressPct(0);
+                    setKeyboardBackHeld(false);
+                    setIsEmulatingMovement(false);
+                    setIsControllerMapExpanded(false);
+                  }}
+                  aria-label="Close expanded controller map"
+                  className="tv-focusable inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/[0.08] hover:bg-white/15 border border-white/12 text-xs font-semibold text-white"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                  Close
+                </button>
+              </div>
+            </div>
+
+            {isEmulatingMovement && holdBProgressPct > 0 && (
+              <div
+                data-testid="controller-expanded-hold-b-indicator"
+                className="px-5 py-2.5 bg-emerald-500/10 border-b border-emerald-400/25 space-y-1"
+              >
+                <div className="flex items-center justify-between text-xs font-mono text-emerald-200">
+                  <span>Holding B to exit emulation...</span>
+                  <span>{holdBProgressPct}%</span>
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-black/40 overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-400 transition-[width] duration-75"
+                    style={{ width: `${holdBProgressPct}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            <ControllerLayoutDiagram
+              hideHeader
+              bindings={gamepadBindings}
+              profile={
+                gamepadBindings.mappingProfile && gamepadBindings.mappingProfile !== 'auto'
+                  ? gamepadBindings.mappingProfile
+                  : detectedGamepadProfile
+              }
+              connectedGamepad={connectedGamepad}
+              liveInput={isEmulatingMovement ? liveGamepadInput : null}
+              capturingAction={capturingAction}
+              hoveredAction={hoveredGamepadAction}
+              onSelectCallout={(callout) => {
+                if (callout.boundAction) {
+                  onSetCapturingAction(
+                    capturingAction === callout.boundAction ? null : callout.boundAction
+                  );
+                }
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       <ControllerMappingWizard
         isOpen={isWizardOpen}

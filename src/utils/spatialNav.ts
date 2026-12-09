@@ -405,7 +405,7 @@ export function computeZoneFallbackOrder(
       push('top-banner', layout.hasTopBanner);
     } else if (direction === 'ArrowDown' && layout.settingsNavHorizontal) {
       push('main', layout.hasMain);
-    } else if (direction === 'ArrowLeft' && !layout.settingsNavHorizontal && !layout.sidebarStackedAboveMain) {
+    } else if (direction === 'ArrowLeft' && !layout.sidebarStackedAboveMain) {
       push('sidebar', layout.hasSidebar);
     } else if (direction === 'ArrowRight' && !layout.settingsNavHorizontal) {
       push('main', layout.hasMain);

@@ -1203,6 +1203,26 @@ export default function App() {
   }, [hasOpenModal, isFullscreenPlayer, playerMode]);
 
   const handleGlobalBack = useCallback(() => {
+    const activeInput = document.activeElement as HTMLInputElement | null;
+    if (
+      activeInput &&
+      activeInput.tagName === 'INPUT' &&
+      activeInput.type === 'range' &&
+      activeInput.dataset.tvRangeEditing === 'true'
+    ) {
+      activeInput.dataset.tvRangeEditing = 'false';
+      activeInput.dispatchEvent(
+        new CustomEvent('couchcast:range-editing-change', {
+          detail: { editing: false },
+          bubbles: true,
+        })
+      );
+      return;
+    }
+    if (document.querySelector('[data-testid="controller-map-expanded-modal"]')) {
+      window.dispatchEvent(new CustomEvent('couchcast:close-controller-map'));
+      return;
+    }
     if (unfollowTarget) {
       setUnfollowTarget(null);
       return;

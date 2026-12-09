@@ -20,6 +20,8 @@ interface ControllerLayoutDiagramProps {
   capturingAction: GamepadBindableAction | null;
   hoveredAction: GamepadBindableAction | null;
   onSelectCallout?: (callout: ControllerCalloutDescriptor) => void;
+  compactPreview?: boolean;
+  hideHeader?: boolean;
 }
 
 const CALLOUT_BOX_COORDS: Record<
@@ -63,6 +65,8 @@ export function ControllerLayoutDiagram({
   capturingAction,
   hoveredAction,
   onSelectCallout,
+  compactPreview = false,
+  hideHeader = false,
 }: ControllerLayoutDiagramProps) {
   const [hoveredCalloutId, setHoveredCalloutId] = useState<ControllerCalloutId | null>(null);
 
@@ -132,45 +136,55 @@ export function ControllerLayoutDiagram({
 
   return (
     <div
-      data-testid="controller-layout-diagram"
-      className="rounded-xl bg-[#0D121B] border border-white/10 overflow-hidden shadow-lg"
+      data-testid={compactPreview ? 'controller-layout-diagram-preview' : 'controller-layout-diagram'}
+      className={
+        hideHeader
+          ? 'overflow-hidden'
+          : 'rounded-xl bg-[#0D121B] border border-white/10 overflow-hidden shadow-lg'
+      }
     >
       {/* Diagram Header Strip */}
-      <div className="px-4 py-3 border-b border-white/8 flex flex-wrap items-center justify-between gap-2 bg-[#111620]">
-        <div className="flex items-center gap-2 min-w-0">
-          <span
-            className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-              connectedGamepad ? 'bg-emerald-400' : 'bg-slate-600'
-            }`}
-            aria-hidden="true"
-          />
-          <span className="text-sm font-semibold text-white">
-            Interactive Controller Map
-          </span>
-          <span className="text-xs text-slate-400 hidden sm:inline">
-            · Click any callout to rebind
-          </span>
-        </div>
+      {!hideHeader && (
+        <div className="px-4 py-3 border-b border-white/8 flex flex-wrap items-center justify-between gap-2 bg-[#111620]">
+          <div className="flex items-center gap-2 min-w-0">
+            <span
+              className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                connectedGamepad ? 'bg-emerald-400' : 'bg-slate-600'
+              }`}
+              aria-hidden="true"
+            />
+            <span className="text-sm font-semibold text-white">
+              Interactive Controller Map
+            </span>
+            <span className="text-xs text-slate-400 hidden sm:inline">
+              · Click any callout to rebind
+            </span>
+          </div>
 
-        <div
-          data-testid="controller-live-input-readout"
-          aria-live="polite"
-          className="text-xs font-mono tabular-nums shrink-0"
-        >
-          {livePressedSummary ? (
-            <span className="text-[#C4B5FD] font-semibold">
-              Active: {livePressedSummary}
-            </span>
-          ) : (
-            <span className="text-slate-400">
-              {connectedGamepad ? 'Ready · Press buttons to test' : 'Connect controller for live test'}
-            </span>
-          )}
+          <div
+            data-testid="controller-live-input-readout"
+            aria-live="polite"
+            className="text-xs font-mono tabular-nums shrink-0"
+          >
+            {livePressedSummary ? (
+              <span className="text-[#C4B5FD] font-semibold">
+                Active: {livePressedSummary}
+              </span>
+            ) : (
+              <span className="text-slate-400">
+                {connectedGamepad ? 'Ready · Press buttons to test' : 'Connect controller for live test'}
+              </span>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Steam-style Interactive Vector Controller & Leader-Line Diagram */}
-      <div className="p-3 sm:p-4 bg-[radial-gradient(circle_at_50%_48%,rgba(124,92,255,0.14),transparent_65%)]">
+      <div
+        className={`${
+          compactPreview ? 'p-2.5 sm:p-3' : 'p-4 sm:p-6'
+        } bg-[radial-gradient(circle_at_50%_48%,rgba(124,92,255,0.14),transparent_65%)]`}
+      >
         <svg
           viewBox="0 0 960 508"
           role="img"
@@ -612,61 +626,109 @@ export function ControllerLayoutDiagram({
                 height={box.height}
                 className="overflow-visible"
               >
-                <button
-                  type="button"
-                  data-testid={`controller-callout-${callout.id}`}
-                  data-pressed={callout.isPressed ? 'true' : 'false'}
-                  onMouseEnter={() => setHoveredCalloutId(callout.id)}
-                  onMouseLeave={() =>
-                    setHoveredCalloutId((curr) => (curr === callout.id ? null : curr))
-                  }
-                  onFocus={() => setHoveredCalloutId(callout.id)}
-                  onBlur={() =>
-                    setHoveredCalloutId((curr) => (curr === callout.id ? null : curr))
-                  }
-                  onClick={() => {
-                    if (clickable) {
-                      onSelectCallout?.(callout);
-                    }
-                  }}
-                  aria-label={`${callout.hardwareLabel}: ${callout.actionLabel}${
-                    callout.isPressed ? ' (currently pressed)' : ''
-                  }`}
-                  className={`tv-focusable w-full h-full px-3 py-1.5 rounded-lg border flex flex-col justify-center transition-colors ${
-                    isTop ? 'items-center text-center' : isRight ? 'items-start text-left' : 'items-end text-right'
-                  } ${
-                    callout.isPressed
-                      ? 'bg-[#7C5CFF] border-[#DDD6FE] text-white shadow-lg'
-                      : callout.isCapturing
-                        ? 'bg-[#7C5CFF]/30 border-[#7C5CFF] text-white'
-                        : lit
-                          ? 'bg-[#1D2235] border-[#7C5CFF] text-white'
-                          : 'bg-[#121723]/95 border-white/15 text-slate-100 hover:border-white/30 hover:bg-[#171E2E]'
-                  } ${clickable ? 'cursor-pointer' : 'cursor-default'}`}
-                >
-                  <span
-                    className={`w-full truncate font-mono text-[13px] font-bold uppercase tracking-wider leading-tight ${
+                {compactPreview ? (
+                  <div
+                    data-pressed={callout.isPressed ? 'true' : 'false'}
+                    className={`pointer-events-none w-full h-full px-3 py-1.5 rounded-lg border flex flex-col justify-center ${
+                      isTop
+                        ? 'items-center text-center'
+                        : isRight
+                          ? 'items-start text-left'
+                          : 'items-end text-right'
+                    } ${
                       callout.isPressed
-                        ? 'text-white'
-                        : lit
-                          ? 'text-[#C4B5FD]'
-                          : 'text-[#A78BFA]'
+                        ? 'bg-[#7C5CFF] border-[#DDD6FE] text-white shadow-lg'
+                        : callout.isCapturing
+                          ? 'bg-[#7C5CFF]/30 border-[#7C5CFF] text-white'
+                          : lit
+                            ? 'bg-[#1D2235] border-[#7C5CFF] text-white'
+                            : 'bg-[#121723]/95 border-white/15 text-slate-100'
                     }`}
                   >
-                    {callout.hardwareLabel}
-                  </span>
-                  <span
-                    className={`w-full truncate text-[15px] font-semibold leading-tight mt-0.5 ${
-                      callout.isPressed
-                        ? 'text-white'
-                        : callout.boundAction || callout.buttonIndex === null
+                    <span
+                      className={`w-full truncate font-mono text-[13px] font-bold uppercase tracking-wider leading-tight ${
+                        callout.isPressed
                           ? 'text-white'
-                          : 'text-slate-400'
+                          : lit
+                            ? 'text-[#C4B5FD]'
+                            : 'text-[#A78BFA]'
+                      }`}
+                    >
+                      {callout.hardwareLabel}
+                    </span>
+                    <span
+                      className={`w-full truncate text-[15px] font-semibold leading-tight mt-0.5 ${
+                        callout.isPressed
+                          ? 'text-white'
+                          : callout.boundAction || callout.buttonIndex === null
+                            ? 'text-white'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      {callout.isCapturing ? 'Press any button...' : callout.actionLabel}
+                    </span>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid={`controller-callout-${callout.id}`}
+                    data-pressed={callout.isPressed ? 'true' : 'false'}
+                    onMouseEnter={() => setHoveredCalloutId(callout.id)}
+                    onMouseLeave={() =>
+                      setHoveredCalloutId((curr) => (curr === callout.id ? null : curr))
+                    }
+                    onFocus={() => setHoveredCalloutId(callout.id)}
+                    onBlur={() =>
+                      setHoveredCalloutId((curr) => (curr === callout.id ? null : curr))
+                    }
+                    onClick={() => {
+                      if (clickable) {
+                        onSelectCallout?.(callout);
+                      }
+                    }}
+                    aria-label={`${callout.hardwareLabel}: ${callout.actionLabel}${
+                      callout.isPressed ? ' (currently pressed)' : ''
                     }`}
+                    className={`tv-focusable w-full h-full px-3 py-1.5 rounded-lg border flex flex-col justify-center transition-colors ${
+                      isTop
+                        ? 'items-center text-center'
+                        : isRight
+                          ? 'items-start text-left'
+                          : 'items-end text-right'
+                    } ${
+                      callout.isPressed
+                        ? 'bg-[#7C5CFF] border-[#DDD6FE] text-white shadow-lg'
+                        : callout.isCapturing
+                          ? 'bg-[#7C5CFF]/30 border-[#7C5CFF] text-white'
+                          : lit
+                            ? 'bg-[#1D2235] border-[#7C5CFF] text-white'
+                            : 'bg-[#121723]/95 border-white/15 text-slate-100 hover:border-white/30 hover:bg-[#171E2E]'
+                    } ${clickable ? 'cursor-pointer' : 'cursor-default'}`}
                   >
-                    {callout.isCapturing ? 'Press any button...' : callout.actionLabel}
-                  </span>
-                </button>
+                    <span
+                      className={`w-full truncate font-mono text-[13px] font-bold uppercase tracking-wider leading-tight ${
+                        callout.isPressed
+                          ? 'text-white'
+                          : lit
+                            ? 'text-[#C4B5FD]'
+                            : 'text-[#A78BFA]'
+                      }`}
+                    >
+                      {callout.hardwareLabel}
+                    </span>
+                    <span
+                      className={`w-full truncate text-[15px] font-semibold leading-tight mt-0.5 ${
+                        callout.isPressed
+                          ? 'text-white'
+                          : callout.boundAction || callout.buttonIndex === null
+                            ? 'text-white'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      {callout.isCapturing ? 'Press any button...' : callout.actionLabel}
+                    </span>
+                  </button>
+                )}
               </foreignObject>
             );
           })}

@@ -256,6 +256,16 @@ function isRangeInput(el: Element | null): el is HTMLInputElement {
   );
 }
 
+function setRangeEditingState(el: HTMLInputElement, editing: boolean): void {
+  el.dataset.tvRangeEditing = editing ? 'true' : 'false';
+  el.dispatchEvent(
+    new CustomEvent('couchcast:range-editing-change', {
+      detail: { editing },
+      bubbles: true,
+    })
+  );
+}
+
 function setRemoteInputMode(active: boolean) {
   try {
     document.documentElement.dataset.inputMode = active ? 'remote' : 'pointer';
@@ -841,21 +851,38 @@ export function useSpatialNavigation({
         const currentActive: HTMLElement = resolvedActive;
 
         if (isRangeInput(currentActive)) {
+          const requiresToggle = currentActive.dataset.tvRangeToggle === 'true';
+          const isEditingRange = currentActive.dataset.tvRangeEditing === 'true';
           const usesVerticalAdjust = currentActive.dataset.tvRangeKeys === 'vertical';
-          if (usesVerticalAdjust && (direction === 'ArrowUp' || direction === 'ArrowDown')) {
-            adjustRangeSlider(currentActive, direction === 'ArrowUp' ? 1 : -1);
-            return true;
-          }
-          if (!usesVerticalAdjust && (direction === 'ArrowLeft' || direction === 'ArrowRight')) {
-            const min = Number(currentActive.min) || 0;
-            const max = Number(currentActive.max) || 100;
-            const cur = Number(currentActive.value) || 0;
-            const atBoundary =
-              (direction === 'ArrowLeft' && cur <= min) ||
-              (direction === 'ArrowRight' && cur >= max);
-            if (!atBoundary) {
-              adjustRangeSlider(currentActive, direction === 'ArrowRight' ? 1 : -1);
+
+          if (requiresToggle) {
+            if (isEditingRange) {
+              if (usesVerticalAdjust && (direction === 'ArrowUp' || direction === 'ArrowDown')) {
+                adjustRangeSlider(currentActive, direction === 'ArrowUp' ? 1 : -1);
+              } else if (
+                !usesVerticalAdjust &&
+                (direction === 'ArrowLeft' || direction === 'ArrowRight')
+              ) {
+                adjustRangeSlider(currentActive, direction === 'ArrowRight' ? 1 : -1);
+              }
               return true;
+            }
+          } else {
+            if (usesVerticalAdjust && (direction === 'ArrowUp' || direction === 'ArrowDown')) {
+              adjustRangeSlider(currentActive, direction === 'ArrowUp' ? 1 : -1);
+              return true;
+            }
+            if (!usesVerticalAdjust && (direction === 'ArrowLeft' || direction === 'ArrowRight')) {
+              const min = Number(currentActive.min) || 0;
+              const max = Number(currentActive.max) || 100;
+              const cur = Number(currentActive.value) || 0;
+              const atBoundary =
+                (direction === 'ArrowLeft' && cur <= min) ||
+                (direction === 'ArrowRight' && cur >= max);
+              if (!atBoundary) {
+                adjustRangeSlider(currentActive, direction === 'ArrowRight' ? 1 : -1);
+                return true;
+              }
             }
           }
         }
@@ -991,26 +1018,26 @@ export function useSpatialNavigation({
               const pool = byZone[targetZone];
               if (pool.length === 0) continue;
 
-              // Left from Header tab or Browse/Followed/Search main cards jumps straight to topmost pinned or top sidebar channel
+              // Left from Header tab, Settings top bar, or main cards jumps straight to topmost pinned or top sidebar channel
               if (
                 targetZone === 'sidebar' &&
                 direction === 'ArrowLeft' &&
-                (zone === 'header' || zone === 'main')
+                (zone === 'header' || zone === 'settings-nav' || zone === 'main')
               ) {
                 const topChannel = getTopSidebarChannelTarget(pool);
                 if (topChannel) return focusElement(topChannel);
               }
 
-              // Entering desktop/mobile settings-nav focuses the active category tab cleanly
-              if (targetZone === 'settings-nav' && (direction === 'ArrowLeft' || direction === 'ArrowRight' || zone === 'sidebar')) {
+              // Entering settings-nav from any adjacent zone focuses the active category tab cleanly
+              if (targetZone === 'settings-nav') {
                 const activeCat = pool.find((el) => el.getAttribute('aria-current') === 'page');
                 if (activeCat) return focusElement(activeCat);
               }
 
-              // Entering a Settings sub-menu from the left category rail (e.g. System) always starts at the top control
+              // Entering a Settings sub-menu from the category bar (Down or Right) always starts at the top control
               if (
                 zone === 'settings-nav' &&
-                direction === 'ArrowRight' &&
+                (direction === 'ArrowRight' || direction === 'ArrowDown') &&
                 targetZone === 'main'
               ) {
                 const topSubmenuControl = findTopMostCandidate(toCandidates(pool));
@@ -1070,6 +1097,11 @@ export function useSpatialNavigation({
         return false;
       }
       if (active.dataset.holdConfirm === 'true') {
+        return true;
+      }
+      if (isRangeInput(active) && active.dataset.tvRangeToggle === 'true') {
+        const nextEditing = active.dataset.tvRangeEditing !== 'true';
+        setRangeEditingState(active, nextEditing);
         return true;
       }
       if (isTextInput(active)) {
@@ -1333,6 +1365,16 @@ export function useSpatialNavigation({
           }
         }
 
+        if (
+          (e.key === 'Enter' || e.key === ' ' || e.key === 'Select' || e.key === 'NumpadEnter') &&
+          isRangeInput(active) &&
+          active.dataset.tvRangeToggle === 'true'
+        ) {
+          e.preventDefault();
+          activateFocused();
+          return;
+        }
+
         if (e.key === 'Enter') {
           if (
             active &&
@@ -1365,6 +1407,10 @@ export function useSpatialNavigation({
         ) {
           e.preventDefault();
           setRemoteInputMode(true);
+          if (isRangeInput(active) && active.dataset.tvRangeEditing === 'true') {
+            setRangeEditingState(active, false);
+            return;
+          }
           handlersRef.current.onBack?.();
           return;
         }
