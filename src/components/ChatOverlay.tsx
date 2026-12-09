@@ -48,10 +48,6 @@ import {
   type OverlayBoxPct,
 } from '../utils/chatOverlayGeometry';
 import {
-  clampChatDelaySeconds,
-  formatChatDelayLabel,
-} from '../utils/chatDelayQueue';
-import {
   evaluateChatScroll,
   USER_SCROLL_INTENT_WINDOW_MS,
 } from '../utils/chatScrollPause';
@@ -828,7 +824,6 @@ export function ChatOverlay({
           ? topEvent.kind
           : 'closed';
   const isTopBannerOpen = activeBannerKind !== 'closed';
-  const activeDelaySec = clampChatDelaySeconds(settings.chatDelaySeconds);
 
   const overlayPositionStyle = isOverlay
     ? effectiveBox
@@ -1999,16 +1994,6 @@ export function ChatOverlay({
           placeholder="type in chat"
           className="tv-focusable flex-1 min-w-0 bg-white/5 border border-white/10 rounded-lg px-2.5 py-2 text-sm text-white placeholder:text-slate-400 focus:border-[#7C5CFF]"
         />
-
-        {activeDelaySec > 0 && (
-          <span
-            data-testid="chat-delay-indicator"
-            title={`Chat delayed by ${formatChatDelayLabel(activeDelaySec)}`}
-            className="font-mono tabular-nums text-[10px] text-amber-300 shrink-0 px-1.5 py-1 rounded bg-amber-500/15 border border-amber-400/25"
-          >
-            {formatChatDelayLabel(activeDelaySec)}
-          </span>
-        )}
 
         <button
           type="submit"
