@@ -582,7 +582,7 @@ export default function App() {
     if (updateSplash?.phase !== 'complete') return undefined;
     const timer = window.setTimeout(() => {
       setUpdateSplash((curr) => (curr?.phase === 'complete' ? null : curr));
-    }, 1350);
+    }, 520);
     return () => window.clearTimeout(timer);
   }, [updateSplash?.phase]);
 
@@ -598,8 +598,8 @@ export default function App() {
         toVersion,
       });
 
-      // Let the animated splash screen display smoothly before swapping bundles or handing off
-      await new Promise((resolve) => window.setTimeout(resolve, 1100));
+      // Let the overlay fade in cleanly before closing/restarting the app
+      await new Promise((resolve) => window.setTimeout(resolve, 260));
 
       try {
         const res = await fetch('/api/updates/restart', { method: 'POST' });
@@ -630,20 +630,13 @@ export default function App() {
 
   const handleInstallUpdate = useCallback(async () => {
     const fromVersion = sanitizeSplashVersion(updateStatus?.currentVersion, '1.0.0');
-    const targetVersion = sanitizeSplashVersion(updateStatus?.latestVersion, fromVersion);
     setIsInstallingUpdate(true);
     setUpdateActionError(null);
-    setUpdateSplash({
-      phase: 'downloading',
-      fromVersion,
-      toVersion: targetVersion,
-    });
     try {
       const res = await fetch('/api/updates/install', { method: 'POST' });
       const data = (await res.json()) as AppUpdateStatus & { error?: string; status?: AppUpdateStatus };
       if (!res.ok) {
         if (data.status) setUpdateStatus(data.status);
-        setUpdateSplash(null);
         setUpdateActionError(data.error || 'Failed to download and verify update bundle.');
         return;
       }
@@ -653,15 +646,13 @@ export default function App() {
         await applyStagedUpdateWithSplash(fromVersion, data.pendingRestartVersion);
         return;
       }
-      setUpdateSplash(null);
     } catch (error: unknown) {
       logOperationError('updates.install', error);
-      setUpdateSplash(null);
       setUpdateActionError('Failed to download update bundle.');
     } finally {
       setIsInstallingUpdate(false);
     }
-  }, [updateStatus?.currentVersion, updateStatus?.latestVersion, applyStagedUpdateWithSplash]);
+  }, [updateStatus?.currentVersion, applyStagedUpdateWithSplash]);
 
   const handleRestoreBuiltinUpdate = useCallback(async () => {
     setUpdateActionError(null);
