@@ -1080,25 +1080,25 @@ export function ChatOverlay({
         data-banner-open={isTopBannerOpen ? 'true' : 'false'}
         data-banner-kind={activeBannerKind}
         aria-hidden={!isTopBannerOpen}
-        className={`shrink-0 grid transition-[grid-template-rows,opacity] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        className={`shrink-0 w-full grid grid-cols-[minmax(0,1fr)] transition-[grid-template-rows,opacity] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] ${
           isTopBannerOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0 pointer-events-none'
         }`}
       >
-        <div className={`${isTopBannerOpen ? 'overflow-visible' : 'overflow-hidden'} min-h-0`}>
+        <div className={`${isTopBannerOpen ? 'overflow-visible' : 'overflow-hidden'} min-h-0 min-w-0 w-full`}>
           <div
-            className={`transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+            className={`min-w-0 w-full transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
               isTopBannerOpen ? 'translate-y-0 scale-100 opacity-100' : '-translate-y-3 scale-[0.96] opacity-0'
             }`}
           >
             {isOverlay && isEditingLayout ? (
-              <div className="p-2.5 pb-2 border-b border-white/10 bg-[#0A0D13]/70">
+              <div className="px-3 py-2 border-b border-white/10 bg-[#0A0D13]/70">
                 <div
                   data-testid="chat-layout-editor-bar"
                   onPointerDown={(e) => {
                     if ((e.target as HTMLElement).closest('button')) return;
                     startPointerGesture(e, 'move');
                   }}
-                  className="relative overflow-hidden rounded-xl border border-[#7C5CFF]/45 bg-gradient-to-br from-[#1B2233]/96 via-[#141926]/96 to-[#0E121C]/98 px-3 py-2.5 pl-4 space-y-2 shadow-[0_10px_28px_rgba(0,0,0,0.48)] cursor-move cc-chat-banner-in"
+                  className="relative w-full overflow-hidden rounded-xl border border-[#7C5CFF]/45 bg-gradient-to-br from-[#1B2233]/96 via-[#141926]/96 to-[#0E121C]/98 px-3 py-2.5 pl-4 space-y-2 shadow-[0_10px_28px_rgba(0,0,0,0.48)] cursor-move cc-chat-banner-in"
                 >
                   <span
                     aria-hidden="true"
@@ -1182,10 +1182,10 @@ export function ChatOverlay({
                 </div>
               </div>
             ) : isOverlay && isOverlayFocused ? (
-              <div className="p-2.5 pb-2 border-b border-white/10 bg-[#0A0D13]/70">
+              <div className="px-3 py-2 border-b border-white/10 bg-[#0A0D13]/70">
                 <div
                   data-testid="chat-overlay-selected-banner"
-                  className="relative overflow-hidden rounded-xl border border-[#7C5CFF]/45 bg-gradient-to-br from-[#1B2233]/96 via-[#141926]/96 to-[#0E121C]/98 px-3 py-2 pl-4 flex items-center justify-between gap-2.5 shadow-[0_10px_28px_rgba(0,0,0,0.48)] cc-chat-banner-in"
+                  className="relative w-full overflow-hidden rounded-xl border border-[#7C5CFF]/45 bg-gradient-to-br from-[#1B2233]/96 via-[#141926]/96 to-[#0E121C]/98 px-3 py-2 pl-4 flex items-center justify-between gap-2.5 shadow-[0_10px_28px_rgba(0,0,0,0.48)] cc-chat-banner-in"
                 >
                   <span
                     aria-hidden="true"
@@ -1219,28 +1219,30 @@ export function ChatOverlay({
                     ? 'Open Poll Menu'
                     : 'Open Prediction Menu';
                 return (
-                  <div className="px-2.5 py-1.5 border-b border-white/10 bg-[#0A0D13]/65">
+                  <div className="px-3 py-2 border-b border-white/10 bg-[#0A0D13]/65 flex justify-center">
                     <div
                       key={renderedTopEvent.id}
                       data-testid="chat-event-banner"
                       data-event-kind={renderedTopEvent.kind}
-                      className={`relative overflow-visible rounded-xl border bg-gradient-to-br from-[#1A2132]/96 via-[#141926]/96 to-[#0E121C]/98 ${
-                        showBannerActionBtn ? 'ml-2 pl-6' : 'pl-3.5'
-                      } pr-2.5 py-2 shadow-[0_10px_28px_rgba(0,0,0,0.48)] backdrop-blur-md cc-chat-banner-in ${style.cardBorder}`}
+                      className={`relative w-full min-w-0 overflow-visible rounded-xl border bg-gradient-to-br from-[#1A2132]/96 via-[#141926]/96 to-[#0E121C]/98 ${
+                        showBannerActionBtn ? 'pl-6 pr-3' : 'pl-3.5 pr-3'
+                      } py-2 shadow-[0_10px_28px_rgba(0,0,0,0.48)] backdrop-blur-md cc-chat-banner-in ${style.cardBorder}`}
                     >
                       {/* Half-in / half-out left action button ONLY when the notification is a Poll or Prediction */}
                       {showBannerActionBtn && (
-                        <button
-                          ref={bannerActionBtnRef}
-                          type="button"
-                          data-testid="chat-event-action-btn"
-                          onClick={() => onOpenNotificationMenu?.({ event: renderedTopEvent })}
-                          aria-label={actionButtonTitle}
-                          title={actionButtonTitle}
-                          className="tv-focusable absolute -left-[17px] top-1/2 -mt-[17px] z-30 w-[34px] h-[34px] rounded-full border border-[#7C5CFF]/75 bg-[#161D2E] hover:bg-[#7C5CFF] text-white shadow-[0_6px_18px_rgba(0,0,0,0.65)] flex items-center justify-center transition-colors"
-                        >
-                          <EventIcon className="w-4 h-4" aria-hidden="true" />
-                        </button>
+                        <div className="absolute -left-[17px] top-1/2 -translate-y-1/2 z-30">
+                          <button
+                            ref={bannerActionBtnRef}
+                            type="button"
+                            data-testid="chat-event-action-btn"
+                            onClick={() => onOpenNotificationMenu?.({ event: renderedTopEvent })}
+                            aria-label={actionButtonTitle}
+                            title={actionButtonTitle}
+                            className="tv-focusable w-[34px] h-[34px] rounded-full border border-[#7C5CFF]/75 bg-[#161D2E] hover:bg-[#7C5CFF] text-white shadow-[0_6px_18px_rgba(0,0,0,0.65)] flex items-center justify-center transition-colors"
+                          >
+                            <EventIcon className="w-4 h-4" aria-hidden="true" />
+                          </button>
+                        </div>
                       )}
 
                       {/* Inner clipped decoration layer so card glow/sheen stays rounded while button straddles left edge */}
@@ -1257,9 +1259,9 @@ export function ChatOverlay({
                         <span className="absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/10 to-transparent cc-chat-alert-sheen" />
                       </div>
 
-                      <div className="relative z-10 flex items-start gap-2">
+                      <div className="relative z-10 flex items-center gap-2.5">
                         <div
-                          className={`w-6 h-6 rounded-md border flex items-center justify-center shrink-0 mt-0.5 ${style.medallion}`}
+                          className={`w-6 h-6 rounded-md border flex items-center justify-center shrink-0 ${style.medallion}`}
                         >
                           <EventIcon className="w-3.5 h-3.5" aria-hidden="true" />
                         </div>
@@ -1279,7 +1281,7 @@ export function ChatOverlay({
                                 data-testid="chat-event-dismiss-btn"
                                 onClick={() => onDismissTopEvent(renderedTopEvent.id)}
                                 aria-label="Dismiss chat banner"
-                                className="p-0.5 -mr-0.5 -mt-0.5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition-colors shrink-0"
+                                className="p-0.5 -mr-0.5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition-colors shrink-0"
                               >
                                 <X className="w-3.5 h-3.5" aria-hidden="true" />
                               </button>
