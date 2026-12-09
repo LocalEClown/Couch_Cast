@@ -264,6 +264,37 @@ export function findCrossZoneCandidate<T>(
   return bestId;
 }
 
+/**
+ * Selects the topmost (and leftmost within the top visual row) focusable candidate.
+ * Used when entering a Settings sub-menu sheet from the left category rail so pressing Right
+ * from lower tabs (like System) always lands on the top control of the sub-menu.
+ */
+export function findTopMostCandidate<T>(
+  candidates: ReadonlyArray<SpatialCandidate<T>>
+): T | null {
+  let best: SpatialCandidate<T> | null = null;
+  const SAME_ROW_TOLERANCE_PX = 12;
+
+  for (const cand of candidates) {
+    const r = cand.rect;
+    if (r.width <= 0 || r.height <= 0) continue;
+
+    if (!best) {
+      best = cand;
+      continue;
+    }
+
+    const topDiff = r.top - best.rect.top;
+    if (topDiff < -SAME_ROW_TOLERANCE_PX) {
+      best = cand;
+    } else if (Math.abs(topDiff) <= SAME_ROW_TOLERANCE_PX && r.left < best.rect.left) {
+      best = cand;
+    }
+  }
+
+  return best ? best.id : null;
+}
+
 export type PageZone =
   | 'top-banner'
   | 'header'

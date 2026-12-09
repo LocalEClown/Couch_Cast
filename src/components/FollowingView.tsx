@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Compass, Heart, Pin, Plus } from 'lucide-react';
+import { Compass, Heart, Pin } from 'lucide-react';
 import type { StreamChannel, VideoPreviewSettings } from '../types/twitch';
-import { formatViewerCount, validateChannelLogin } from '../utils/bttvParser';
+import { formatViewerCount } from '../utils/bttvParser';
 import { isLoginInList } from '../utils/followState';
 import { useChannelHold } from '../hooks/useChannelHold';
 import { LiveStreamPreview } from './LiveStreamPreview';
@@ -21,7 +21,6 @@ interface FollowingViewProps {
   onRequestUnfollow?: (channel: StreamChannel) => void;
   onUnfollow?: (channelOrLogin: any) => void;
   onTogglePin: (login: string) => void;
-  onAddFollowByLogin?: (login: string) => void;
   onNavigateBrowse?: () => void;
   onGoBrowse?: () => void;
   onGoSearch?: () => void;
@@ -35,30 +34,16 @@ export function FollowingView({
   videoPreview,
   onSelectChannel,
   onInspectChannel,
-  onAddFollowByLogin,
   onNavigateBrowse,
+  onGoBrowse,
 }: FollowingViewProps) {
-  const [channelInput, setChannelInput] = useState('');
-  const [inputError, setInputError] = useState<string | null>(null);
   const [activePreviewKey, setActivePreviewKey] = useState<string | null>(null);
   const { getHoldHandlers } = useChannelHold(onSelectChannel, onInspectChannel);
 
-  const handleAddSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const result = validateChannelLogin(channelInput);
-    if (!result.valid) {
-      setInputError(result.error ?? 'Invalid channel name');
-      return;
-    }
-    setInputError(null);
-    setChannelInput('');
-    onAddFollowByLogin?.(result.login);
-  };
-
   return (
     <main className="px-6 lg:px-8 py-8 space-y-8">
-      {/* Header + Add Twitch Channel Form */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 border-b border-white/10 pb-8">
+      {/* Header */}
+      <div className="border-b border-white/10 pb-8">
         <div className="space-y-1.5">
           <h1 className="text-3xl font-semibold text-white">Followed Channels</h1>
           <p className="text-sm text-slate-400">
@@ -67,44 +52,7 @@ export function FollowingView({
               : `Your followed Twitch channels (${followedChannels.length}). Press A on any card to watch, or hold A for Pin, Unfollow, and VODs.`}
           </p>
         </div>
-
-        <form
-          onSubmit={handleAddSubmit}
-          noValidate
-          className="flex flex-col sm:flex-row sm:items-center gap-2.5 w-full lg:w-auto"
-        >
-          <div className="flex-1 sm:w-72">
-            <label htmlFor="follow-channel-input" className="sr-only">
-              Follow Twitch channel by username
-            </label>
-            <input
-              id="follow-channel-input"
-              type="text"
-              value={channelInput}
-              onChange={(e) => {
-                setChannelInput(e.target.value);
-                if (inputError) setInputError(null);
-              }}
-              placeholder="Follow by Twitch username..."
-              aria-invalid={Boolean(inputError)}
-              className="tv-focusable w-full px-3.5 py-2.5 rounded-lg bg-[#141923] border border-white/12 text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-[#7C5CFF]"
-            />
-          </div>
-          <button
-            type="submit"
-            className="tv-focusable inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#7C5CFF] hover:bg-[#6D4AEF] text-sm font-semibold text-white whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-4 h-4" aria-hidden="true" />
-            Follow Channel
-          </button>
-        </form>
       </div>
-
-      {inputError && (
-        <p role="alert" className="text-sm text-rose-400 -mt-4">
-          {inputError}
-        </p>
-      )}
 
       {pinLimitNotice && (
         <p role="status" className="text-sm text-amber-300 -mt-4">
@@ -120,13 +68,13 @@ export function FollowingView({
           <div className="space-y-2">
             <h2 className="text-xl font-semibold text-white">No followed channels yet</h2>
             <p className="text-sm text-slate-400">
-              Enter any Twitch username above or browse live channels to build your personal TV guide.
+              Use the Search tab or browse live channels to build your personal TV guide.
             </p>
           </div>
           <button
             type="button"
             data-tv-autofocus="true"
-            onClick={onNavigateBrowse}
+            onClick={onNavigateBrowse ?? onGoBrowse}
             className="tv-focusable inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#7C5CFF] hover:bg-[#6D4AEF] text-sm font-semibold text-white"
           >
             <Compass className="w-4 h-4" aria-hidden="true" />

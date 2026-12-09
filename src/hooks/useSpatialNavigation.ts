@@ -6,6 +6,7 @@ import {
   findColumnTransitionCandidate,
   findCrossZoneCandidate,
   findNextSpatialCandidate,
+  findTopMostCandidate,
   resolvePlayerNavIntent,
   selectFocusFallbackCandidate,
   type FocusAnchorSnapshot,
@@ -778,8 +779,9 @@ export function useSpatialNavigation({
         const focusables = getFocusableElements(scope, activeInPip);
         if (focusables.length === 0) return false;
 
-        let resolvedActive = active;
-        if (!resolvedActive || !focusables.includes(resolvedActive)) {
+        let resolvedActive: HTMLElement | null =
+          active && focusables.includes(active) ? active : null;
+        if (!resolvedActive) {
           const last = lastFocusedRef.current;
           const bySameEl = last.el && focusables.includes(last.el) ? last.el : null;
           if (bySameEl) {
@@ -806,13 +808,36 @@ export function useSpatialNavigation({
           }
 
           if (!resolvedActive) {
+            if (scope === document && direction === 'ArrowLeft') {
+              const sidebarEls = focusables.filter((el) => getElementPageZone(el) === 'sidebar');
+              const mainEls = focusables.filter((el) => getElementPageZone(el) === 'main');
+              const sidebarRect = toBoundingRect(sidebarEls);
+              const mainRect = toBoundingRect(mainEls);
+              const sidebarStackedAboveMain = Boolean(
+                sidebarRect &&
+                  mainRect &&
+                  sidebarRect.bottom <= mainRect.top + 24 &&
+                  Math.min(sidebarRect.right, mainRect.right) -
+                    Math.max(sidebarRect.left, mainRect.left) >
+                    Math.min(sidebarRect.width, mainRect.width) * 0.35
+              );
+              if (sidebarEls.length > 0 && !sidebarStackedAboveMain) {
+                const topChannel = getTopSidebarChannelTarget(sidebarEls);
+                if (topChannel) return focusElement(topChannel);
+              }
+            }
+            if (scope === document && direction === 'ArrowUp') {
+              const currentHeaderTab = document.querySelector<HTMLElement>(
+                'header [aria-current="page"]'
+              );
+              if (currentHeaderTab && isElementVisible(currentHeaderTab)) {
+                return focusElement(currentHeaderTab);
+              }
+            }
             return focusFirstInScope();
           }
         }
 
-        if (!resolvedActive) {
-          return focusFirstInScope();
-        }
         const currentActive: HTMLElement = resolvedActive;
 
         if (isRangeInput(currentActive)) {
@@ -980,6 +1005,16 @@ export function useSpatialNavigation({
               if (targetZone === 'settings-nav' && (direction === 'ArrowLeft' || direction === 'ArrowRight' || zone === 'sidebar')) {
                 const activeCat = pool.find((el) => el.getAttribute('aria-current') === 'page');
                 if (activeCat) return focusElement(activeCat);
+              }
+
+              // Entering a Settings sub-menu from the left category rail (e.g. System) always starts at the top control
+              if (
+                zone === 'settings-nav' &&
+                direction === 'ArrowRight' &&
+                targetZone === 'main'
+              ) {
+                const topSubmenuControl = findTopMostCandidate(toCandidates(pool));
+                if (topSubmenuControl) return focusElement(topSubmenuControl);
               }
 
               // Entering sidebar from right uses primary row buttons (not small pin/follow buttons)

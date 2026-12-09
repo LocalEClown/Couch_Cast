@@ -8,6 +8,7 @@ import {
   findColumnTransitionCandidate,
   findCrossZoneCandidate,
   findNextSpatialCandidate,
+  findTopMostCandidate,
   resolvePlayerNavIntent,
   resolvePlayerVerticalShortcut,
   selectFocusFallbackCandidate,
@@ -283,6 +284,19 @@ describe('findCrossZoneCandidate', () => {
       { id: 'side-bot', rect: rect(20, 760, 180, 44) },
     ];
     assert.equal(findCrossZoneCandidate(mainCard, sidebarItems, 'ArrowLeft'), 'side-mid');
+  });
+});
+
+describe('findTopMostCandidate', () => {
+  it('selects the topmost (and leftmost on the top row) control in a Settings sub-menu instead of a same-height lower control', () => {
+    const systemSheetControls: Array<SpatialCandidate<string>> = [
+      { id: 'system-mid-same-height', rect: rect(360, 420, 180, 40) },
+      { id: 'system-top-right', rect: rect(560, 142, 140, 38) },
+      { id: 'system-top-left', rect: rect(360, 140, 170, 38) },
+      { id: 'system-bottom', rect: rect(360, 680, 180, 40) },
+    ];
+    assert.equal(findTopMostCandidate(systemSheetControls), 'system-top-left');
+    assert.equal(findTopMostCandidate([]), null);
   });
 });
 
