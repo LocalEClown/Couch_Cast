@@ -264,9 +264,19 @@ export function PlayerView({
   const [showVolumeHud, setShowVolumeHud] = useState(false);
   const volumeHudMountRef = useRef(false);
 
+  // All OSD icon popovers & left channels drawer default to closed
+  const [showChannelsSidebar, setShowChannelsSidebar] = useState(false);
+  const [showVolumeSlider, setShowVolumeSlider] = useState(false);
+  const showVolumeSliderRef = useRef(showVolumeSlider);
+  showVolumeSliderRef.current = showVolumeSlider;
+
   useEffect(() => {
     if (!volumeHudMountRef.current) {
       volumeHudMountRef.current = true;
+      return undefined;
+    }
+    if (showVolumeSliderRef.current) {
+      setShowVolumeHud(false);
       return undefined;
     }
     setShowVolumeHud(true);
@@ -276,9 +286,6 @@ export function PlayerView({
     return () => window.clearTimeout(timer);
   }, [volume, isMuted, volumeShortcutNonce]);
 
-  // All OSD icon popovers & left channels drawer default to closed
-  const [showChannelsSidebar, setShowChannelsSidebar] = useState(false);
-  const [showVolumeSlider, setShowVolumeSlider] = useState(false);
   const [showChatModeMenu, setShowChatModeMenu] = useState(false);
   const [showOverlaySettings, setShowOverlaySettings] = useState(false);
   const [showQualityMenu, setShowQualityMenu] = useState(false);
@@ -675,6 +682,7 @@ export function PlayerView({
           setShowChatModeMenu(false);
         } else if (cur.showVolumeSlider) {
           setShowVolumeSlider(false);
+          setShowVolumeHud(false);
         } else if (cur.showOsd) {
           hideOsd();
         } else if (chatOverlayControlsRef.current?.isOverlayContainerFocused()) {
@@ -1264,79 +1272,6 @@ export function PlayerView({
           onResolutionDetected={setDetectedRes}
         />
 
-        {/* Bottom Volume Slider HUD when volume/mute changes via shortcut */}
-        {showVolumeHud && !(!isPip && showOsd && showVolumeSlider) && (() => {
-          const effectiveVol = isMuted ? 0 : Math.max(0, Math.min(100, Math.round(volume)));
-          const isZero = isMuted || effectiveVol === 0;
-          return (
-            <div
-              role="status"
-              aria-live="polite"
-              aria-label={isZero ? 'Volume muted' : `Volume ${effectiveVol}%`}
-              data-testid="player-volume-hud"
-              data-volume-value={String(effectiveVol)}
-              className={`pointer-events-none absolute z-40 transition-all duration-200 ${
-                isPip
-                  ? 'bottom-2 left-2 right-2 rounded-lg bg-[#11151E]/95 border border-white/15 backdrop-blur-md px-2.5 py-2 shadow-2xl'
-                  : `${showOsd ? 'bottom-24' : 'bottom-8'} left-6 w-72 sm:w-80 rounded-xl bg-[#11151E]/95 border border-white/15 backdrop-blur-md px-4 py-3.5 shadow-2xl`
-              }`}
-            >
-              {!isPip && (
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-semibold tracking-wide text-slate-200">
-                    Audio Volume
-                  </span>
-                  <span className="font-mono tabular-nums text-xs font-semibold text-white">
-                    {isZero ? 'Muted' : `${effectiveVol}%`}
-                  </span>
-                </div>
-              )}
-              <div className={`flex items-center ${isPip ? 'gap-2' : 'gap-3'}`}>
-                <span
-                  className={`inline-flex items-center justify-center rounded-lg border shrink-0 ${
-                    isPip ? 'w-6 h-6' : 'w-8 h-8'
-                  } ${
-                    isZero
-                      ? 'bg-rose-500/15 border-rose-500/35 text-rose-400'
-                      : 'bg-white/10 border-white/15 text-[#A78BFA]'
-                  }`}
-                >
-                  {isZero ? (
-                    <VolumeX className={isPip ? 'w-3.5 h-3.5' : 'w-4 h-4'} aria-hidden="true" />
-                  ) : (
-                    <Volume2 className={isPip ? 'w-3.5 h-3.5' : 'w-4 h-4'} aria-hidden="true" />
-                  )}
-                </span>
-
-                <div
-                  data-testid="player-volume-hud-slider"
-                  className="relative flex-1 h-2 rounded-full bg-white/15 overflow-visible"
-                >
-                  <div
-                    className={`h-full rounded-full transition-[width] duration-150 ease-out ${
-                      isZero ? 'bg-rose-500/70' : 'bg-[#7C5CFF]'
-                    }`}
-                    style={{ width: `${effectiveVol}%` }}
-                  />
-                  <span
-                    aria-hidden="true"
-                    className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 rounded-full border-2 border-[#11151E] shadow-md transition-[left] duration-150 ease-out ${
-                      isPip ? 'w-3 h-3' : 'w-3.5 h-3.5'
-                    } ${isZero ? 'bg-rose-300' : 'bg-white'}`}
-                    style={{ left: `${effectiveVol}%` }}
-                  />
-                </div>
-
-                {isPip && (
-                  <span className="font-mono tabular-nums text-[11px] font-semibold text-slate-200 w-9 text-right shrink-0">
-                    {isZero ? 'Mute' : `${effectiveVol}%`}
-                  </span>
-                )}
-              </div>
-            </div>
-          );
-        })()}
-
         {isPip && (
           <>
             <div
@@ -1715,30 +1650,49 @@ export function PlayerView({
           />
         )}
 
-        {/* Volume Slider Popover (closed by default; opened from Volume icon) */}
-        {!isPip && showOsd && showVolumeSlider && (
+        {/* Single Unified Volume Slider (opened from speaker button OR transiently by volume shortcuts) */}
+        {((!isPip && showOsd && showVolumeSlider) || showVolumeHud) && (
           <div
-            role="dialog"
+            role={showVolumeSlider ? 'dialog' : 'status'}
+            aria-live={showVolumeSlider ? undefined : 'polite'}
             aria-label="Volume Controls"
-            className="absolute bottom-24 left-6 z-30 w-72 rounded-xl bg-[#11151E]/95 border border-white/15 backdrop-blur-md p-4 shadow-2xl"
+            data-testid="player-volume-hud"
+            data-volume-value={String(isMuted ? 0 : volume)}
+            className={`absolute z-40 rounded-xl bg-[#11151E]/95 border border-white/15 backdrop-blur-md shadow-2xl transition-all duration-200 ${
+              isPip
+                ? 'bottom-2 left-2 right-2 p-2.5 pointer-events-none'
+                : `${showOsd ? 'bottom-24' : 'bottom-8'} left-6 w-72 p-4 ${
+                    showVolumeSlider ? '' : 'pointer-events-none'
+                  }`
+            }`}
           >
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-sm font-semibold text-white">Audio Volume</span>
+            {!isPip && (
+              <div className="flex items-center justify-between mb-3">
+                <span className="text-sm font-semibold text-white">Audio Volume</span>
+                {showVolumeSlider && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowVolumeSlider(false);
+                      setShowVolumeHud(false);
+                    }}
+                    aria-label="Close volume slider"
+                    className="tv-focusable p-1 rounded text-slate-400 hover:text-white"
+                  >
+                    <X className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            )}
+            <div className={`flex items-center ${isPip ? 'gap-2' : 'gap-3'}`}>
               <button
                 type="button"
-                onClick={() => setShowVolumeSlider(false)}
-                aria-label="Close volume slider"
-                className="tv-focusable p-1 rounded text-slate-400 hover:text-white"
-              >
-                <X className="w-4 h-4" aria-hidden="true" />
-              </button>
-            </div>
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
+                tabIndex={showVolumeSlider ? 0 : -1}
                 onClick={() => setIsMuted((m) => !m)}
                 aria-label={isMuted ? 'Unmute audio' : 'Mute audio'}
-                className="tv-focusable inline-flex items-center justify-center w-9 h-9 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-white shrink-0"
+                className={`${showVolumeSlider ? 'tv-focusable' : ''} inline-flex items-center justify-center ${
+                  isPip ? 'w-7 h-7' : 'w-9 h-9'
+                } rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-white shrink-0`}
               >
                 {isMuted || volume === 0 ? (
                   <VolumeX className="w-4 h-4" aria-hidden="true" />
@@ -1752,7 +1706,8 @@ export function PlayerView({
               </label>
               <input
                 id="player-volume"
-                data-tv-autofocus="true"
+                data-tv-autofocus={showVolumeSlider ? 'true' : undefined}
+                tabIndex={showVolumeSlider ? 0 : -1}
                 type="range"
                 min={0}
                 max={100}
@@ -1763,7 +1718,7 @@ export function PlayerView({
                   setVolume(next);
                   setIsMuted(next === 0);
                 }}
-                className="tv-focusable flex-1 accent-[#7C5CFF] rounded"
+                className={`${showVolumeSlider ? 'tv-focusable' : ''} flex-1 accent-[#7C5CFF] rounded`}
               />
 
               <span className="font-mono tabular-nums text-xs text-slate-300 w-9 text-right shrink-0">
@@ -2202,6 +2157,7 @@ export function PlayerView({
                 }}
                 onClick={() => {
                   setShowVolumeSlider((prev) => !prev);
+                  setShowVolumeHud(false);
                   setShowChatModeMenu(false);
                   setShowOverlaySettings(false);
                   setShowQualityMenu(false);
