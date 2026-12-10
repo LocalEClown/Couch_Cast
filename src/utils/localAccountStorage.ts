@@ -1,6 +1,7 @@
 import { CURATED_CHANNELS, createCustomChannel } from '../data/channels';
 import type {
   ChatOverlaySettings,
+  LiveAlertsSettings,
   SidebarSettings,
   StreamChannel,
   VideoPreviewSettings,
@@ -26,6 +27,10 @@ import {
   sanitizePipPosition,
   type PipPosition,
 } from './pipGeometry';
+import {
+  getDefaultLiveAlertsSettings,
+  sanitizeLiveAlertsSettings,
+} from './liveAlertsConfig';
 
 export const MAX_PINNED_CHANNELS = 3;
 
@@ -46,6 +51,7 @@ export const LOCAL_STORAGE_KEYS = {
   lowLatencyMode: 'couchcast.lowLatencyMode.v1',
   showVideoStats: 'couchcast.showVideoStats.v1',
   pipPosition: 'couchcast.pipPosition.v1',
+  liveAlerts: 'couchcast.liveAlerts.v1',
 } as const;
 
 export const MIN_STREAM_OFFSET_PCT = -35;
@@ -116,6 +122,7 @@ export interface LocalAccountSnapshot {
   lowLatencyMode?: boolean;
   showVideoStats?: boolean;
   pipPosition?: PipPosition | null;
+  liveAlerts?: LiveAlertsSettings;
 }
 
 export function clampPlayerVolume(value: unknown): number {
@@ -142,6 +149,7 @@ export function getDefaultLocalSnapshot(): LocalAccountSnapshot {
     lowLatencyMode: true,
     showVideoStats: false,
     pipPosition: null,
+    liveAlerts: getDefaultLiveAlertsSettings(),
   };
 }
 
@@ -295,6 +303,7 @@ export function sanitizeLocalAccountSnapshot(raw: unknown): LocalAccountSnapshot
   const lowLatencyMode = typeof rec.lowLatencyMode === 'boolean' ? rec.lowLatencyMode : true;
   const showVideoStats = typeof rec.showVideoStats === 'boolean' ? rec.showVideoStats : false;
   const pipPosition = sanitizePipPosition(rec.pipPosition);
+  const liveAlerts = sanitizeLiveAlertsSettings(rec.liveAlerts);
 
   return {
     user: validUser,
@@ -313,6 +322,7 @@ export function sanitizeLocalAccountSnapshot(raw: unknown): LocalAccountSnapshot
     lowLatencyMode,
     showVideoStats,
     pipPosition,
+    liveAlerts,
   };
 }
 
@@ -625,6 +635,11 @@ export function loadLocalAccountSnapshot(explicitStorage?: Storage | null): Loca
     if (rawPipPosition) {
       pipPosition = sanitizePipPosition(JSON.parse(rawPipPosition));
     }
+    let liveAlerts = getDefaultLiveAlertsSettings();
+    const rawLiveAlerts = storage.getItem(LOCAL_STORAGE_KEYS.liveAlerts);
+    if (rawLiveAlerts) {
+      liveAlerts = sanitizeLiveAlertsSettings(JSON.parse(rawLiveAlerts));
+    }
 
     return {
       user: validUser,
@@ -643,6 +658,7 @@ export function loadLocalAccountSnapshot(explicitStorage?: Storage | null): Loca
       lowLatencyMode,
       showVideoStats,
       pipPosition,
+      liveAlerts,
     };
   } catch (error: unknown) {
     logOperationError('storage.loadLocalAccountSnapshot', error);
@@ -724,6 +740,12 @@ export function saveLocalAccountSnapshot(
       storage.setItem(LOCAL_STORAGE_KEYS.pipPosition, JSON.stringify(cleanPip));
     } else {
       storage.removeItem(LOCAL_STORAGE_KEYS.pipPosition);
+    }
+    if (snapshot.liveAlerts) {
+      storage.setItem(
+        LOCAL_STORAGE_KEYS.liveAlerts,
+        JSON.stringify(sanitizeLiveAlertsSettings(snapshot.liveAlerts))
+      );
     }
   } catch (error: unknown) {
     logOperationError('storage.saveLocalAccountSnapshot', error);

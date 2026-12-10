@@ -8,6 +8,7 @@ import type {
   AuthSession,
   ChannelVod,
   ChatOverlaySettings,
+  LiveAlertsSettings,
   PinnedLiveAlert,
   SidebarSettings,
   StreamChannel,
@@ -41,6 +42,11 @@ import {
   togglePinnedLogin,
   type LocalAccountSnapshot,
 } from './utils/localAccountStorage';
+import {
+  getDefaultLiveAlertsSettings,
+  normalizeTwitchLogin,
+  sanitizeLiveAlertsSettings,
+} from './utils/liveAlertsConfig';
 import { BrowseView } from './components/BrowseView';
 import { ChannelInfoModal } from './components/ChannelInfoModal';
 import { ChannelSidebar } from './components/ChannelSidebar';
@@ -133,6 +139,9 @@ export default function App() {
   const [isSyncingFollowed, setIsSyncingFollowed] = useState(false);
 
   const [chatSettings, setChatSettings] = useState<ChatOverlaySettings>(initialSnapshot.chatSettings);
+  const [liveAlerts, setLiveAlerts] = useState<LiveAlertsSettings>(
+    initialSnapshot.liveAlerts ?? getDefaultLiveAlertsSettings()
+  );
   const [quality, setQuality] = useState<VideoQuality>(initialSnapshot.quality);
   const [videoPreview, setVideoPreview] = useState<VideoPreviewSettings>(initialSnapshot.videoPreview);
   const [sidebarSettings, setSidebarSettings] = useState<SidebarSettings>(
@@ -718,6 +727,7 @@ export default function App() {
           setPinnedLogins(saved.pinnedLogins);
           setHiddenLogins(saved.hiddenLogins);
           setChatSettings(saved.chatSettings);
+          setLiveAlerts(saved.liveAlerts ?? getDefaultLiveAlertsSettings());
           setQuality(saved.quality);
           setVideoPreview(saved.videoPreview);
           setSidebarSettings(saved.sidebarSettings);
@@ -824,6 +834,7 @@ export default function App() {
       playerVolume,
       playerMuted,
       pipPosition,
+      liveAlerts,
     };
     if (skipNextPersistenceModeRef.current === 'all') {
       skipNextPersistenceModeRef.current = 'none';
@@ -882,12 +893,71 @@ export default function App() {
     playerVolume,
     playerMuted,
     pipPosition,
+    liveAlerts,
   ]);
 
   const handleSelectChannel = useCallback((channel: StreamChannel) => {
     setPlayerVod(null);
     setPlayerChannel(channel);
     setPlayerMode('fullscreen');
+  }, []);
+
+  const handleOpenWatchByLogin = useCallback(
+    (rawLogin: string) => {
+      const cleanLogin = normalizeTwitchLogin(rawLogin);
+      if (!cleanLogin) return;
+      const existing =
+        followedStatusMap[cleanLogin] ||
+        accountFollowedChannels.find((ch) => ch.login.toLowerCase() === cleanLogin) ||
+        directoryChannels.find((ch) => ch.login.toLowerCase() === cleanLogin) ||
+        CURATED_CHANNELS.find((ch) => ch.login.toLowerCase() === cleanLogin);
+      const target = existing || createCustomChannel(cleanLogin);
+      setPlayerVod(null);
+      setPlayerChannel(target);
+      setPlayerMode('fullscreen');
+    },
+    [followedStatusMap, accountFollowedChannels, directoryChannels]
+  );
+
+  // Open directly into fullscreen playback when launched via couchcast://watch/<login> or ?watch=<login>
+  const initialWatchHandledRef = useRef(false);
+  useEffect(() => {
+    if (initialWatchHandledRef.current) return;
+    initialWatchHandledRef.current = true;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const rawWatch = params.get('watch') || params.get('channel');
+      const cleanLogin = normalizeTwitchLogin(rawWatch);
+      if (cleanLogin) {
+        params.delete('watch');
+        params.delete('channel');
+        const nextSearch = params.toString();
+        const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+        handleOpenWatchByLogin(cleanLogin);
+      }
+    } catch {
+      // ignore malformed URL params
+    }
+  }, [handleOpenWatchByLogin]);
+
+  // Listen for live single-instance deep-link handoffs from Electron while CouchCast is already open
+  useEffect(() => {
+    const onOpenWatchEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ login?: unknown }>).detail;
+      const cleanLogin = normalizeTwitchLogin(detail?.login);
+      if (cleanLogin) {
+        handleOpenWatchByLogin(cleanLogin);
+      }
+    };
+    window.addEventListener('couchcast:open-watch', onOpenWatchEvent);
+    return () => {
+      window.removeEventListener('couchcast:open-watch', onOpenWatchEvent);
+    };
+  }, [handleOpenWatchByLogin]);
+
+  const handleUpdateLiveAlerts = useCallback((patch: Partial<LiveAlertsSettings>) => {
+    setLiveAlerts((prev) => sanitizeLiveAlertsSettings({ ...prev, ...patch }));
   }, []);
 
   const handleWatchVod = useCallback((channel: StreamChannel, vod: ChannelVod) => {
@@ -1031,6 +1101,7 @@ export default function App() {
     const defaults = getDefaultLocalSnapshot();
     setQuality(defaults.quality);
     setChatSettings(defaults.chatSettings);
+    setLiveAlerts(defaults.liveAlerts ?? getDefaultLiveAlertsSettings());
     setVideoPreview(defaults.videoPreview);
     setSidebarSettings(defaults.sidebarSettings);
     setGamepadBindings(defaults.gamepadBindings ?? getDefaultGamepadBindings());
@@ -1093,6 +1164,7 @@ export default function App() {
     setPinnedLogins(defaults.pinnedLogins);
     setHiddenLogins(defaults.hiddenLogins);
     setChatSettings(defaults.chatSettings);
+    setLiveAlerts(defaults.liveAlerts ?? getDefaultLiveAlertsSettings());
     setQuality(defaults.quality);
     setVideoPreview(defaults.videoPreview);
     setSidebarSettings(defaults.sidebarSettings);
@@ -1920,6 +1992,8 @@ export default function App() {
                 capturingAction={capturingBindingAction}
                 wizardCapturedEvent={wizardCapturedEvent}
                 hiddenLogins={hiddenLogins}
+                pinnedLogins={pinnedLogins}
+                liveAlerts={liveAlerts}
                 initialCategory={settingsInitialCategory}
                 initialCategoryNonce={settingsNavNonce}
                 updateStatus={updateStatus}
@@ -1929,6 +2003,8 @@ export default function App() {
                 updateActionError={updateActionError}
                 onChangeQuality={setQuality}
                 onUpdateChatSettings={handleUpdateChatSettings}
+                onUpdateLiveAlerts={handleUpdateLiveAlerts}
+                onWatchChannelLogin={handleOpenWatchByLogin}
                 onUpdateVideoPreview={handleUpdateVideoPreview}
                 onUpdateSidebarSettings={handleUpdateSidebarSettings}
                 onUpdateGamepadBindings={setGamepadBindings}

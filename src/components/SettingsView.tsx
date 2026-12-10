@@ -19,6 +19,7 @@ import type {
   ChatFontSize,
   ChatLayoutMode,
   ChatOverlaySettings,
+  LiveAlertsSettings,
   PreviewQuality,
   SidebarSettings,
   VideoPreviewSettings,
@@ -28,6 +29,7 @@ import { ControllerLayoutDiagram } from './ControllerLayoutDiagram';
 import { ControllerMappingWizard } from './ControllerMappingWizard';
 import { FlatpakView } from './FlatpakView';
 import { KeyPromptBadge } from './KeyPromptBadge';
+import { LiveAlertsSettingsSection } from './LiveAlertsSettingsSection';
 import { MenuRangeSlider } from './MenuRangeSlider';
 import type { GamepadLiveInputSnapshot } from '../utils/gamepadInput';
 import {
@@ -126,6 +128,8 @@ interface SettingsViewProps {
   capturingAction: GamepadBindableAction | null;
   wizardCapturedEvent?: { buttonIndex: number; seq: number } | null;
   hiddenLogins?: string[];
+  pinnedLogins?: string[];
+  liveAlerts?: LiveAlertsSettings;
   initialCategory?: SettingsCategoryId;
   initialCategoryNonce?: number;
   updateStatus: AppUpdateStatus | null;
@@ -135,6 +139,8 @@ interface SettingsViewProps {
   updateActionError: string | null;
   onChangeQuality: (quality: VideoQuality) => void;
   onUpdateChatSettings: (patch: Partial<ChatOverlaySettings>) => void;
+  onUpdateLiveAlerts?: (patch: Partial<LiveAlertsSettings>) => void;
+  onWatchChannelLogin?: (login: string) => void;
   onUpdateVideoPreview: (patch: Partial<VideoPreviewSettings>) => void;
   onUpdateSidebarSettings: (patch: Partial<SidebarSettings>) => void;
   onUpdateGamepadBindings: (next: GamepadBindingsConfig) => void;
@@ -198,6 +204,8 @@ export function SettingsView({
   capturingAction,
   wizardCapturedEvent = null,
   hiddenLogins = [],
+  pinnedLogins = [],
+  liveAlerts,
   initialCategory,
   initialCategoryNonce = 0,
   updateStatus,
@@ -207,6 +215,8 @@ export function SettingsView({
   updateActionError,
   onChangeQuality,
   onUpdateChatSettings,
+  onUpdateLiveAlerts,
+  onWatchChannelLogin,
   onUpdateVideoPreview,
   onUpdateSidebarSettings,
   onUpdateGamepadBindings,
@@ -1798,9 +1808,19 @@ export function SettingsView({
             <section
               id="settings-cat-notifications"
               data-testid="settings-notifications-section"
-              aria-label="Chat notification settings"
-              className="space-y-4"
+              aria-label="Live and chat notification settings"
+              className="space-y-6"
             >
+              {liveAlerts && onUpdateLiveAlerts && (
+                <LiveAlertsSettingsSection
+                  pinnedLogins={pinnedLogins}
+                  liveAlerts={liveAlerts}
+                  onUpdateLiveAlerts={onUpdateLiveAlerts}
+                  onWatchChannelLogin={onWatchChannelLogin}
+                />
+              )}
+
+              <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-base font-semibold text-white">Chat Notifications</h2>
@@ -1975,6 +1995,7 @@ export function SettingsView({
                     </div>
                   );
                 })}
+              </div>
               </div>
             </section>
           )}

@@ -10,5 +10,6 @@ Categories=AudioVideo;Video;TV;Network;
 Keywords=Twitch;Stream;TV;BTTV;1080p;HTPC;Gamepad;
 StartupNotify=true
 StartupWMClass=couchcast
+MimeType=x-scheme-handler/couchcast;
 X-KDE-FormFactor=tv;desktop;
-X-GNOME-UsesNotifications=false
+X-GNOME-UsesNotifications=true

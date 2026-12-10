@@ -291,3 +291,58 @@ export interface ChatTopEvent {
   source?: 'irc' | 'channel-api' | 'ui';
 }
 
+export interface LiveAlertsSettings {
+  enabled: boolean;
+  mutedLogins: string[];
+  doNotDisturb: boolean;
+  pauseDuringFullscreenGame: boolean;
+  notificationDurationSec: number; // 0 = stay until dismissed
+}
+
+export interface BuildSlateAlertRecord {
+  id: string;
+  source: 'couchcast';
+  type: 'stream-live';
+  login: string;
+  displayName: string;
+  title: string;
+  gameName: string;
+  viewerCount: number;
+  avatarPath: string | null;
+  startedAt: string;
+  createdAt: string;
+  durationMs: number;
+  actionUri: string;
+  launchCommand: string;
+  suppressed: boolean;
+  suppressedReason: string | null;
+  isTest: boolean;
+  read: boolean;
+}
+
+export interface LiveWatcherHealthStatus {
+  supported: boolean;
+  unsupportedReason: string | null;
+  runtimeMode: 'electron' | 'web';
+  serviceInstalled: boolean;
+  serviceActive: boolean;
+  serviceEnabled: boolean;
+  serviceStateText: string;
+  watcherScriptPath: string;
+  configFilePath: string;
+  statusFilePath: string;
+  alertsFeedPath: string;
+  launcherPath: string;
+  runtimeBinary: string | null;
+  pid: number | null;
+  lastCheckedAt: string | null;
+  lastAlertAt: string | null;
+  watchedLogins: string[];
+  currentlyLiveLogins: string[];
+  pausedReason: string | null;
+  lastError: string | null;
+  lastErrorAt: string | null;
+  recentAlerts: BuildSlateAlertRecord[];
+}
+
+

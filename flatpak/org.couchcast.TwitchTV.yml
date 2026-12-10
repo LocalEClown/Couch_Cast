@@ -23,6 +23,8 @@ finish-args:
   # Prevent TV screen blanking during fullscreen 1080p playback
   - --talk-name=org.freedesktop.ScreenSaver
   - --talk-name=org.gnome.SessionManager
+  # Desktop live-streamer notifications (KDE Plasma / Freedesktop)
+  - --talk-name=org.freedesktop.Notifications
   # Hardware acceleration & Ozone Wayland defaults
   - --env=ELECTRON_OZONE_PLATFORM_HINT=auto
   - --env=LIBVA_DRIVER_NAME=radeonsi

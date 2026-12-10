@@ -11,6 +11,58 @@ app.setName('couchcast');
 const IS_CLEANUP_MODE =
   process.argv.includes('--reset-data') || process.argv.includes('--uninstall-cleanup');
 
+const WATCH_LOGIN_RE = /^[a-z0-9_]{1,40}$/;
+
+function normalizeWatchLogin(raw) {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toLowerCase();
+  return WATCH_LOGIN_RE.test(cleaned) ? cleaned : null;
+}
+
+function parseWatchTargetArg(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 200) return null;
+  if (trimmed.startsWith('--watch=')) return normalizeWatchLogin(trimmed.slice('--watch='.length));
+  if (trimmed.startsWith('--channel=')) return normalizeWatchLogin(trimmed.slice('--channel='.length));
+  if (/^couchcast:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol.toLowerCase() !== 'couchcast:') return null;
+      const host = parsed.hostname.toLowerCase();
+      const segs = parsed.pathname.split('/').map((s) => s.trim()).filter(Boolean);
+      if (host === 'watch' || host === 'channel' || host === 'stream') {
+        return segs.length === 1 ? normalizeWatchLogin(segs[0]) : null;
+      }
+      return segs.length === 0 ? normalizeWatchLogin(host) : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function extractWatchLoginFromArgv(argv) {
+  if (!Array.isArray(argv)) return null;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    const direct = parseWatchTargetArg(arg);
+    if (direct) return direct;
+    if ((arg === '--watch' || arg === '--channel') && i + 1 < argv.length) {
+      const next = normalizeWatchLogin(argv[i + 1]);
+      if (next) return next;
+    }
+  }
+  return null;
+}
+
+let pendingWatchLogin = extractWatchLoginFromArgv(process.argv);
+
+const gotSingleInstanceLock = IS_CLEANUP_MODE ? true : app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+}
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUILTIN_DIST_DIR = path.resolve(__dirname, 'dist');
 const FLATPAK_DIR = fs.existsSync(path.resolve(__dirname, 'flatpak'))
@@ -372,12 +424,52 @@ function buildCleanAppImageRelaunchArgs() {
   return process.argv.slice(1).filter((arg) => {
     if (!arg) return false;
     if (arg === '--reset-data' || arg === '--uninstall-cleanup') return false;
+    if (arg.startsWith('--watch=') || arg.startsWith('--channel=') || /^couchcast:\/\//i.test(arg)) return false;
     if (arg.startsWith('/tmp/.mount_')) return false;
     if (arg === builtinDir || arg.startsWith(builtinDir + path.sep)) return false;
     if (appDir && (arg === appDir || arg.startsWith(appDir + path.sep))) return false;
     return true;
   });
 }
+
+function focusAndRouteWatchTarget(login) {
+  const cleanLogin = normalizeWatchLogin(login);
+  if (mainWindowRef && !mainWindowRef.isDestroyed()) {
+    try {
+      if (mainWindowRef.isMinimized()) {
+        mainWindowRef.restore();
+      }
+      if (!mainWindowRef.isFullScreen()) {
+        mainWindowRef.setFullScreen(true);
+      }
+      mainWindowRef.show();
+      mainWindowRef.focus();
+      if (cleanLogin) {
+        void mainWindowRef.webContents
+          .executeJavaScript(
+            `window.dispatchEvent(new CustomEvent('couchcast:open-watch', { detail: { login: ${JSON.stringify(cleanLogin)} } }));`,
+            true
+          )
+          .catch((err) => logElectronError('deeplink.dispatchWatch', err));
+      }
+    } catch (err) {
+      logElectronError('deeplink.focusWindow', err);
+    }
+  } else if (cleanLogin) {
+    pendingWatchLogin = cleanLogin;
+  }
+}
+
+app.on('second-instance', (_event, commandLine) => {
+  const targetLogin = extractWatchLoginFromArgv(commandLine);
+  focusAndRouteWatchTarget(targetLogin);
+});
+
+app.on('open-url', (event, url) => {
+  event.preventDefault();
+  const targetLogin = parseWatchTargetArg(url);
+  focusAndRouteWatchTarget(targetLogin);
+});
 
 async function openNativeSplashWindow(fromVersion, toVersion) {
   try {
@@ -728,7 +820,18 @@ app
         return { action: 'deny' };
       });
 
-      await mainWindow.loadURL(`${currentAppOrigin}/`);
+      try {
+        app.setAsDefaultProtocolClient('couchcast');
+      } catch {
+        // ignore protocol client registration warnings on Wayland
+      }
+
+      const initialUrl = new URL(`${currentAppOrigin}/`);
+      if (pendingWatchLogin) {
+        initialUrl.searchParams.set('watch', pendingWatchLogin);
+        pendingWatchLogin = null;
+      }
+      await mainWindow.loadURL(initialUrl.toString());
       markBootHealthy(bootPayload.activeOverrideVersion);
     } catch (error) {
       logElectronError('app.startup', error);

@@ -38,6 +38,14 @@ import {
   loadUserPreferences,
   saveUserPreferences,
 } from './userPreferencesStore.ts';
+import {
+  clearBuildSlateAlertsFeed,
+  getLiveWatcherHealthStatus,
+  installAndEnableLiveWatcher,
+  sendTestLiveAlert,
+  stopAndDisableLiveWatcher,
+  syncPinnedAlertsConfigFile,
+} from './liveWatcherManager.ts';
 import { FEATURED_SUGGESTED_LOGINS } from '../utils/localAccountStorage.ts';
 
 const CHANNEL_LOGIN_RE = /^[a-zA-Z0-9_]{2,25}$/;
@@ -3332,6 +3340,10 @@ export function createApiApp(options: CreateApiAppOptions): express.Express {
         return;
       }
       const snapshot = saveUserPreferences(payload);
+      syncPinnedAlertsConfigFile({
+        snapshot,
+        clientId: getConfiguredServerClientId(),
+      });
       res.json({ ok: true, snapshot });
     } catch (error: unknown) {
       logOperationError('api.preferences.put', error);
@@ -3342,10 +3354,98 @@ export function createApiApp(options: CreateApiAppOptions): express.Express {
   app.delete('/api/preferences', (_req, res) => {
     try {
       clearUserPreferences();
+      syncPinnedAlertsConfigFile({
+        snapshot: loadUserPreferences().snapshot,
+        clientId: getConfiguredServerClientId(),
+      });
       res.json({ ok: true });
     } catch (error: unknown) {
       logOperationError('api.preferences.delete', error);
       res.status(500).json({ error: 'Unable to clear saved preferences.' });
+    }
+  });
+
+  // Loopback-only controls for the standalone background live-streamer watcher service
+  const requireLoopbackForWatcher = (
+    req: express.Request,
+    res: express.Response
+  ): boolean => {
+    if (runtimeMode === 'electron' && !isLoopbackRequest(req)) {
+      res.status(403).json({ error: 'Background watcher controls are restricted to local requests.' });
+      return false;
+    }
+    return true;
+  };
+
+  app.get('/api/live-watcher/status', async (req, res) => {
+    if (!requireLoopbackForWatcher(req, res)) return;
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const status = await getLiveWatcherHealthStatus({ runtimeMode });
+      res.json(status);
+    } catch (error: unknown) {
+      logOperationError('api.liveWatcher.status', error);
+      res.status(500).json({ error: 'Unable to read background watcher status.' });
+    }
+  });
+
+  app.post('/api/live-watcher/enable', async (req, res) => {
+    if (!requireLoopbackForWatcher(req, res)) return;
+    try {
+      const { snapshot } = loadUserPreferences();
+      const result = await installAndEnableLiveWatcher({
+        runtimeMode,
+        flatpakDir,
+        snapshot,
+        clientId: getConfiguredServerClientId(),
+      });
+      res.status(result.ok ? 200 : 400).json(result);
+    } catch (error: unknown) {
+      logOperationError('api.liveWatcher.enable', error);
+      res.status(500).json({ error: 'Unable to enable background watcher service.' });
+    }
+  });
+
+  app.post('/api/live-watcher/disable', async (req, res) => {
+    if (!requireLoopbackForWatcher(req, res)) return;
+    try {
+      const result = await stopAndDisableLiveWatcher({ runtimeMode });
+      res.status(result.ok ? 200 : 400).json(result);
+    } catch (error: unknown) {
+      logOperationError('api.liveWatcher.disable', error);
+      res.status(500).json({ error: 'Unable to stop background watcher service.' });
+    }
+  });
+
+  app.post('/api/live-watcher/test', async (req, res) => {
+    if (!requireLoopbackForWatcher(req, res)) return;
+    try {
+      const requestedLogin =
+        req.body && typeof req.body === 'object' && typeof (req.body as { login?: unknown }).login === 'string'
+          ? (req.body as { login: string }).login
+          : undefined;
+      const { snapshot } = loadUserPreferences();
+      const result = await sendTestLiveAlert({
+        runtimeMode,
+        flatpakDir,
+        snapshot,
+        requestedLogin,
+      });
+      res.json(result);
+    } catch (error: unknown) {
+      logOperationError('api.liveWatcher.test', error);
+      res.status(500).json({ error: 'Unable to send test live notification.' });
+    }
+  });
+
+  app.delete('/api/live-watcher/alerts', async (req, res) => {
+    if (!requireLoopbackForWatcher(req, res)) return;
+    try {
+      const status = await clearBuildSlateAlertsFeed({ runtimeMode });
+      res.json({ ok: true, status });
+    } catch (error: unknown) {
+      logOperationError('api.liveWatcher.clearAlerts', error);
+      res.status(500).json({ error: 'Unable to clear alerts feed.' });
     }
   });
 

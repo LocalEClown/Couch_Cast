@@ -254,6 +254,8 @@ Categories=AudioVideo;Video;TV;
 Keywords=Twitch;Stream;TV;BTTV;1080p;HTPC;Gamepad;
 StartupNotify=true
 StartupWMClass=couchcast
+MimeType=x-scheme-handler/couchcast;
+X-GNOME-UsesNotifications=true
 X-AppImage-Name=CouchCast
 `;
   fs.writeFileSync(path.join(APPDIR, 'org.couchcast.TwitchTV.desktop'), desktopContent, {

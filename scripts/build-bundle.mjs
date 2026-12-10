@@ -149,9 +149,13 @@ async function buildReleaseBundle() {
     builtAt: new Date().toISOString(),
   };
 
+  const watcherSrc = path.join(ROOT_DIR, 'flatpak', 'couchcast-live-watcher.mjs');
   const entries = [
     { name: 'manifest.json', content: JSON.stringify(manifestObj, null, 2) + '\n', mode: 0o644 },
     { name: 'api-server.cjs', content: fs.readFileSync(apiServerOut), mode: 0o755 },
+    ...(fs.existsSync(watcherSrc)
+      ? [{ name: 'flatpak/couchcast-live-watcher.mjs', content: fs.readFileSync(watcherSrc), mode: 0o755 }]
+      : []),
     ...collectFilesRecursive(DIST_DIR, 'dist'),
   ];
 
