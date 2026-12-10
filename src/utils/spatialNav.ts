@@ -761,6 +761,9 @@ export function resolvePlayerNavIntent(
       }
       return { kind: 'stay' };
     }
+    if (state.focusedArea === 'chat-panel' && state.chatMode === 'overlay') {
+      return { kind: 'focus-target', target: 'chat-overlay-box' };
+    }
     if (state.focusedArea === 'chat-overlay-box') {
       if (state.hasTopChatBanner) {
         return { kind: 'focus-target', target: 'chat-event-action' };
@@ -793,6 +796,10 @@ export function resolvePlayerNavIntent(
     }
   }
 
+  if (direction === 'ArrowRight' && state.focusedArea === 'chat-overlay-box') {
+    return { kind: 'stay' };
+  }
+
   if (
     direction === 'ArrowLeft' &&
     (state.focusedArea === 'chat-event-action' ||
@@ -809,10 +816,23 @@ export function resolvePlayerNavIntent(
   if (
     direction === 'ArrowRight' &&
     state.focusedArea === 'osd-top' &&
-    state.focusedControl === 'follow' &&
-    state.hasTopChatBanner
+    state.focusedControl === 'follow'
   ) {
-    return { kind: 'focus-target', target: 'chat-event-action' };
+    if (state.hasTopChatBanner) {
+      return { kind: 'focus-target', target: 'chat-event-action' };
+    }
+    if (state.chatMode === 'overlay') {
+      return { kind: 'focus-target', target: 'chat-overlay-box' };
+    }
+  }
+
+  if (
+    direction === 'ArrowRight' &&
+    state.focusedArea === 'osd-bottom' &&
+    state.focusedControl === 'quality' &&
+    state.chatMode === 'overlay'
+  ) {
+    return { kind: 'focus-target', target: 'chat-overlay-box' };
   }
 
   if ((direction === 'ArrowUp' || direction === 'ArrowDown') && !state.hasOpenMenu) {

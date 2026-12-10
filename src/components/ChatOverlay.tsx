@@ -392,15 +392,28 @@ export function ChatOverlay({
     }
     setShowEmotePicker(false);
     setEditSubMode('move');
+    isEditingRef.current = true;
     setIsEditingLayout(true);
+    setIsOverlayFocused(true);
+    try {
+      document.documentElement.dataset.inputMode = 'remote';
+    } catch {
+      // ignore
+    }
+    // Focus synchronously so dialog/popover unmount reconciliation keeps focus on the chat box
+    panelRef.current?.focus({ preventScroll: true });
     window.setTimeout(() => {
-      panelRef.current?.focus({ preventScroll: true });
-    }, 10);
+      if (isEditingRef.current && panelRef.current && document.activeElement !== panelRef.current) {
+        panelRef.current.focus({ preventScroll: true });
+      }
+    }, 25);
   }, [applyOverlayBox, getCurrentBox]);
 
   const exitLayoutEdit = useCallback((refocusContainer = true) => {
+    isEditingRef.current = false;
     setIsEditingLayout(false);
     if (refocusContainer) {
+      panelRef.current?.focus({ preventScroll: true });
       window.setTimeout(() => {
         panelRef.current?.focus({ preventScroll: true });
       }, 10);
@@ -1053,6 +1066,21 @@ export function ChatOverlay({
           setIsOverlayFocused(false);
         }
       }}
+      onClick={(e) => {
+        if (!isOverlay || isEditingLayout) return;
+        const target = e.target as HTMLElement | null;
+        if (
+          target?.closest(
+            'button, input, textarea, select, a, form, [data-testid="chat-composer-bar"], [data-testid="chat-overlay-selected-banner"]'
+          )
+        ) {
+          return;
+        }
+        const selectedText = window.getSelection?.()?.toString().trim();
+        if (selectedText) return;
+        panelRef.current?.focus({ preventScroll: true });
+        setIsOverlayFocused(true);
+      }}
       onKeyDown={handlePanelKeyDown}
       className={
         isOverlay
@@ -1180,7 +1208,8 @@ export function ChatOverlay({
               <div className="px-3 py-2 border-b border-white/10 bg-[#0A0D13]/70">
                 <div
                   data-testid="chat-overlay-selected-banner"
-                  className="relative w-full overflow-hidden rounded-xl border border-[#7C5CFF]/45 bg-gradient-to-br from-[#1B2233]/96 via-[#141926]/96 to-[#0E121C]/98 px-3 py-2 pl-4 flex items-center justify-between gap-2.5 shadow-[0_10px_28px_rgba(0,0,0,0.48)] cc-chat-banner-in"
+                  onClick={() => enterLayoutEdit()}
+                  className="relative w-full overflow-hidden rounded-xl border border-[#7C5CFF]/45 bg-gradient-to-br from-[#1B2233]/96 via-[#141926]/96 to-[#0E121C]/98 px-3 py-2 pl-4 flex items-center justify-between gap-2.5 shadow-[0_10px_28px_rgba(0,0,0,0.48)] cursor-pointer hover:border-[#A78BFA]/70 cc-chat-banner-in"
                 >
                   <span
                     aria-hidden="true"

@@ -634,6 +634,12 @@ export function PlayerView({
       ? `clamp(172px, ${chatSettings.widthPercent}%, 460px)`
       : null;
 
+  const handleRegisterChatControls = useCallback((controls: ChatOverlayControls | null) => {
+    chatOverlayControlsRef.current = controls;
+  }, []);
+
+  const currentChatMode: ChatLayoutMode = vod ? 'hidden' : chatSettings.mode;
+
   const remoteStateRef = useRef({
     showOsd,
     showChannelsSidebar,
@@ -641,6 +647,7 @@ export function PlayerView({
     showChatModeMenu,
     showOverlaySettings,
     showQualityMenu,
+    chatMode: currentChatMode,
     notificationMenuOpen: Boolean(notificationMenuTarget),
     onBack,
     cycleChatMode,
@@ -652,6 +659,7 @@ export function PlayerView({
     showChatModeMenu,
     showOverlaySettings,
     showQualityMenu,
+    chatMode: currentChatMode,
     notificationMenuOpen: Boolean(notificationMenuTarget),
     onBack,
     cycleChatMode,
@@ -711,6 +719,7 @@ export function PlayerView({
         if (chatControls.isEditingLayout()) {
           chatControls.exitLayoutEdit(true);
         } else {
+          lastDrawerRef.current = null;
           closeAllMenus();
           chatControls.enterLayoutEdit();
         }
@@ -813,7 +822,7 @@ export function PlayerView({
           osdVisible: curState.showOsd,
           hasOpenModal: false,
           hasOpenMenu: curOpenMenu,
-          chatMode: activeVod ? 'hidden' : chatSettings.mode,
+          chatMode: curState.chatMode,
           chatLayoutEditing: Boolean(chatControls?.isEditingLayout()),
           isScrollPaused: Boolean(chatControls?.isScrollPaused()),
           hasTopChatBanner: Boolean(chatControls?.hasTopBanner()),
@@ -852,6 +861,9 @@ export function PlayerView({
 
           switch (intent.target) {
             case 'chat-overlay-box':
+              if (curState.showOsd) {
+                setOsdActivityNonce((n) => n + 1);
+              }
               return Boolean(chatControls?.selectOverlayContainer());
             case 'chat-event-action':
               return Boolean(chatControls?.focusBannerActionBtn());
@@ -984,6 +996,9 @@ export function PlayerView({
     if (lastDrawerRef.current && showOsd) {
       const prev = lastDrawerRef.current;
       lastDrawerRef.current = null;
+      if (chatOverlayControlsRef.current?.isEditingLayout()) {
+        return undefined;
+      }
       const returnBtn =
         prev === 'channelsSidebar'
           ? channelsTabBtnRef.current
@@ -996,9 +1011,11 @@ export function PlayerView({
                 : prev === 'quality'
                   ? qualityBtnRef.current
                   : playBtnRef.current;
-      window.setTimeout(() => {
+      const timer = window.setTimeout(() => {
+        if (chatOverlayControlsRef.current?.isEditingLayout()) return;
         returnBtn?.focus({ preventScroll: true });
       }, 20);
+      return () => window.clearTimeout(timer);
     }
     return undefined;
   }, [
@@ -1655,9 +1672,7 @@ export function PlayerView({
             onOpenNotificationMenu={setNotificationMenuTarget}
             onSendLocalMessage={sendLocalMessage}
             onUpdateSettings={onUpdateChatSettings}
-            onRegisterControls={(controls) => {
-              chatOverlayControlsRef.current = controls;
-            }}
+            onRegisterControls={handleRegisterChatControls}
             onLayoutEditChange={setIsChatLayoutEditing}
           />
         )}
@@ -1971,6 +1986,7 @@ export function PlayerView({
                       type="button"
                       data-testid="open-overlay-layout-editor-btn"
                       onClick={() => {
+                        lastDrawerRef.current = null;
                         setShowOverlaySettings(false);
                         chatOverlayControlsRef.current?.enterLayoutEdit();
                       }}
@@ -2407,9 +2423,7 @@ export function PlayerView({
             onOpenNotificationMenu={setNotificationMenuTarget}
             onSendLocalMessage={sendLocalMessage}
             onUpdateSettings={onUpdateChatSettings}
-            onRegisterControls={(controls) => {
-              chatOverlayControlsRef.current = controls;
-            }}
+            onRegisterControls={handleRegisterChatControls}
           />
         )}
 

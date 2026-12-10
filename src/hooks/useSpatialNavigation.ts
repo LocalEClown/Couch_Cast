@@ -670,6 +670,16 @@ export function useSpatialNavigation({
       }
 
       // 4. Restore opener focus cleanly when a modal/popover closes
+      const activeLayoutEditorPanel = document.querySelector<HTMLElement>(
+        '[data-testid="chat-overlay-panel"][data-layout-editing]:not([data-layout-editing="off"])'
+      );
+      if (activeLayoutEditorPanel && isElementVisible(activeLayoutEditorPanel)) {
+        if (!currentActive || !activeLayoutEditorPanel.contains(currentActive)) {
+          activeLayoutEditorPanel.focus({ preventScroll: true });
+        }
+        return;
+      }
+
       if (poppedOpenerEl || poppedOpenerAnchor) {
         const activeInsideCurrentScope =
           currentActive &&

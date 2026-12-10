@@ -680,5 +680,73 @@ describe('resolvePlayerVerticalShortcut & resolvePlayerNavIntent', () => {
       }),
       { kind: 'focus-target', target: 'chat-event-action' }
     );
+
+    assert.deepEqual(
+      resolvePlayerNavIntent('ArrowRight', {
+        osdVisible: true,
+        hasOpenModal: false,
+        hasOpenMenu: false,
+        chatMode: 'overlay',
+        chatLayoutEditing: false,
+        isScrollPaused: false,
+        hasTopChatBanner: false,
+        focusedArea: 'osd-top',
+        focusedControl: 'follow',
+      }),
+      { kind: 'focus-target', target: 'chat-overlay-box' }
+    );
+
+    assert.deepEqual(
+      resolvePlayerNavIntent('ArrowRight', {
+        osdVisible: true,
+        hasOpenModal: false,
+        hasOpenMenu: false,
+        chatMode: 'overlay',
+        chatLayoutEditing: false,
+        isScrollPaused: false,
+        focusedArea: 'osd-bottom',
+        focusedControl: 'quality',
+      }),
+      { kind: 'focus-target', target: 'chat-overlay-box' }
+    );
+
+    assert.deepEqual(
+      resolvePlayerNavIntent('ArrowUp', {
+        osdVisible: true,
+        hasOpenModal: false,
+        hasOpenMenu: false,
+        chatMode: 'overlay',
+        chatLayoutEditing: false,
+        isScrollPaused: false,
+        focusedArea: 'chat-composer',
+      }),
+      { kind: 'focus-target', target: 'chat-overlay-box' }
+    );
+
+    assert.deepEqual(
+      resolvePlayerNavIntent('ArrowUp', {
+        osdVisible: true,
+        hasOpenModal: false,
+        hasOpenMenu: false,
+        chatMode: 'overlay',
+        chatLayoutEditing: false,
+        isScrollPaused: false,
+        focusedArea: 'chat-panel',
+      }),
+      { kind: 'focus-target', target: 'chat-overlay-box' }
+    );
+
+    assert.deepEqual(
+      resolvePlayerNavIntent('ArrowRight', {
+        osdVisible: true,
+        hasOpenModal: false,
+        hasOpenMenu: false,
+        chatMode: 'overlay',
+        chatLayoutEditing: false,
+        isScrollPaused: false,
+        focusedArea: 'chat-overlay-box',
+      }),
+      { kind: 'stay' }
+    );
   });
 });
