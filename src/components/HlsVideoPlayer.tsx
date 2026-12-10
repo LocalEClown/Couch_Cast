@@ -1,8 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
-import { ArrowLeft, Loader2, RefreshCw, Tv, Volume2 } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, Loader2, RefreshCw, Volume2 } from 'lucide-react';
 import type { VideoQuality } from '../types/twitch';
 import { resolveLocalHlsManifestUrls, selectHlsLevelForQuality } from '../utils/bttvParser';
+import {
+  decideHlsFatalRecovery,
+  evaluateBufferQualityShift,
+  formatHlsLevelLabel,
+  getHighestVideoQualityRank,
+  type BufferQualityShift,
+} from '../utils/hlsQualityState';
 import { logOperationError } from '../utils/errorLogger';
 
 interface HlsVideoPlayerProps {
@@ -40,6 +47,29 @@ interface LiveVideoStatsSnapshot {
 
 type HlsStatus = 'loading' | 'playing' | 'offline' | 'error';
 
+const MAX_AUTO_RECONNECTS = 3;
+const RAISED_INDICATOR_MS = 5500;
+const HEALTHY_PLAYBACK_RESET_MS = 15000;
+
+function applyQualityToHls(hls: Hls, targetQuality: VideoQuality): number {
+  if (targetQuality === 'auto') {
+    hls.autoLevelCapping = -1;
+    hls.currentLevel = -1;
+    hls.nextLevel = -1;
+    hls.loadLevel = -1;
+    return -1;
+  }
+
+  const targetIdx = selectHlsLevelForQuality(hls.levels, targetQuality);
+  if (targetIdx >= 0) {
+    hls.autoLevelCapping = -1;
+    hls.currentLevel = targetIdx;
+    hls.nextLevel = targetIdx;
+    hls.loadLevel = targetIdx;
+  }
+  return targetIdx;
+}
+
 export function HlsVideoPlayer({
   channelLogin,
   displayName,
@@ -69,6 +99,7 @@ export function HlsVideoPlayer({
   const [autoplayMutedNotice, setAutoplayMutedNotice] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [videoStats, setVideoStats] = useState<LiveVideoStatsSnapshot | null>(null);
+  const [qualityShift, setQualityShift] = useState<BufferQualityShift | null>(null);
 
   const qualityRef = useRef(quality);
   qualityRef.current = quality;
@@ -76,6 +107,16 @@ export function HlsVideoPlayer({
   mutedRef.current = isMuted;
   const volumeRef = useRef(volume);
   volumeRef.current = volume;
+  const qualityShiftRef = useRef<BufferQualityShift | null>(null);
+  qualityShiftRef.current = qualityShift;
+
+  const autoReconnectCountRef = useRef(0);
+  const lastStreamKeyRef = useRef<string>('');
+  const lastLevelRankRef = useRef<number | null>(null);
+  const maxLevelRankRef = useRef<number>(0);
+  const manualSwitchRef = useRef<boolean>(false);
+  const shiftTimerRef = useRef<number | null>(null);
+
   const callbacksRef = useRef({
     onMuteChange,
     onPlaybackChange,
@@ -89,12 +130,47 @@ export function HlsVideoPlayer({
     onLiveSyncStateChange,
   };
 
+  const clearShiftTimer = () => {
+    if (shiftTimerRef.current !== null) {
+      window.clearTimeout(shiftTimerRef.current);
+      shiftTimerRef.current = null;
+    }
+  };
+
   useEffect(() => {
     let cancelled = false;
     const video = videoRef.current;
     if (!video) return;
 
+    const streamKey = `${channelLogin}::${vodId ?? ''}`;
+    if (lastStreamKeyRef.current !== streamKey) {
+      lastStreamKeyRef.current = streamKey;
+      autoReconnectCountRef.current = 0;
+    }
+
+    clearShiftTimer();
+    setQualityShift(null);
+    qualityShiftRef.current = null;
+    lastLevelRankRef.current = null;
+    maxLevelRankRef.current = 0;
+    manualSwitchRef.current = false;
+
     const fetchController = new AbortController();
+    let reconnectTimer: number | null = null;
+    let healthyTimer: number | null = null;
+
+    const clearEffectTimers = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (healthyTimer !== null) {
+        window.clearTimeout(healthyTimer);
+        healthyTimer = null;
+      }
+      clearShiftTimer();
+    };
+
     const isBenignAbort = (err: unknown): boolean =>
       cancelled || (err instanceof DOMException && err.name === 'AbortError');
 
@@ -102,9 +178,11 @@ export function HlsVideoPlayer({
     setStatusMessage(
       vodId
         ? `Loading VOD: ${vodTitle || `#${vodId}`}...`
-        : liveSyncNonce > 0
-          ? `Syncing #${channelLogin} to lowest-latency live edge...`
-          : `Connecting to #${channelLogin} live HLS...`
+        : autoReconnectCountRef.current > 0
+          ? `Reconnecting #${channelLogin} stream...`
+          : liveSyncNonce > 0
+            ? `Syncing #${channelLogin} to lowest-latency live edge...`
+            : `Connecting to #${channelLogin} live HLS...`
     );
     setAutoplayMutedNotice(false);
     if (liveSyncNonce > 0) {
@@ -179,6 +257,7 @@ export function HlsVideoPlayer({
         if (cancelled) return;
 
         if (probe.status === 404) {
+          autoReconnectCountRef.current = 0;
           setStatus('offline');
           setStatusMessage(`#${channelLogin} is currently offline on Twitch.`);
           callbacksRef.current.onLiveSyncStateChange?.(false);
@@ -191,6 +270,7 @@ export function HlsVideoPlayer({
         const rawManifest = await probe.text();
         if (cancelled) return;
         if (!rawManifest.includes('#EXTM3U')) {
+          autoReconnectCountRef.current = 0;
           setStatus('offline');
           setStatusMessage(`#${channelLogin} did not return a live stream manifest.`);
           callbacksRef.current.onLiveSyncStateChange?.(false);
@@ -206,21 +286,29 @@ export function HlsVideoPlayer({
         const blobUrl = URL.createObjectURL(manifestBlob);
 
         if (Hls.isSupported()) {
+          const commonHlsConfig = {
+            enableWorker: true,
+            autoStartLoad: false,
+            capLevelToPlayerSize: false,
+            capLevelOnFPSDrop: false,
+            fragLoadingMaxRetry: 6,
+            levelLoadingMaxRetry: 6,
+            manifestLoadingMaxRetry: 4,
+          };
+
           const hls = new Hls(
             vodId
               ? {
-                  enableWorker: true,
+                  ...commonHlsConfig,
                   lowLatencyMode: false,
-                  autoStartLoad: false,
                   backBufferLength: 30,
                   maxBufferLength: 30,
                   maxMaxBufferLength: 60,
                 }
               : lowLatencyMode
                 ? {
-                    enableWorker: true,
+                    ...commonHlsConfig,
                     lowLatencyMode: true,
-                    autoStartLoad: false,
                     backBufferLength: 14,
                     maxBufferLength: 18,
                     maxMaxBufferLength: 36,
@@ -231,9 +319,8 @@ export function HlsVideoPlayer({
                     highBufferWatchdogPeriod: 2,
                   }
                 : {
-                    enableWorker: true,
+                    ...commonHlsConfig,
                     lowLatencyMode: false,
-                    autoStartLoad: false,
                     backBufferLength: 20,
                     maxBufferLength: 30,
                     maxMaxBufferLength: 60,
@@ -245,23 +332,35 @@ export function HlsVideoPlayer({
           );
           hlsRef.current = hls;
 
-          let recoveryAttempts = 0;
+          let mediaRecoveryAttempts = 0;
+          let networkRecoveryAttempts = 0;
+          let isRefreshingManifest = false;
+
+          const scheduleHealthyReset = () => {
+            if (healthyTimer !== null) {
+              window.clearTimeout(healthyTimer);
+            }
+            healthyTimer = window.setTimeout(() => {
+              if (cancelled) return;
+              mediaRecoveryAttempts = 0;
+              networkRecoveryAttempts = 0;
+              autoReconnectCountRef.current = 0;
+            }, HEALTHY_PLAYBACK_RESET_MS);
+          };
 
           hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
             if (cancelled) return;
             try {
               video.defaultPlaybackRate = 1;
               video.playbackRate = 1;
-              const targetIdx = selectHlsLevelForQuality(data.levels, qualityRef.current);
-              hls.currentLevel = targetIdx;
-              hls.nextLevel = targetIdx;
-              hls.loadLevel = targetIdx;
+              maxLevelRankRef.current = getHighestVideoQualityRank(data.levels);
+              const targetIdx = applyQualityToHls(hls, qualityRef.current);
               hls.startLoad(vodId ? 0 : -1);
               const chosen =
                 targetIdx >= 0 ? data.levels[targetIdx] : data.levels[data.levels.length - 1];
-              if (chosen?.height) {
-                const fps = chosen.frameRate ? Math.round(chosen.frameRate) : 60;
-                callbacksRef.current.onResolutionDetected?.(`${chosen.height}p${fps}`);
+              const detectedLabel = formatHlsLevelLabel(chosen);
+              if (detectedLabel) {
+                callbacksRef.current.onResolutionDetected?.(detectedLabel);
               }
             } catch (error: unknown) {
               logOperationError('hls.selectLevel', error, { channelLogin });
@@ -270,13 +369,80 @@ export function HlsVideoPlayer({
             void startPlayback();
           });
 
+          hls.on(Hls.Events.FRAG_BUFFERED, () => {
+            if (cancelled) return;
+            if (
+              mediaRecoveryAttempts > 0 ||
+              networkRecoveryAttempts > 0 ||
+              autoReconnectCountRef.current > 0
+            ) {
+              scheduleHealthyReset();
+            }
+          });
+
+          hls.on(Hls.Events.LEVEL_LOADING, (_event, data) => {
+            if (cancelled) return;
+            const lockedQuality = qualityRef.current;
+            if (lockedQuality === 'auto' || hls.levels.length === 0) return;
+            const lockedIdx = selectHlsLevelForQuality(hls.levels, lockedQuality);
+            if (lockedIdx >= 0 && (data.level !== lockedIdx || hls.autoLevelEnabled)) {
+              applyQualityToHls(hls, lockedQuality);
+            }
+          });
+
           hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
             if (cancelled) return;
             try {
+              const lockedQuality = qualityRef.current;
+              const isAutoMode = lockedQuality === 'auto';
+
+              // Strictly enforce locked resolution so ABR / buffer never changes it
+              if (!isAutoMode && hls.levels.length > 0) {
+                const lockedIdx = selectHlsLevelForQuality(hls.levels, lockedQuality);
+                if (lockedIdx >= 0 && (data.level !== lockedIdx || hls.autoLevelEnabled)) {
+                  applyQualityToHls(hls, lockedQuality);
+                }
+              }
+
               const lvl = hls.levels[data.level];
-              if (lvl?.height) {
-                const fps = lvl.frameRate ? Math.round(lvl.frameRate) : 60;
-                callbacksRef.current.onResolutionDetected?.(`${lvl.height}p${fps}`);
+              const label = formatHlsLevelLabel(lvl);
+              if (label) {
+                callbacksRef.current.onResolutionDetected?.(label);
+              }
+
+              const wasManual = manualSwitchRef.current;
+              manualSwitchRef.current = false;
+
+              const { nextRank, nextShift } = evaluateBufferQualityShift({
+                isAutoMode,
+                isManualSwitch: wasManual,
+                previousRank: lastLevelRankRef.current,
+                nextLevel: lvl,
+                maxLevelRank: maxLevelRankRef.current,
+                currentShift: qualityShiftRef.current,
+              });
+              lastLevelRankRef.current = nextRank;
+
+              clearShiftTimer();
+              setQualityShift(nextShift);
+              qualityShiftRef.current = nextShift;
+
+              if (nextShift && nextShift.direction === 'raised') {
+                shiftTimerRef.current = window.setTimeout(() => {
+                  if (cancelled) return;
+                  if (nextShift.belowPeak) {
+                    const settled: BufferQualityShift = {
+                      direction: 'lowered',
+                      label: nextShift.label,
+                      belowPeak: true,
+                    };
+                    setQualityShift(settled);
+                    qualityShiftRef.current = settled;
+                  } else {
+                    setQualityShift(null);
+                    qualityShiftRef.current = null;
+                  }
+                }, RAISED_INDICATOR_MS);
               }
             } catch (error: unknown) {
               logOperationError('hls.levelSwitched', error, { channelLogin });
@@ -284,19 +450,59 @@ export function HlsVideoPlayer({
           });
 
           hls.on(Hls.Events.ERROR, (_event, data) => {
-            if (cancelled) return;
+            if (cancelled || isRefreshingManifest) return;
             if (!data.fatal) return;
 
-            if (recoveryAttempts < 2) {
-              recoveryAttempts += 1;
-              if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-                hls.startLoad();
-                return;
-              }
-              if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-                hls.recoverMediaError();
-                return;
-              }
+            const errorType: 'network' | 'media' | 'other' =
+              data.type === Hls.ErrorTypes.MEDIA_ERROR
+                ? 'media'
+                : data.type === Hls.ErrorTypes.NETWORK_ERROR
+                  ? 'network'
+                  : 'other';
+
+            const action = decideHlsFatalRecovery({
+              errorType,
+              mediaAttempts: mediaRecoveryAttempts,
+              networkAttempts: networkRecoveryAttempts,
+              autoReconnects: autoReconnectCountRef.current,
+              maxAutoReconnects: MAX_AUTO_RECONNECTS,
+            });
+
+            if (action === 'recover-media') {
+              mediaRecoveryAttempts += 1;
+              hls.recoverMediaError();
+              applyQualityToHls(hls, qualityRef.current);
+              return;
+            }
+
+            if (action === 'swap-audio-and-recover') {
+              mediaRecoveryAttempts += 1;
+              hls.swapAudioCodec();
+              hls.recoverMediaError();
+              applyQualityToHls(hls, qualityRef.current);
+              return;
+            }
+
+            if (action === 'restart-load') {
+              networkRecoveryAttempts += 1;
+              hls.startLoad();
+              applyQualityToHls(hls, qualityRef.current);
+              return;
+            }
+
+            if (action === 'refresh-manifest') {
+              isRefreshingManifest = true;
+              autoReconnectCountRef.current += 1;
+              const backoffMs = 650 * autoReconnectCountRef.current;
+              setStatus('loading');
+              setStatusMessage(`Reconnecting #${channelLogin} stream...`);
+              cleanupHls();
+              reconnectTimer = window.setTimeout(() => {
+                if (!cancelled) {
+                  setReloadNonce((n) => n + 1);
+                }
+              }, backoffMs);
+              return;
             }
 
             logOperationError('hls.fatalError', new Error(`${data.type}: ${data.details}`), {
@@ -339,6 +545,7 @@ export function HlsVideoPlayer({
 
     return () => {
       cancelled = true;
+      clearEffectTimers();
       fetchController.abort();
       cleanupHls();
       callbacksRef.current.onLiveSyncStateChange?.(false);
@@ -415,12 +622,24 @@ export function HlsVideoPlayer({
     return () => window.clearInterval(timer);
   }, [compact, showVideoStats, vodId]);
 
-  // Sync quality preference with active HLS levels
+  // Sync quality preference with active HLS levels (Auto = adaptive, explicit resolution = strict lock)
   useEffect(() => {
+    clearShiftTimer();
+    setQualityShift(null);
+    qualityShiftRef.current = null;
+    manualSwitchRef.current = true;
+
     const hls = hlsRef.current;
     if (!hls || hls.levels.length === 0) return;
     try {
-      hls.currentLevel = selectHlsLevelForQuality(hls.levels, quality);
+      const targetIdx = applyQualityToHls(hls, quality);
+      if (targetIdx >= 0) {
+        const chosen = hls.levels[targetIdx];
+        const label = formatHlsLevelLabel(chosen);
+        if (label) {
+          callbacksRef.current.onResolutionDetected?.(label);
+        }
+      }
     } catch (error: unknown) {
       logOperationError('hls.changeQuality', error, { quality });
     }
@@ -533,6 +752,34 @@ export function HlsVideoPlayer({
         </div>
       )}
 
+      {/* Subtle Bottom-Left Buffer/ABR Quality Shift Indicator (Auto mode only) */}
+      {!compact && status === 'playing' && quality === 'auto' && qualityShift && (
+        <div
+          data-testid="buffer-quality-indicator"
+          data-direction={qualityShift.direction}
+          aria-live="polite"
+          title={
+            qualityShift.direction === 'lowered'
+              ? `Buffer lowered quality to ${qualityShift.label}`
+              : `Buffer raised quality to ${qualityShift.label}`
+          }
+          className={`pointer-events-none absolute left-4 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0B0E14]/80 border backdrop-blur-md shadow-lg font-mono text-[11px] font-semibold tabular-nums transition-[bottom,opacity] duration-300 ${
+            showOsd ? 'bottom-20' : 'bottom-4'
+          } ${
+            qualityShift.direction === 'lowered'
+              ? 'border-amber-400/35 text-amber-300'
+              : 'border-emerald-400/35 text-emerald-300'
+          }`}
+        >
+          {qualityShift.direction === 'lowered' ? (
+            <ArrowDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          ) : (
+            <ArrowUp className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          )}
+          <span>{qualityShift.label}</span>
+        </div>
+      )}
+
       {/* Autoplay-muted helper button */}
       {!compact && status === 'playing' && autoplayMutedNotice && isMuted && (
         <div
@@ -570,16 +817,30 @@ export function HlsVideoPlayer({
         (compact ? (
           <div className="absolute inset-0 flex items-end bg-gradient-to-t from-black/85 via-black/25 to-transparent z-10 p-3 pointer-events-none">
             <span className="text-xs font-medium text-slate-200 truncate flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
-              Stream offline
+              <span
+                className={`w-2 h-2 rounded-full animate-pulse ${
+                  status === 'offline' ? 'bg-rose-500' : 'bg-amber-400'
+                }`}
+              />
+              {status === 'offline' ? 'Stream offline' : 'Stream interrupted'}
             </span>
           </div>
         ) : (
           <div className="absolute inset-0 flex items-center justify-center bg-black/60 backdrop-blur-[2px] z-10 p-6">
             <div className="max-w-md w-full rounded-2xl bg-[#141923]/95 border border-white/15 p-7 text-center space-y-5 shadow-2xl">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-300 text-xs font-semibold uppercase tracking-wider animate-pulse">
-                <span className="w-2 h-2 rounded-full bg-rose-400 animate-ping" />
-                Stream offline
+              <div
+                className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border text-xs font-semibold uppercase tracking-wider animate-pulse ${
+                  status === 'offline'
+                    ? 'bg-rose-500/20 border-rose-500/40 text-rose-300'
+                    : 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                }`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full animate-ping ${
+                    status === 'offline' ? 'bg-rose-400' : 'bg-amber-400'
+                  }`}
+                />
+                {status === 'offline' ? 'Stream offline' : 'Stream interrupted'}
               </div>
               <div className="space-y-1.5">
                 <h2 className="text-xl font-semibold text-white">
@@ -600,7 +861,10 @@ export function HlsVideoPlayer({
                 <button
                   type="button"
                   data-testid="offline-reload-btn"
-                  onClick={() => setReloadNonce((n) => n + 1)}
+                  onClick={() => {
+                    autoReconnectCountRef.current = 0;
+                    setReloadNonce((n) => n + 1);
+                  }}
                   className="tv-focusable inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-sm font-medium text-white whitespace-nowrap shadow-lg transition-colors"
                 >
                   <RefreshCw className="w-4 h-4" aria-hidden="true" />

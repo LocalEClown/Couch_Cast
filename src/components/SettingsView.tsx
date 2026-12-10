@@ -166,11 +166,12 @@ const SETTINGS_NAV_ITEMS: Array<{
 const GLOBAL_NOTIF_DURATION_PRESETS = [5, 10, 15, 30, 60, 0] as const;
 
 const QUALITY_OPTIONS: Array<{ value: VideoQuality; label: string }> = [
+  { value: 'auto', label: 'Auto' },
   { value: '1080p60', label: '1080p60' },
   { value: '1080p30', label: '1080p30' },
   { value: '720p60', label: '720p60' },
   { value: '480p', label: '480p' },
-  { value: 'auto', label: 'Auto' },
+  { value: '360p', label: '360p' },
 ];
 
 const PREVIEW_QUALITY_OPTIONS: Array<{ value: PreviewQuality; label: string; hint: string }> = [
@@ -500,7 +501,7 @@ export function SettingsView({
                         Default Watch Resolution
                       </span>
                       <p className="text-xs text-slate-400">
-                        Preferred stream quality when opening a channel.
+                        Auto adjusts with your connection; selecting a resolution locks it.
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-white/[0.04] border border-white/8 shrink-0">

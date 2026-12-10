@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Heart,
+  Lock,
   Maximize2,
   MessageSquare,
   Minus,
@@ -131,11 +132,12 @@ interface PlayerViewProps {
 }
 
 const QUALITY_OPTIONS: Array<{ value: VideoQuality; label: string; spec: string }> = [
-  { value: '1080p60', label: '1080p60 (Source)', spec: '1920×1080 · 60fps · VA-API' },
-  { value: '1080p30', label: '1080p30', spec: '1920×1080 · 30fps' },
-  { value: '720p60', label: '720p60', spec: '1280×720 · 60fps' },
-  { value: '480p', label: '480p', spec: '854×480 · Low Bandwidth' },
-  { value: 'auto', label: 'Auto', spec: 'Adaptive Bitrate' },
+  { value: 'auto', label: 'Auto', spec: 'Adaptive · adjusts for buffer' },
+  { value: '1080p60', label: '1080p60 (Source)', spec: 'Locked · 1920×1080 · 60fps' },
+  { value: '1080p30', label: '1080p30', spec: 'Locked · 1920×1080 · 30fps' },
+  { value: '720p60', label: '720p60', spec: 'Locked · 1280×720 · 60fps' },
+  { value: '480p', label: '480p', spec: 'Locked · 854×480' },
+  { value: '360p', label: '360p', spec: 'Locked · 640×360' },
 ];
 
 const CHAT_MODE_OPTIONS: Array<{ value: ChatLayoutMode; label: string; desc: string }> = [
@@ -1516,7 +1518,16 @@ export function PlayerView({
                     </>
                   )}
                   <span aria-hidden="true">·</span>
-                  <span>{detectedRes || quality}</span>
+                  <span className="inline-flex items-center gap-1">
+                    {quality === 'auto' ? (
+                      detectedRes ? `Auto (${detectedRes})` : 'Auto'
+                    ) : (
+                      <>
+                        <Lock className="w-3 h-3 text-[#C4B5FD]" aria-hidden="true" />
+                        <span>{detectedRes || quality}</span>
+                      </>
+                    )}
+                  </span>
                 </div>
                 <h1 className="text-xl lg:text-2xl font-semibold text-white truncate mt-1">
                   {channel.displayName} — {activeVod ? activeVod.title : channel.title}
@@ -2015,31 +2026,44 @@ export function PlayerView({
               </button>
             </div>
             <div className="space-y-1">
-              {QUALITY_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  data-tv-autofocus={quality === opt.value ? 'true' : undefined}
-                  onClick={() => {
-                    onChangeQuality(opt.value);
-                    setShowQualityMenu(false);
-                  }}
-                  className={`tv-focusable w-full flex flex-col items-start px-3 py-2 rounded-lg text-left ${
-                    quality === opt.value
-                      ? 'bg-[#7C5CFF] text-white'
-                      : 'text-slate-200 hover:bg-white/10'
-                  }`}
-                >
-                  <span className="text-sm font-medium">{opt.label}</span>
-                  <span
-                    className={`text-[11px] font-mono ${
-                      quality === opt.value ? 'text-white/85' : 'text-slate-400'
+              {QUALITY_OPTIONS.map((opt) => {
+                const isSelected = quality === opt.value;
+                const displayLabel =
+                  opt.value === 'auto' && isSelected && detectedRes
+                    ? `Auto (${detectedRes})`
+                    : opt.label;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    data-testid={`quality-option-${opt.value}`}
+                    data-tv-autofocus={isSelected ? 'true' : undefined}
+                    onClick={() => {
+                      onChangeQuality(opt.value);
+                      setShowQualityMenu(false);
+                    }}
+                    className={`tv-focusable w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-left ${
+                      isSelected
+                        ? 'bg-[#7C5CFF] text-white'
+                        : 'text-slate-200 hover:bg-white/10'
                     }`}
                   >
-                    {opt.spec}
-                  </span>
-                </button>
-              ))}
+                    <div className="flex flex-col items-start min-w-0">
+                      <span className="text-sm font-medium truncate">{displayLabel}</span>
+                      <span
+                        className={`text-[11px] font-mono ${
+                          isSelected ? 'text-white/85' : 'text-slate-400'
+                        }`}
+                      >
+                        {opt.spec}
+                      </span>
+                    </div>
+                    {isSelected && opt.value !== 'auto' && (
+                      <Lock className="w-3.5 h-3.5 shrink-0 text-white/90" aria-hidden="true" />
+                    )}
+                  </button>
+                );
+              })}
             </div>
 
             <div className="mt-3 pt-2.5 border-t border-white/10 space-y-2 px-1">
@@ -2280,7 +2304,13 @@ export function PlayerView({
                   setShowOverlaySettings(false);
                 }}
                 aria-expanded={showQualityMenu}
-                aria-label={`Video quality (${quality})`}
+                aria-label={`Video quality (${
+                  quality === 'auto'
+                    ? detectedRes
+                      ? `Auto ${detectedRes}`
+                      : 'Auto'
+                    : `${quality} locked`
+                })`}
                 title="Video Quality"
                 className={`tv-focusable inline-flex items-center justify-center w-11 h-11 rounded-lg border text-white ${
                   showQualityMenu
