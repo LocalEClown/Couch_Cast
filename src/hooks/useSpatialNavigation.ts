@@ -1278,6 +1278,13 @@ export function useSpatialNavigation({
     const onKeyDown = (e: KeyboardEvent) => {
       try {
         if (e.metaKey || e.ctrlKey || e.altKey) return;
+        if (
+          document.visibilityState !== 'visible' ||
+          (window as unknown as { __COUCHCAST_WINDOW_FOCUSED__?: boolean })
+            .__COUCHCAST_WINDOW_FOCUSED__ === false
+        ) {
+          return;
+        }
 
         const active = document.activeElement as HTMLElement | null;
         const inTextInput = isTextInput(active);

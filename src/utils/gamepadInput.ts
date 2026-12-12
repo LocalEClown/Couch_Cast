@@ -635,3 +635,27 @@ export function extractAggregatedGamepadState(
   state.liveInput.pressedButtonIndices = sortedPressed;
   return state;
 }
+
+export interface GamepadWindowFocusState {
+  documentHasFocus: boolean;
+  visibilityState: string;
+  electronWindowFocused: boolean | null;
+}
+
+/**
+ * Blocks Linux/Electron background evdev controller polling whenever CouchCast
+ * is not actively focused and visible on screen.
+ */
+export function shouldAcceptGamepadInput(state: GamepadWindowFocusState): boolean {
+  if (state.visibilityState !== 'visible') {
+    return false;
+  }
+  if (!state.documentHasFocus) {
+    return false;
+  }
+  if (state.electronWindowFocused === false) {
+    return false;
+  }
+  return true;
+}
+

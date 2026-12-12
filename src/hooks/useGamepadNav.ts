@@ -9,6 +9,7 @@ import {
 import {
   createGamepadAxisCalibrationState,
   extractAggregatedGamepadState,
+  shouldAcceptGamepadInput,
   type GamepadAction,
   type GamepadLiveInputSnapshot,
 } from '../utils/gamepadInput';
@@ -29,6 +30,7 @@ interface UseGamepadNavOptions {
 const INITIAL_REPEAT_MS = 260;
 const HOLD_REPEAT_MS = 125;
 const CHANNEL_HOLD_MS = 450;
+const REFOCUS_SETTLE_MS = 200;
 
 const DISCRETE_ACTIONS: ReadonlyArray<GamepadBindableAction> = [
   'back',
@@ -120,6 +122,36 @@ export function useGamepadNav({
     let confirmChannelEl: HTMLElement | null = null;
     let confirmPressedAt = 0;
     let confirmChannelHoldFired = false;
+    let electronWindowFocused: boolean | null =
+      typeof (window as unknown as { __COUCHCAST_WINDOW_FOCUSED__?: unknown })
+        .__COUCHCAST_WINDOW_FOCUSED__ === 'boolean'
+        ? Boolean(
+            (window as unknown as { __COUCHCAST_WINDOW_FOCUSED__?: boolean })
+              .__COUCHCAST_WINDOW_FOCUSED__
+          )
+        : null;
+    let windowFocusedFlag =
+      typeof document !== 'undefined' && typeof document.hasFocus === 'function'
+        ? document.hasFocus()
+        : true;
+    let needsFocusResync = false;
+    let refocusBlockUntil = 0;
+
+    const isWindowInputActive = (): boolean => {
+      const docHasFocus =
+        typeof document !== 'undefined' && typeof document.hasFocus === 'function'
+          ? document.hasFocus() && windowFocusedFlag
+          : windowFocusedFlag;
+      const visState =
+        typeof document !== 'undefined' && typeof document.visibilityState === 'string'
+          ? document.visibilityState
+          : 'visible';
+      return shouldAcceptGamepadInput({
+        documentHasFocus: docHasFocus,
+        visibilityState: visState,
+        electronWindowFocused,
+      });
+    };
 
     const releaseConfirmHold = (dispatchQuickConfirm: boolean) => {
       if (!confirmHeld) return;
@@ -138,6 +170,77 @@ export function useGamepadNav({
         }
       }
     };
+
+    const pauseForUnfocusedWindow = () => {
+      needsFocusResync = true;
+      refocusBlockUntil = 0;
+      holdTimestamps.clear();
+      releaseConfirmHold(false);
+      if (lastLiveInputKeyRef.current !== '') {
+        lastLiveInputKeyRef.current = '';
+        setLiveInput(null);
+      }
+    };
+
+    const latchCurrentInputs = (
+      aggregated: ReturnType<typeof extractAggregatedGamepadState>
+    ) => {
+      prevPressed.clear();
+      holdTimestamps.clear();
+      prevRawButtons.clear();
+      if (aggregated.directions.ArrowUp) prevPressed.add('dir-up');
+      if (aggregated.directions.ArrowDown) prevPressed.add('dir-down');
+      if (aggregated.directions.ArrowLeft) prevPressed.add('dir-left');
+      if (aggregated.directions.ArrowRight) prevPressed.add('dir-right');
+      for (const action of DISCRETE_ACTIONS) {
+        if (aggregated.buttons[action]) prevPressed.add(`btn-${action}`);
+      }
+      for (const action of REPEATABLE_BUTTON_ACTIONS) {
+        if (aggregated.buttons[action]) prevPressed.add(`btn-${action}`);
+      }
+      if (aggregated.buttons.confirm) {
+        prevPressed.add('btn-confirm-latched');
+      }
+      for (const btnIdx of aggregated.pressedButtonIndices) {
+        prevRawButtons.add(btnIdx);
+      }
+    };
+
+    const handleWindowBlur = () => {
+      windowFocusedFlag = false;
+      pauseForUnfocusedWindow();
+    };
+
+    const handleWindowFocus = () => {
+      windowFocusedFlag = true;
+      needsFocusResync = true;
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') {
+        pauseForUnfocusedWindow();
+      } else {
+        needsFocusResync = true;
+      }
+    };
+
+    const handleElectronWindowFocus = (e: Event) => {
+      const detail = (e as CustomEvent<{ focused?: boolean }>).detail;
+      if (typeof detail?.focused === 'boolean') {
+        electronWindowFocused = detail.focused;
+        if (!detail.focused) {
+          pauseForUnfocusedWindow();
+        } else {
+          windowFocusedFlag = true;
+          needsFocusResync = true;
+        }
+      }
+    };
+
+    window.addEventListener('blur', handleWindowBlur);
+    window.addEventListener('focus', handleWindowFocus);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('couchcast:window-focus', handleElectronWindowFocus);
 
     const triggerDiscrete = (key: string, action: GamepadAction, pressed: boolean) => {
       if (pressed && !prevPressed.has(key)) {
@@ -174,6 +277,12 @@ export function useGamepadNav({
 
     const poll = (now: number) => {
       try {
+        if (!isWindowInputActive()) {
+          pauseForUnfocusedWindow();
+          rafId = window.requestAnimationFrame(poll);
+          return;
+        }
+
         const pads = navigator.getGamepads();
         const aggregated = extractAggregatedGamepadState(
           pads,
@@ -200,6 +309,22 @@ export function useGamepadNav({
         setDetectedGamepadProfile((prev) =>
           prev === aggregated.activeProfile ? prev : aggregated.activeProfile
         );
+
+        // When returning from another app/game, latch any currently held buttons/directions
+        // and wait briefly so background controller presses never fire inside CouchCast.
+        if (needsFocusResync) {
+          needsFocusResync = false;
+          refocusBlockUntil = now + REFOCUS_SETTLE_MS;
+          latchCurrentInputs(aggregated);
+          rafId = window.requestAnimationFrame(poll);
+          return;
+        }
+        if (refocusBlockUntil > 0 && now < refocusBlockUntil) {
+          latchCurrentInputs(aggregated);
+          rafId = window.requestAnimationFrame(poll);
+          return;
+        }
+        refocusBlockUntil = 0;
 
         if (trackLiveInputRef.current) {
           const nextKey = serializeLiveInput(aggregated.liveInput);
@@ -273,7 +398,10 @@ export function useGamepadNav({
         triggerDirectional('dir-right', 'ArrowRight', aggregated.directions.ArrowRight, now);
 
         const isConfirmDown = aggregated.buttons.confirm;
-        if (isConfirmDown && !confirmHeld) {
+        if (!isConfirmDown) {
+          prevPressed.delete('btn-confirm-latched');
+        }
+        if (isConfirmDown && !confirmHeld && !prevPressed.has('btn-confirm-latched')) {
           const active = document.activeElement as HTMLElement | null;
           confirmHeld = true;
           confirmPressedAt = now;
@@ -401,6 +529,10 @@ export function useGamepadNav({
 
     return () => {
       window.clearInterval(wakeWatcherId);
+      window.removeEventListener('blur', handleWindowBlur);
+      window.removeEventListener('focus', handleWindowFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('couchcast:window-focus', handleElectronWindowFocus);
       window.removeEventListener('gamepadconnected', handleConnected);
       window.removeEventListener('gamepaddisconnected', handleDisconnected);
       releaseConfirmHold(false);

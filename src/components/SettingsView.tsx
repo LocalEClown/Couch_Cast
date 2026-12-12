@@ -8,6 +8,7 @@ import {
   LayoutGrid,
   Maximize2,
   MonitorPlay,
+  Power,
   RefreshCw,
   RotateCcw,
   Settings2,
@@ -155,6 +156,7 @@ interface SettingsViewProps {
   onRestartToUpdate: () => Promise<void>;
   onResetDefaults: () => void;
   onDeleteAllSavedInfo: () => Promise<void> | void;
+  onRequestQuitApp?: () => void;
 }
 
 const SETTINGS_NAV_ITEMS: Array<{
@@ -231,6 +233,7 @@ export function SettingsView({
   onRestartToUpdate,
   onResetDefaults,
   onDeleteAllSavedInfo,
+  onRequestQuitApp,
 }: SettingsViewProps) {
   const [activeCategory, setActiveCategory] = useState<PrimarySettingsCategoryId>(
     normalizeSettingsCategory(initialCategory)
@@ -2015,6 +2018,31 @@ export function SettingsView({
                 data-testid="settings-updates-section"
                 className="space-y-6"
               >
+                {onRequestQuitApp && (
+                  <div className="space-y-3" data-testid="settings-quit-app-section">
+                    <div>
+                      <h2 className="text-base font-semibold text-white">App Power</h2>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Completely close CouchCast and free memory when you are done watching.
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-[#111620] border border-white/8 px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+                      <div className="text-xs text-slate-300">
+                        Stops any active stream and exits CouchCast immediately.
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="settings-quit-app-btn"
+                        onClick={onRequestQuitApp}
+                        className="tv-focusable inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/40 text-xs font-semibold text-rose-100 whitespace-nowrap shrink-0"
+                      >
+                        <Power className="w-3.5 h-3.5" aria-hidden="true" />
+                        Quit CouchCast
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-baseline justify-between gap-3">
                     <div>

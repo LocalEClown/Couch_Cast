@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Search, Settings } from 'lucide-react';
+import { Power, Search, Settings } from 'lucide-react';
 import { CURATED_CHANNELS, createCustomChannel } from './data/channels';
 import type {
   AppUpdateStatus,
@@ -202,8 +202,13 @@ export default function App() {
   const [pinnedAlertBlurredAt, setPinnedAlertBlurredAt] = useState<number | null>(null);
   const pinnedPrevLiveRef = useRef<Record<string, boolean>>({});
   const pinnedInitLoginsRef = useRef<string[]>([]);
+  const [showQuitConfirm, setShowQuitConfirm] = useState(false);
+  const [isQuittingApp, setIsQuittingApp] = useState(false);
+  const [quitWebNotice, setQuitWebNotice] = useState<string | null>(null);
   const isFullscreenPlayer = Boolean(playerChannel && playerMode === 'fullscreen');
-  const hasOpenModal = Boolean(inspectedChannel || unfollowTarget || isControllerWizardOpen);
+  const hasOpenModal = Boolean(
+    inspectedChannel || unfollowTarget || isControllerWizardOpen || showQuitConfirm
+  );
   const activeWatchLoginRef = useRef<string | null>(null);
   activeWatchLoginRef.current = isFullscreenPlayer && playerChannel ? playerChannel.login : null;
 
@@ -1178,6 +1183,42 @@ export default function App() {
     setPinLimitNotice(null);
   }, [oauthSession?.mode, oauthSessionToken]);
 
+  const handleOpenQuitConfirm = useCallback(() => {
+    setQuitWebNotice(null);
+    setShowQuitConfirm(true);
+  }, []);
+
+  const handleConfirmQuitApp = useCallback(async () => {
+    if (isQuittingApp) return;
+    setIsQuittingApp(true);
+    setQuitWebNotice(null);
+    setPlayerMode(null);
+    setPlayerChannel(null);
+    setPlayerVod(null);
+    try {
+      const res = await fetch('/api/app/quit', { method: 'POST' });
+      const data = (await readJsonResponse(res)) as { ok?: boolean; mode?: string } | null;
+      if (data?.mode === 'web') {
+        try {
+          window.close();
+        } catch {
+          // ignore browser tab close restriction
+        }
+        setQuitWebNotice('Playback stopped. You can close this browser tab now.');
+        setIsQuittingApp(false);
+      }
+    } catch (error: unknown) {
+      logOperationError('app.quit', error);
+      try {
+        window.close();
+      } catch {
+        // ignore
+      }
+      setQuitWebNotice('Could not close the window automatically. You can close this window safely.');
+      setIsQuittingApp(false);
+    }
+  }, [isQuittingApp]);
+
   const handleRegisterPlayerControls = useCallback((controls: PlayerRemoteControls | null) => {
     playerControlsRef.current = controls;
   }, []);
@@ -1286,6 +1327,13 @@ export default function App() {
       window.dispatchEvent(new CustomEvent('couchcast:close-controller-map'));
       return;
     }
+    if (showQuitConfirm) {
+      if (!isQuittingApp) {
+        setShowQuitConfirm(false);
+        setQuitWebNotice(null);
+      }
+      return;
+    }
     if (unfollowTarget) {
       setUnfollowTarget(null);
       return;
@@ -1329,7 +1377,15 @@ export default function App() {
     if (view !== 'followed') {
       setView('followed');
     }
-  }, [unfollowTarget, inspectedChannel, isFullscreenPlayer, handleLeavePlayerToPip, view]);
+  }, [
+    showQuitConfirm,
+    isQuittingApp,
+    unfollowTarget,
+    inspectedChannel,
+    isFullscreenPlayer,
+    handleLeavePlayerToPip,
+    view,
+  ]);
 
   const spatialNav = useSpatialNavigation({
     activeViewKey: `${isFullscreenPlayer ? `watch:${playerChannel?.login ?? ''}:${playerVod?.id ?? ''}` : view}`,
@@ -1874,6 +1930,17 @@ export default function App() {
             >
               <Settings className="w-5 h-5" aria-hidden="true" />
             </button>
+
+            <button
+              type="button"
+              data-testid="nav-quit-app-btn"
+              onClick={handleOpenQuitConfirm}
+              aria-label="Quit CouchCast"
+              title="Quit CouchCast"
+              className="tv-focusable relative inline-flex items-center justify-center w-10 h-10 rounded-lg border border-white/12 bg-white/6 text-slate-300 hover:bg-rose-600/25 hover:border-rose-400/50 hover:text-rose-100 shrink-0 transition-all duration-150"
+            >
+              <Power className="w-5 h-5" aria-hidden="true" />
+            </button>
           </div>
         </div>
         </header>
@@ -2019,6 +2086,7 @@ export default function App() {
                 onRestartToUpdate={handleRestartToUpdate}
                 onResetDefaults={handleResetDefaults}
                 onDeleteAllSavedInfo={handleDeleteAllSavedInfo}
+                onRequestQuitApp={handleOpenQuitConfirm}
               />
             )}
           </div>
@@ -2132,6 +2200,72 @@ export default function App() {
           setUnfollowTarget(null);
         }}
       />
+
+      {showQuitConfirm && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Quit CouchCast"
+          data-testid="quit-app-confirm-dialog"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isQuittingApp) {
+              setShowQuitConfirm(false);
+              setQuitWebNotice(null);
+            }
+          }}
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-[#111620] border border-white/15 shadow-[0_24px_70px_rgba(0,0,0,0.85)] p-6 space-y-5">
+            <div className="flex items-start gap-3.5">
+              <div className="w-11 h-11 rounded-xl bg-rose-500/15 border border-rose-400/35 text-rose-300 flex items-center justify-center shrink-0">
+                <Power className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <div className="space-y-1 min-w-0">
+                <h2 className="text-lg font-semibold text-white">Quit CouchCast?</h2>
+                <p className="text-sm text-slate-300 leading-relaxed">
+                  Stops playback and completely closes CouchCast. Your background live alerts watcher stays active if enabled.
+                </p>
+              </div>
+            </div>
+
+            {quitWebNotice && (
+              <p
+                role="status"
+                data-testid="quit-app-web-notice"
+                className="rounded-lg bg-white/6 border border-white/10 px-3.5 py-2.5 text-xs text-slate-200"
+              >
+                {quitWebNotice}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                data-testid="quit-app-cancel-btn"
+                disabled={isQuittingApp}
+                onClick={() => {
+                  setShowQuitConfirm(false);
+                  setQuitWebNotice(null);
+                }}
+                className="tv-focusable px-4 py-2.5 rounded-lg bg-white/8 hover:bg-white/14 border border-white/12 text-sm font-medium text-slate-200 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="quit-app-confirm-btn"
+                data-tv-autofocus="true"
+                disabled={isQuittingApp}
+                onClick={() => void handleConfirmQuitApp()}
+                className="tv-focusable inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-sm font-semibold text-white disabled:opacity-60"
+              >
+                <Power className="w-4 h-4" aria-hidden="true" />
+                {isQuittingApp ? 'Closing...' : 'Quit App'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <UpdateSplashOverlay state={updateSplash} />
     </>

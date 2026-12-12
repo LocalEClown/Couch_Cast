@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   decodeHatSwitchAxis,
   extractAggregatedGamepadState,
+  shouldAcceptGamepadInput,
 } from './gamepadInput.ts';
 
 describe('gamepadInput', () => {
@@ -491,4 +492,53 @@ describe('gamepadInput', () => {
     assert.deepEqual(testUpDown.liveInput.rightStick, { x: 0, y: 0.9 });
   });
 });
+
+describe('shouldAcceptGamepadInput', () => {
+  it('allows controller input only when document is visible, focused, and Electron window is not blurred', () => {
+    assert.equal(
+      shouldAcceptGamepadInput({
+        documentHasFocus: true,
+        visibilityState: 'visible',
+        electronWindowFocused: null,
+      }),
+      true
+    );
+    assert.equal(
+      shouldAcceptGamepadInput({
+        documentHasFocus: true,
+        visibilityState: 'visible',
+        electronWindowFocused: true,
+      }),
+      true
+    );
+  });
+
+  it('blocks background controller input when window is blurred, minimized, or hidden', () => {
+    assert.equal(
+      shouldAcceptGamepadInput({
+        documentHasFocus: false,
+        visibilityState: 'visible',
+        electronWindowFocused: true,
+      }),
+      false
+    );
+    assert.equal(
+      shouldAcceptGamepadInput({
+        documentHasFocus: true,
+        visibilityState: 'hidden',
+        electronWindowFocused: true,
+      }),
+      false
+    );
+    assert.equal(
+      shouldAcceptGamepadInput({
+        documentHasFocus: true,
+        visibilityState: 'visible',
+        electronWindowFocused: false,
+      }),
+      false
+    );
+  });
+});
+
 

@@ -2081,6 +2081,7 @@ export interface CreateApiAppOptions {
   builtinRepo?: string;
   supportsHotSwap?: boolean;
   onRequestRelaunch?: () => void;
+  onRequestQuit?: () => void;
   onBeforeProcessExitRelaunch?: () => Promise<void> | void;
   onHandoffAck?: () => void;
 }
@@ -2119,6 +2120,7 @@ export function createApiApp(options: CreateApiAppOptions): express.Express {
     builtinRepo,
     supportsHotSwap,
     onRequestRelaunch,
+    onRequestQuit,
     onBeforeProcessExitRelaunch,
     onHandoffAck,
   } = options;
@@ -3316,6 +3318,47 @@ export function createApiApp(options: CreateApiAppOptions): express.Express {
     } catch (error: unknown) {
       logOperationError('api.updates.handoffAck', error);
       res.status(500).json({ error: 'Unable to acknowledge update handoff.' });
+    }
+  });
+
+  app.post('/api/app/quit', (_req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, mode: runtimeMode });
+      if (runtimeMode === 'electron') {
+        setTimeout(() => {
+          if (typeof onRequestQuit === 'function') {
+            onRequestQuit();
+            return;
+          }
+          // Fallback when an updated override bundle runs inside an older Electron shell
+          try {
+            const reqFn = Function('return require')() as (id: string) => {
+              app?: { exit?: (code?: number) => void };
+              BrowserWindow?: { getAllWindows?: () => Array<{ isDestroyed: () => boolean; destroy: () => void }> };
+            };
+            const electronMod = reqFn('electron');
+            const wins = electronMod?.BrowserWindow?.getAllWindows?.() ?? [];
+            for (const win of wins) {
+              if (!win.isDestroyed()) {
+                win.destroy();
+              }
+            }
+            if (typeof electronMod?.app?.exit === 'function') {
+              electronMod.app.exit(0);
+              return;
+            }
+          } catch {
+            // fall through to process.exit
+          }
+          process.exit(0);
+        }, 60);
+      }
+    } catch (error: unknown) {
+      logOperationError('api.app.quit', error);
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Unable to close CouchCast.' });
+      }
     }
   });
 

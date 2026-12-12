@@ -53,6 +53,7 @@ export interface StartElectronServerOptions {
   builtinRepo?: string;
   supportsHotSwap?: boolean;
   onRequestRelaunch?: () => void;
+  onRequestQuit?: () => void;
 }
 
 export function startElectronBackend(
@@ -71,6 +72,7 @@ export function startElectronBackend(
     builtinRepo,
     supportsHotSwap,
     onRequestRelaunch,
+    onRequestQuit,
   } = options;
   loadDesktopEnvFiles({
     extraAppDir: distDir ? path.dirname(distDir) : undefined,
@@ -116,6 +118,7 @@ export function startElectronBackend(
     builtinRepo,
     supportsHotSwap,
     onRequestRelaunch,
+    onRequestQuit,
     onBeforeProcessExitRelaunch: closeServerGracefully,
     onHandoffAck: () => {
       handoffAcked = true;

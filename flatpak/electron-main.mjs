@@ -600,6 +600,46 @@ async function fallbackRelaunchProcess(opts = {}) {
 }
 
 let currentRunningVersion = BUILTIN_META.appVersion;
+let isQuittingApp = false;
+
+async function quitApplicationNow() {
+  if (isQuittingApp) return;
+  isQuittingApp = true;
+  try {
+    if (blockerId !== null && powerSaveBlocker.isStarted(blockerId)) {
+      powerSaveBlocker.stop(blockerId);
+      blockerId = null;
+    }
+  } catch (error) {
+    logElectronError('app.quitStopPowerSave', error);
+  }
+
+  try {
+    if (localServer) {
+      const srv = localServer;
+      localServer = null;
+      srv.closeAllConnections?.();
+      await new Promise((resolve) => {
+        srv.close(() => resolve());
+        setTimeout(resolve, 250);
+      });
+    }
+  } catch (error) {
+    logElectronError('app.quitCloseServer', error);
+  }
+
+  try {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.destroy();
+      }
+    }
+  } catch (error) {
+    logElectronError('app.quitDestroyWindows', error);
+  }
+
+  app.exit(0);
+}
 
 async function applyUpdateInPlaceOrRelaunch() {
   if (isHotSwapping) return;
@@ -680,6 +720,9 @@ async function startBackend(payload, opts = {}) {
   const onRequestRelaunch = () => {
     void applyUpdateInPlaceOrRelaunch();
   };
+  const onRequestQuit = () => {
+    void quitApplicationNow();
+  };
 
   if (fs.existsSync(payload.apiServerPath)) {
     try {
@@ -698,6 +741,7 @@ async function startBackend(payload, opts = {}) {
           builtinRepo: BUILTIN_META.builtinRepo,
           supportsHotSwap: true,
           onRequestRelaunch,
+          onRequestQuit,
         });
       }
     } catch (error) {
@@ -784,6 +828,28 @@ app
         },
       });
       mainWindowRef = mainWindow;
+      const syncRendererWindowFocus = (explicitFocused) => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        const focused =
+          typeof explicitFocused === 'boolean'
+            ? explicitFocused
+            : mainWindow.isFocused() && mainWindow.isVisible() && !mainWindow.isMinimized();
+        void mainWindow.webContents
+          .executeJavaScript(
+            `window.__COUCHCAST_WINDOW_FOCUSED__ = ${focused ? 'true' : 'false'}; window.dispatchEvent(new CustomEvent('couchcast:window-focus', { detail: { focused: ${focused ? 'true' : 'false'} } }));`,
+            true
+          )
+          .catch(() => undefined);
+      };
+
+      mainWindow.on('focus', () => syncRendererWindowFocus(true));
+      mainWindow.on('blur', () => syncRendererWindowFocus(false));
+      mainWindow.on('minimize', () => syncRendererWindowFocus(false));
+      mainWindow.on('hide', () => syncRendererWindowFocus(false));
+      mainWindow.on('restore', () => syncRendererWindowFocus());
+      mainWindow.on('show', () => syncRendererWindowFocus());
+      mainWindow.webContents.on('did-finish-load', () => syncRendererWindowFocus());
+
       mainWindow.on('closed', () => {
         if (mainWindowRef === mainWindow) {
           mainWindowRef = null;
