@@ -154,14 +154,22 @@ describe('appUpdater pure-Node USTAR extractor & rollback transitions', () => {
     const tar = createTarArchive([
       { name: 'manifest.json', content: '{"version":"1.1.0"}', mode: 0o644 },
       { name: 'dist/index.html', content: '<!doctype html>', mode: 0o644 },
+      { name: 'dist/couchcast-live-watcher.mjs', content: 'export {};', mode: 0o755 },
+      { name: 'flatpak/couchcast-live-watcher.mjs', content: 'export {};', mode: 0o755 },
       { name: 'api-server.cjs', content: 'console.log("ok");', mode: 0o755 },
     ]);
 
     const entries = parseAndValidateTarArchive(tar);
-    assert.equal(entries.length, 3);
+    assert.equal(entries.length, 5);
     assert.deepEqual(
       entries.map((e) => e.name),
-      ['manifest.json', 'dist/index.html', 'api-server.cjs']
+      [
+        'manifest.json',
+        'dist/index.html',
+        'dist/couchcast-live-watcher.mjs',
+        'flatpak/couchcast-live-watcher.mjs',
+        'api-server.cjs',
+      ]
     );
 
     assert.throws(() => sanitizeTarEntryPath('../etc/passwd'));

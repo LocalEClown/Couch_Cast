@@ -108,6 +108,9 @@ export function resolveCouchCastLauncherPath(): string {
 function resolveBundledWatcherSourcePath(flatpakDir?: string): string | null {
   const candidates = [
     typeof __dirname === 'string'
+      ? path.join(__dirname, 'dist', 'couchcast-live-watcher.mjs')
+      : '',
+    typeof __dirname === 'string'
       ? path.join(__dirname, 'flatpak', 'couchcast-live-watcher.mjs')
       : '',
     flatpakDir ? path.join(flatpakDir, 'couchcast-live-watcher.mjs') : '',

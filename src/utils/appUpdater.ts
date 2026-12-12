@@ -322,7 +322,7 @@ function verifyTarHeaderChecksum(buf: Uint8Array, offset: number): boolean {
   return sum === recorded;
 }
 
-const ALLOWED_BUNDLE_ENTRY_ROOTS = new Set(['dist', 'api-server.cjs', 'manifest.json']);
+const ALLOWED_BUNDLE_ENTRY_ROOTS = new Set(['dist', 'flatpak', 'api-server.cjs', 'manifest.json']);
 
 export function sanitizeTarEntryPath(rawPath: string): string {
   const trimmed = String(rawPath || '').replace(/^\.\//, '');
