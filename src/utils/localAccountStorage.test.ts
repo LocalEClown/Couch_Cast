@@ -8,7 +8,6 @@ import {
   clearAllCouchCastStorage,
   LOCAL_STORAGE_KEYS,
   loadLocalAccountSnapshot,
-  MAX_PINNED_CHANNELS,
   partitionSidebarChannels,
   sanitizeLocalAccountSnapshot,
   saveLocalAccountSnapshot,
@@ -46,25 +45,20 @@ function createMemoryStorage(): Storage {
 }
 
 describe('togglePinnedLogin', () => {
-  it('allows up to 3 pinned channels and blocks a 4th until one is unpinned', () => {
+  it('allows pinning any number of channels without a 3-channel limit and toggles off individually', () => {
     let pins: string[] = [];
-    for (const ch of ['alpha', 'bravo', 'charlie']) {
+    for (const ch of ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot']) {
       const res = togglePinnedLogin(pins, ch);
       assert.equal(res.added, true);
       assert.equal(res.limitReached, false);
       pins = res.pinned;
     }
-    assert.equal(pins.length, MAX_PINNED_CHANNELS);
-
-    const fourth = togglePinnedLogin(pins, 'delta');
-    assert.equal(fourth.limitReached, true);
-    assert.equal(fourth.added, false);
-    assert.deepEqual(fourth.pinned, ['alpha', 'bravo', 'charlie']);
+    assert.deepEqual(pins, ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot']);
 
     const unpin = togglePinnedLogin(pins, 'bravo');
     assert.equal(unpin.added, false);
     assert.equal(unpin.limitReached, false);
-    assert.deepEqual(unpin.pinned, ['alpha', 'charlie']);
+    assert.deepEqual(unpin.pinned, ['alpha', 'charlie', 'delta', 'echo', 'foxtrot']);
   });
 });
 
@@ -218,6 +212,20 @@ describe('partitionSidebarChannels', () => {
       result.suggestions.some((c) => c.login === CURATED_CHANNELS[0].login),
       false
     );
+
+    const fivePins = CURATED_CHANNELS.slice(0, 5).map((c) => c.login);
+    const multiPinned = partitionSidebarChannels({
+      pinnedLogins: fivePins,
+      followedChannels: CURATED_CHANNELS,
+      directoryChannels: CURATED_CHANNELS,
+      followedStatusMap: {},
+      showPinned: true,
+    });
+    assert.equal(multiPinned.pinned.length, 5);
+    assert.deepEqual(
+      multiPinned.pinned.map((c) => c.login),
+      fivePins
+    );
   });
 
   it('caps sidebar suggestions to 4, prioritizes live LocalEClown, and filters hidden channels', () => {
@@ -299,7 +307,7 @@ describe('sanitizeLocalAccountSnapshot and disk userPreferencesStore', () => {
       authMode: 'invalid-mode',
       sessionToken: 'tok-abcdefgh1234',
       followedLogins: ['NASA', 'nasa', '  esl_cs  ', ''],
-      pinnedLogins: ['NASA', 'esl_cs', 'localeclown', 'fourth_should_be_dropped', 'nasa'],
+      pinnedLogins: ['NASA', 'esl_cs', 'localeclown', 'fourth_should_be_kept', 'fifth_channel', 'nasa'],
       hiddenLogins: ['Spammer', 'spammer'],
       chatSettings: {
         mode: 'docked',
@@ -330,7 +338,13 @@ describe('sanitizeLocalAccountSnapshot and disk userPreferencesStore', () => {
     assert.equal(clean.authMode, 'local');
     assert.equal(clean.sessionToken, 'tok-abcdefgh1234');
     assert.deepEqual(clean.followedLogins, ['nasa', 'esl_cs']);
-    assert.deepEqual(clean.pinnedLogins, ['nasa', 'esl_cs', 'localeclown']);
+    assert.deepEqual(clean.pinnedLogins, [
+      'nasa',
+      'esl_cs',
+      'localeclown',
+      'fourth_should_be_kept',
+      'fifth_channel',
+    ]);
     assert.deepEqual(clean.hiddenLogins, ['spammer']);
     assert.equal(clean.chatSettings.mode, 'docked');
     assert.equal(clean.chatSettings.opacity, 95);

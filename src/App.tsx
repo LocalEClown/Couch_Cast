@@ -124,7 +124,6 @@ export default function App() {
     Boolean(initialSnapshot.showVideoStats)
   );
   const playerControlsRef = useRef<PlayerRemoteControls | null>(null);
-  const pinNoticeTimerRef = useRef<number | null>(null);
   const preferencesHydratedRef = useRef<boolean>(false);
   const didMountPersistEffectRef = useRef<boolean>(false);
   const mutatedBeforeHydrateRef = useRef<boolean>(false);
@@ -135,7 +134,7 @@ export default function App() {
   const [followedLogins, setFollowedLogins] = useState<string[]>(initialSnapshot.followedLogins);
   const [pinnedLogins, setPinnedLogins] = useState<string[]>(initialSnapshot.pinnedLogins);
   const [hiddenLogins, setHiddenLogins] = useState<string[]>(initialSnapshot.hiddenLogins);
-  const [pinLimitNotice, setPinLimitNotice] = useState<string | null>(null);
+  const pinLimitNotice: string | null = null;
   const [followedStatusMap, setFollowedStatusMap] = useState<Record<string, StreamChannel>>({});
   const [accountFollowedChannels, setAccountFollowedChannels] = useState<StreamChannel[]>([]);
   const [accountFollowedLogins, setAccountFollowedLogins] = useState<string[]>([]);
@@ -220,25 +219,6 @@ export default function App() {
   );
   const activeWatchLoginRef = useRef<string | null>(null);
   activeWatchLoginRef.current = isFullscreenPlayer && playerChannel ? playerChannel.login : null;
-
-  const showPinLimitAlert = useCallback((message: string) => {
-    setPinLimitNotice(message);
-    if (pinNoticeTimerRef.current !== null) {
-      window.clearTimeout(pinNoticeTimerRef.current);
-    }
-    pinNoticeTimerRef.current = window.setTimeout(() => {
-      setPinLimitNotice(null);
-      pinNoticeTimerRef.current = null;
-    }, 4500);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (pinNoticeTimerRef.current !== null) {
-        window.clearTimeout(pinNoticeTimerRef.current);
-      }
-    };
-  }, []);
 
   const refreshAuthSession = useCallback(async (explicitToken?: string | null) => {
     try {
@@ -1065,14 +1045,9 @@ export default function App() {
   const handleTogglePin = useCallback(
     (login: string) => {
       const result = togglePinnedLogin(pinnedLogins, login);
-      if (result.limitReached) {
-        showPinLimitAlert('You can pin up to 3 channels. Unpin one first.');
-        return;
-      }
-      setPinLimitNotice(null);
       setPinnedLogins(result.pinned);
     },
-    [pinnedLogins, showPinLimitAlert]
+    [pinnedLogins]
   );
 
   const handleToggleHide = useCallback((login: string) => {
@@ -1227,7 +1202,6 @@ export default function App() {
     setPlayerVolume(defaults.playerVolume ?? 80);
     setPlayerMuted(Boolean(defaults.playerMuted));
     setPipPosition(defaults.pipPosition ?? null);
-    setPinLimitNotice(null);
   }, [oauthSession?.mode, oauthSessionToken]);
 
   const handleOpenQuitConfirm = useCallback(() => {

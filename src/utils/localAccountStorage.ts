@@ -32,7 +32,7 @@ import {
   sanitizeLiveAlertsSettings,
 } from './liveAlertsConfig';
 
-export const MAX_PINNED_CHANNELS = 3;
+export const DEFAULT_MAX_LOGINS_SAFETY_CAP = 500;
 
 export const LOCAL_STORAGE_KEYS = {
   user: 'couchcast.user.v1',
@@ -189,7 +189,7 @@ export function sanitizeLocalAccountSnapshot(raw: unknown): LocalAccountSnapshot
   };
 
   const followedLogins = cleanLogins(rec.followedLogins, [...DEFAULT_FOLLOWED_LOGINS]);
-  const pinnedLogins = cleanLogins(rec.pinnedLogins, [], MAX_PINNED_CHANNELS);
+  const pinnedLogins = cleanLogins(rec.pinnedLogins, []);
   const hiddenLogins = cleanLogins(rec.hiddenLogins, []);
 
   const rawChat =
@@ -365,13 +365,6 @@ export function togglePinnedLogin(
       added: false,
     };
   }
-  if (normalized.length >= MAX_PINNED_CHANNELS) {
-    return {
-      pinned: normalized,
-      limitReached: true,
-      added: false,
-    };
-  }
   return {
     pinned: [...normalized, login],
     limitReached: false,
@@ -412,9 +405,7 @@ export function partitionSidebarChannels(params: {
     return createCustomChannel(clean);
   };
 
-  const pinned = showPinned
-    ? pinnedLogins.slice(0, MAX_PINNED_CHANNELS).map(resolveChannel)
-    : [];
+  const pinned = showPinned ? pinnedLogins.map(resolveChannel) : [];
   const pinnedSet = new Set(pinned.map((c) => c.login.toLowerCase()));
 
   const followedLive = followedChannels.filter(
@@ -510,7 +501,7 @@ export function loadLocalAccountSnapshot(explicitStorage?: Storage | null): Loca
               .map((item) => item.trim().toLowerCase())
               .filter(Boolean)
           )
-        ).slice(0, MAX_PINNED_CHANNELS);
+        );
       }
     }
 
@@ -696,10 +687,7 @@ export function saveLocalAccountSnapshot(
     }
 
     storage.setItem(LOCAL_STORAGE_KEYS.followed, JSON.stringify(snapshot.followedLogins));
-    storage.setItem(
-      LOCAL_STORAGE_KEYS.pinned,
-      JSON.stringify(snapshot.pinnedLogins.slice(0, MAX_PINNED_CHANNELS))
-    );
+    storage.setItem(LOCAL_STORAGE_KEYS.pinned, JSON.stringify(snapshot.pinnedLogins));
     storage.setItem(
       LOCAL_STORAGE_KEYS.hidden,
       JSON.stringify(Array.from(new Set(snapshot.hiddenLogins.map((h) => h.toLowerCase()))))

@@ -1100,7 +1100,7 @@ export function SettingsView({
                         Show Pinned Channels
                       </span>
                       <p className="text-xs text-slate-400">
-                        Pin up to 3 favorite channels at the top of the sidebar.
+                        Pin favorite channels at the top of the sidebar.
                       </p>
                     </div>
                     <div

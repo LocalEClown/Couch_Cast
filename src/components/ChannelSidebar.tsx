@@ -15,7 +15,6 @@ import { useChannelHold } from '../hooks/useChannelHold';
 import {
   clampSidebarWidth,
   DEFAULT_SIDEBAR_WIDTH,
-  MAX_PINNED_CHANNELS,
   MAX_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH,
 } from '../utils/localAccountStorage';
@@ -157,19 +156,21 @@ export function ChannelSidebar({
     sidebarSettings.showPinned,
     sidebarSettings.showSuggestions,
     pinnedChannels.length,
+    followedLiveChannels.length,
     visibleSuggestions.length,
+    showAllFollowed,
   ]);
 
   const visibleFollowedCap = useMemo(
     () =>
       computeVisibleFollowedCap({
-        availableHeightPx: Math.max(0, followedBodyHeightPx - 12),
+        availableHeightPx: Math.max(0, followedBodyHeightPx - 4),
         totalCount: followedLiveChannels.length,
         rowHeightPx: SIDEBAR_ROW_HEIGHT_PX,
-        rowGapPx: SIDEBAR_ROW_GAP_PX,
+        rowGapPx: isMinimized ? 6 : SIDEBAR_ROW_GAP_PX,
         expandTabReservePx: SIDEBAR_EXPAND_TAB_RESERVE_PX,
       }),
-    [followedBodyHeightPx, followedLiveChannels.length]
+    [followedBodyHeightPx, followedLiveChannels.length, isMinimized]
   );
 
   // Collapse back automatically if all followed streams already fit without the expand tab
@@ -517,7 +518,7 @@ export function ChannelSidebar({
           </div>
         )}
 
-        {/* Top: Pinned Channels (up to 3) */}
+        {/* Top: Pinned Channels */}
         {sidebarSettings.showPinned && (
           <section
             data-testid="sidebar-pinned-section"
@@ -539,7 +540,7 @@ export function ChannelSidebar({
                     Pinned
                   </h2>
                   <span className="text-[11px] font-mono tabular-nums text-slate-400">
-                    {pinnedChannels.length}/{MAX_PINNED_CHANNELS}
+                    {pinnedChannels.length}
                   </span>
                 </>
               )}
@@ -547,50 +548,54 @@ export function ChannelSidebar({
 
             {isMinimized ? (
               pinnedChannels.length > 0 ? (
-                renderMinimizedRowList(pinnedChannels, 'm-pin', 'pinned')
+                <div className="max-h-[32vh] overflow-y-auto tv-no-scrollbar">
+                  {renderMinimizedRowList(pinnedChannels, 'm-pin', 'pinned')}
+                </div>
               ) : null
             ) : pinnedChannels.length === 0 ? (
               <p className="px-2 py-1 text-xs text-slate-500 leading-snug">
-                Hold A on any stream to pin up to {MAX_PINNED_CHANNELS} favorites at the top.
+                Hold A on any stream to pin favorites at the top.
               </p>
             ) : (
-              <ul className="space-y-1">
-                {pinnedChannels.map((channel) => {
-                  const isLive = channel.isLive !== false;
-                  return (
-                    <li key={`pin-${channel.login}`} className="flex items-center gap-1 h-10">
-                      <button
-                        type="button"
-                        {...getHoldHandlers(channel)}
-                        data-testid={`sidebar-pinned-item-${channel.login}`}
-                        aria-label={`Watch pinned channel ${channel.displayName}`}
-                        className="tv-focusable flex-1 min-w-0 h-10 flex items-center gap-2.5 px-2 rounded-lg hover:bg-white/6 text-left"
-                      >
-                        <ChannelAvatar channel={channel} />
-                        <span className="flex-1 min-w-0">
-                          <span className="block text-[13px] leading-tight font-medium text-white truncate">
-                            {channel.displayName}
-                          </span>
-                          <span className="block text-[11px] leading-tight text-slate-400 truncate">
-                            {isLive ? channel.category : 'Offline'}
-                          </span>
-                        </span>
-                        <span
-                          className={`text-[11px] font-mono tabular-nums shrink-0 ${
-                            isLive ? 'text-rose-400' : 'text-slate-500'
-                          }`}
+              <div className="max-h-[32vh] overflow-y-auto tv-scroll -mx-2 px-2 py-0.5">
+                <ul className="space-y-1">
+                  {pinnedChannels.map((channel) => {
+                    const isLive = channel.isLive !== false;
+                    return (
+                      <li key={`pin-${channel.login}`} className="flex items-center gap-1 h-10">
+                        <button
+                          type="button"
+                          {...getHoldHandlers(channel)}
+                          data-testid={`sidebar-pinned-item-${channel.login}`}
+                          aria-label={`Watch pinned channel ${channel.displayName}`}
+                          className="tv-focusable flex-1 min-w-0 h-10 flex items-center gap-2.5 px-2 rounded-lg hover:bg-white/6 text-left"
                         >
-                          {isLive
-                            ? channel.viewers > 0
-                              ? formatViewerCount(channel.viewers)
-                              : 'LIVE'
-                            : 'OFF'}
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
+                          <ChannelAvatar channel={channel} />
+                          <span className="flex-1 min-w-0">
+                            <span className="block text-[13px] leading-tight font-medium text-white truncate">
+                              {channel.displayName}
+                            </span>
+                            <span className="block text-[11px] leading-tight text-slate-400 truncate">
+                              {isLive ? channel.category : 'Offline'}
+                            </span>
+                          </span>
+                          <span
+                            className={`text-[11px] font-mono tabular-nums shrink-0 ${
+                              isLive ? 'text-rose-400' : 'text-slate-500'
+                            }`}
+                          >
+                            {isLive
+                              ? channel.viewers > 0
+                                ? formatViewerCount(channel.viewers)
+                                : 'LIVE'
+                              : 'OFF'}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
             )}
           </section>
         )}
@@ -637,8 +642,8 @@ export function ChannelSidebar({
                   ref={followedListBoxRef}
                   className={
                     showAllFollowed
-                      ? '-mx-2 px-2 flex-1 min-h-0 overflow-y-auto tv-scroll py-2'
-                      : '-mx-2 px-2 min-h-0 overflow-hidden py-2'
+                      ? '-mx-2 px-2 flex-1 min-h-0 overflow-y-auto tv-scroll pt-1 pb-1'
+                      : '-mx-2 px-2 flex-1 min-h-0 overflow-hidden pt-1 pb-0'
                   }
                 >
                   {isMinimized ? (
