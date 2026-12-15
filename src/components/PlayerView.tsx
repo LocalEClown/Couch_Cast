@@ -128,6 +128,9 @@ interface PlayerViewProps {
   onChangeLowLatencyMode?: (enabled: boolean) => void;
   onChangeShowVideoStats?: (enabled: boolean) => void;
   onUpdateChatSettings: (patch: Partial<ChatOverlaySettings>) => void;
+  isReloadingEmotes?: boolean;
+  emoteReloadStatus?: { ok: boolean; message: string } | null;
+  onForceReloadEmotes?: () => Promise<void> | void;
   onRegisterRemoteControls?: (controls: PlayerRemoteControls | null) => void;
 }
 
@@ -215,6 +218,9 @@ export function PlayerView({
   onChangeLowLatencyMode,
   onChangeShowVideoStats,
   onUpdateChatSettings,
+  isReloadingEmotes = false,
+  emoteReloadStatus = null,
+  onForceReloadEmotes,
   onRegisterRemoteControls,
 }: PlayerViewProps) {
   const isPip = mode === 'pip';
@@ -333,6 +339,8 @@ export function PlayerView({
     topEvent,
     recentEventsById,
     refreshChannelEvents,
+    reloadEmotes,
+    emoteReloadNonce,
     dismissTopEvent,
     sendLocalMessage,
   } = useTwitchChat({
@@ -1665,6 +1673,7 @@ export function PlayerView({
             ircState={ircState}
             ircAuthMode={ircAuthMode}
             signedInUser={signedInUser}
+            emoteReloadNonce={emoteReloadNonce}
             osdVisible={showOsd}
             topEvent={topEvent}
             recentEventsById={recentEventsById}
@@ -1979,6 +1988,41 @@ export function PlayerView({
                     className="tv-focusable w-4 h-4 accent-[#7C5CFF] rounded"
                   />
                 </label>
+
+                <div className="pt-1.5 space-y-1.5">
+                  <button
+                    type="button"
+                    data-testid="player-force-reload-emotes-btn"
+                    disabled={isReloadingEmotes}
+                    onClick={() => {
+                      if (onForceReloadEmotes) {
+                        void onForceReloadEmotes();
+                      } else {
+                        reloadEmotes();
+                      }
+                    }}
+                    className="tv-focusable w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-white/8 hover:bg-[#7C5CFF] border border-white/12 text-xs font-medium text-white transition-colors disabled:opacity-60"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${isReloadingEmotes ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    {isReloadingEmotes ? 'Reloading Emotes...' : 'Force Reload Emotes (BTTV · 7TV)'}
+                  </button>
+                  {emoteReloadStatus && (
+                    <p
+                      role="status"
+                      data-testid="player-reload-emotes-status"
+                      className={`text-[11px] leading-snug rounded-md border px-2.5 py-1.5 ${
+                        emoteReloadStatus.ok
+                          ? 'bg-emerald-500/10 border-emerald-400/25 text-emerald-200'
+                          : 'bg-amber-500/10 border-amber-400/25 text-amber-200'
+                      }`}
+                    >
+                      {emoteReloadStatus.message}
+                    </p>
+                  )}
+                </div>
 
                 {chatSettings.mode === 'overlay' && (
                   <div className="flex items-center gap-2 pt-2">
@@ -2416,6 +2460,7 @@ export function PlayerView({
             ircState={ircState}
             ircAuthMode={ircAuthMode}
             signedInUser={signedInUser}
+            emoteReloadNonce={emoteReloadNonce}
             osdVisible={showOsd}
             topEvent={topEvent}
             recentEventsById={recentEventsById}

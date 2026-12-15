@@ -47,6 +47,11 @@ import {
   syncPinnedAlertsConfigFile,
 } from './liveWatcherManager.ts';
 import { FEATURED_SUGGESTED_LOGINS } from '../utils/localAccountStorage.ts';
+import {
+  computeEmoteFetchCachePolicy,
+  countEmotesByProvider,
+  type EmoteProviderCounts,
+} from '../utils/emoteReload.ts';
 
 const CHANNEL_LOGIN_RE = /^[a-zA-Z0-9_]{2,25}$/;
 const TWITCH_PUBLIC_WEB_CLIENT_ID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
@@ -60,11 +65,13 @@ interface CachedEntry<T> {
 
 const bttvGlobalCache: { entry: CachedEntry<BttvEmote[]> | null } = { entry: null };
 const bttvChannelCache = new Map<string, CachedEntry<BttvEmote[]>>();
+const twitchUserCache = new Map<string, CachedEntry<{ id: string; displayName: string }>>();
 const liveDirectoryCache: { entry: CachedEntry<unknown[]> | null } = { entry: null };
 const globalBadgesCache: { entry: CachedEntry<TwitchBadgeDef[]> | null } = { entry: null };
 const channelBadgesCache = new Map<string, CachedEntry<TwitchBadgeDef[]>>();
 const CACHE_TTL_MS = 10 * 60 * 1000;
-const PARTIAL_CACHE_TTL_MS = 30 * 1000;
+const PARTIAL_CACHE_TTL_MS = 15 * 1000;
+const TWITCH_USER_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const LIVE_DIR_TTL_MS = 60 * 1000;
 const GLOBAL_BADGES_TTL_MS = 60 * 60 * 1000;
 const CHANNEL_BADGES_TTL_MS = 15 * 60 * 1000;
@@ -394,6 +401,7 @@ interface JsonFetchResult {
   ok: boolean;
   status: number | null;
   transportError: boolean;
+  hadFailure: boolean;
 }
 
 async function fetchJsonWithStatus(
@@ -411,9 +419,9 @@ async function fetchJsonWithStatus(
       });
       if (!resp.ok) {
         if (resp.status === 404) {
-          return { data: null, ok: false, status: 404, transportError: false };
+          return { data: null, ok: false, status: 404, transportError: false, hadFailure: false };
         }
-        const retryable = resp.status >= 500 || resp.status === 429;
+        const retryable = resp.status >= 500 || resp.status === 429 || resp.status === 408;
         if (retryable && attempt < retries) {
           await new Promise((r) => setTimeout(r, 350));
           continue;
@@ -423,22 +431,28 @@ async function fetchJsonWithStatus(
           new Error(`Upstream HTTP ${resp.status} ${resp.statusText}`),
           { url, status: resp.status }
         );
-        return { data: null, ok: false, status: resp.status, transportError: retryable };
+        return {
+          data: null,
+          ok: false,
+          status: resp.status,
+          transportError: retryable,
+          hadFailure: true,
+        };
       }
       const data = await resp.json();
-      return { data, ok: true, status: resp.status, transportError: false };
+      return { data, ok: true, status: resp.status, transportError: false, hadFailure: false };
     } catch (error: unknown) {
       if (attempt < retries) {
         await new Promise((r) => setTimeout(r, 350));
         continue;
       }
       logOperationError('server.fetchJson', error, { url, timeoutMs });
-      return { data: null, ok: false, status: null, transportError: true };
+      return { data: null, ok: false, status: null, transportError: true, hadFailure: true };
     } finally {
       clearTimeout(timer);
     }
   }
-  return { data: null, ok: false, status: null, transportError: true };
+  return { data: null, ok: false, status: null, transportError: true, hadFailure: true };
 }
 
 async function fetchJsonWithTimeout(url: string, timeoutMs = 6000): Promise<unknown> {
@@ -447,11 +461,28 @@ async function fetchJsonWithTimeout(url: string, timeoutMs = 6000): Promise<unkn
 }
 
 async function resolveTwitchUser(
-  login: string
+  login: string,
+  options?: { forceRefresh?: boolean; oauthSession?: OAuthSessionRecord | null }
 ): Promise<{ id: string; displayName: string } | null> {
   const cleanLogin = login.toLowerCase();
+  const now = Date.now();
+  if (!options?.forceRefresh) {
+    const cached = twitchUserCache.get(cleanLogin);
+    if (cached && cached.expiresAt > now) {
+      return cached.data;
+    }
+  }
+
+  const cacheAndReturn = (user: { id: string; displayName: string }) => {
+    twitchUserCache.set(cleanLogin, {
+      data: user,
+      expiresAt: Date.now() + TWITCH_USER_CACHE_TTL_MS,
+    });
+    return user;
+  };
+
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4000);
+  const timer = setTimeout(() => controller.abort(), 4500);
   try {
     const res = await fetch('https://gql.twitch.tv/gql', {
       method: 'POST',
@@ -472,10 +503,10 @@ async function resolveTwitchUser(
       };
       const id = json?.data?.user?.id;
       if (typeof id === 'string' && /^\d+$/.test(id)) {
-        return {
+        return cacheAndReturn({
           id,
           displayName: json.data?.user?.displayName || cleanLogin,
-        };
+        });
       }
     }
   } catch (error: unknown) {
@@ -484,27 +515,100 @@ async function resolveTwitchUser(
     clearTimeout(timer);
   }
 
+  // Fallback 2: Official Twitch Helix Users API if viewer has a signed-in OAuth session
+  if (options?.oauthSession) {
+    try {
+      const valid = await ensureFreshSessionToken(options.oauthSession);
+      if (valid) {
+        const helixController = new AbortController();
+        const helixTimer = setTimeout(() => helixController.abort(), 4000);
+        try {
+          const helixRes = await fetch(
+            `https://api.twitch.tv/helix/users?login=${encodeURIComponent(cleanLogin)}`,
+            {
+              signal: helixController.signal,
+              headers: {
+                Authorization: `Bearer ${options.oauthSession.accessToken}`,
+                'Client-Id': options.oauthSession.clientId,
+              },
+            }
+          );
+          if (helixRes.ok) {
+            const helixPayload = (await helixRes.json()) as {
+              data?: Array<{ id?: string; display_name?: string }>;
+            };
+            const first = helixPayload.data?.[0];
+            if (first?.id && /^\d+$/.test(first.id)) {
+              return cacheAndReturn({
+                id: first.id,
+                displayName: first.display_name || cleanLogin,
+              });
+            }
+          }
+        } finally {
+          clearTimeout(helixTimer);
+        }
+      }
+    } catch (error: unknown) {
+      logOperationError('twitch.resolveUserHelix', error, { login: cleanLogin });
+    }
+  }
+
+  // Fallback 3: IVR user lookup
   const ivrResp = await fetchJsonWithTimeout(
     `https://api.ivr.fi/v2/twitch/user?login=${encodeURIComponent(cleanLogin)}`,
-    3500
+    4000
   );
   if (Array.isArray(ivrResp) && ivrResp[0] && typeof ivrResp[0] === 'object') {
     const rec = ivrResp[0] as Record<string, unknown>;
     if (typeof rec.id === 'string' && /^\d+$/.test(rec.id)) {
-      return {
+      return cacheAndReturn({
         id: rec.id,
         displayName: typeof rec.displayName === 'string' ? rec.displayName : cleanLogin,
-      };
+      });
     }
+  }
+
+  // Fallback 4: DecAPI plain-text numeric Twitch user ID
+  const decController = new AbortController();
+  const decTimer = setTimeout(() => decController.abort(), 4000);
+  try {
+    const decRes = await fetch(`https://decapi.me/twitch/id/${encodeURIComponent(cleanLogin)}`, {
+      signal: decController.signal,
+      headers: { 'User-Agent': 'CouchCast-Fedora-Flatpak/1.0' },
+    });
+    if (decRes.ok) {
+      const text = (await decRes.text()).trim();
+      if (/^\d{3,16}$/.test(text)) {
+        return cacheAndReturn({ id: text, displayName: cleanLogin });
+      }
+    }
+  } catch (error: unknown) {
+    logOperationError('twitch.resolveUserDecApi', error, { login: cleanLogin });
+  } finally {
+    clearTimeout(decTimer);
   }
 
   return null;
 }
 
-async function getGlobalBttvEmotes(): Promise<{ emotes: BttvEmote[]; live: boolean }> {
+async function getGlobalBttvEmotes(options?: {
+  forceRefresh?: boolean;
+}): Promise<{
+  emotes: BttvEmote[];
+  live: boolean;
+  partial: boolean;
+  providers: EmoteProviderCounts;
+}> {
   const now = Date.now();
-  if (bttvGlobalCache.entry && bttvGlobalCache.entry.expiresAt > now) {
-    return { emotes: bttvGlobalCache.entry.data, live: true };
+  const cached = bttvGlobalCache.entry;
+  if (!options?.forceRefresh && cached && cached.expiresAt > now) {
+    return {
+      emotes: cached.data,
+      live: true,
+      partial: false,
+      providers: countEmotesByProvider(cached.data),
+    };
   }
 
   const [bttvRes, stvRes, ffzRes] = await Promise.all([
@@ -537,6 +641,14 @@ async function getGlobalBttvEmotes(): Promise<{ emotes: BttvEmote[]; live: boole
 
   const liveTotal = bttvParsed.length + stvParsed.length + ffzParsed.length;
   const hadTransportError = bttvRes.transportError || stvRes.transportError || ffzRes.transportError;
+  const hadHttpFailure = bttvRes.hadFailure || stvRes.hadFailure || ffzRes.hadFailure;
+
+  const policy = computeEmoteFetchCachePolicy({
+    emoteCount: liveTotal,
+    hadTransportError,
+    hadHttpFailure,
+    isGlobal: true,
+  });
 
   if (liveTotal > 0) {
     const mergedMap = new Map<string, BttvEmote>();
@@ -548,29 +660,73 @@ async function getGlobalBttvEmotes(): Promise<{ emotes: BttvEmote[]; live: boole
     for (const e of stvParsed) mergedMap.set(e.code, e);
 
     const merged = Array.from(mergedMap.values());
-    const ttl = hadTransportError ? PARTIAL_CACHE_TTL_MS : CACHE_TTL_MS;
-    bttvGlobalCache.entry = { data: merged, expiresAt: now + ttl };
-    return { emotes: merged, live: true };
+    if (policy.shouldCache) {
+      bttvGlobalCache.entry = { data: merged, expiresAt: now + policy.ttlMs };
+    }
+    return {
+      emotes: merged,
+      live: policy.live,
+      partial: policy.partial,
+      providers: countEmotesByProvider(merged),
+    };
   }
 
-  return { emotes: DEFAULT_BTTV_EMOTES, live: false };
+  if (!options?.forceRefresh && cached && cached.data.length > 0) {
+    return {
+      emotes: cached.data,
+      live: true,
+      partial: true,
+      providers: countEmotesByProvider(cached.data),
+    };
+  }
+
+  return {
+    emotes: DEFAULT_BTTV_EMOTES,
+    live: false,
+    partial: true,
+    providers: countEmotesByProvider(DEFAULT_BTTV_EMOTES),
+  };
 }
 
 const SAFE_7TV_SET_ID_RE = /^[a-zA-Z0-9_-]{6,64}$/;
 
 async function getChannelBttvEmotes(
-  login: string
-): Promise<{ emotes: BttvEmote[]; live: boolean }> {
+  login: string,
+  options?: { forceRefresh?: boolean; oauthSession?: OAuthSessionRecord | null }
+): Promise<{
+  emotes: BttvEmote[];
+  live: boolean;
+  partial: boolean;
+  providers: EmoteProviderCounts;
+}> {
   const cleanLogin = login.toLowerCase();
   const now = Date.now();
   const cached = bttvChannelCache.get(cleanLogin);
-  if (cached && cached.expiresAt > now) {
-    return { emotes: cached.data, live: true };
+  if (!options?.forceRefresh && cached && cached.expiresAt > now) {
+    return {
+      emotes: cached.data,
+      live: true,
+      partial: false,
+      providers: countEmotesByProvider(cached.data),
+    };
   }
 
-  const user = await resolveTwitchUser(cleanLogin);
+  const user = await resolveTwitchUser(cleanLogin, options);
   if (!user) {
-    return { emotes: [], live: false };
+    if (!options?.forceRefresh && cached && cached.data.length > 0) {
+      return {
+        emotes: cached.data,
+        live: true,
+        partial: true,
+        providers: countEmotesByProvider(cached.data),
+      };
+    }
+    return {
+      emotes: [],
+      live: false,
+      partial: true,
+      providers: { bttv: 0, sevenTv: 0, ffz: 0 },
+    };
   }
 
   const [bttvRes, stvRes, ffzRes] = await Promise.all([
@@ -604,6 +760,7 @@ async function getChannelBttvEmotes(
       : null;
   let stvEmotesRaw: unknown = stvSet?.emotes;
   let stvFallbackTransportError = false;
+  let stvFallbackHttpFailure = false;
 
   // Some 7TV responses return emote_set_id without embedding the full emote_set.emotes array
   if (!Array.isArray(stvEmotesRaw) && stvObj) {
@@ -620,6 +777,7 @@ async function getChannelBttvEmotes(
         1
       );
       stvFallbackTransportError = setRes.transportError;
+      stvFallbackHttpFailure = setRes.hadFailure;
       if (setRes.data && typeof setRes.data === 'object') {
         stvEmotesRaw = (setRes.data as Record<string, unknown>).emotes;
       }
@@ -645,9 +803,36 @@ async function getChannelBttvEmotes(
     stvRes.transportError ||
     stvFallbackTransportError ||
     ffzRes.transportError;
-  const ttl = hadTransportError ? PARTIAL_CACHE_TTL_MS : CACHE_TTL_MS;
-  bttvChannelCache.set(cleanLogin, { data: combined, expiresAt: now + ttl });
-  return { emotes: combined, live: true };
+  const hadHttpFailure =
+    bttvRes.hadFailure ||
+    stvRes.hadFailure ||
+    stvFallbackHttpFailure ||
+    ffzRes.hadFailure;
+
+  const policy = computeEmoteFetchCachePolicy({
+    emoteCount: combined.length,
+    hadTransportError,
+    hadHttpFailure,
+    isGlobal: false,
+  });
+
+  if (policy.shouldCache) {
+    bttvChannelCache.set(cleanLogin, { data: combined, expiresAt: now + policy.ttlMs });
+  } else if (!options?.forceRefresh && cached && cached.data.length > 0) {
+    return {
+      emotes: cached.data,
+      live: true,
+      partial: true,
+      providers: countEmotesByProvider(cached.data),
+    };
+  }
+
+  return {
+    emotes: combined,
+    live: policy.live,
+    partial: policy.partial,
+    providers: countEmotesByProvider(combined),
+  };
 }
 
 interface TwitchHlsResult {
@@ -3018,12 +3203,19 @@ export function createApiApp(options: CreateApiAppOptions): express.Express {
     }
   });
 
-  app.get('/api/bttv/global', async (_req, res) => {
+  app.get('/api/bttv/global', async (req, res) => {
     try {
-      const result = await getGlobalBttvEmotes();
+      res.setHeader('Cache-Control', 'no-store');
+      const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      if (forceRefresh) {
+        bttvGlobalCache.entry = null;
+      }
+      const result = await getGlobalBttvEmotes({ forceRefresh });
       res.json({
         source: result.live ? 'betterttv-v3' : 'bundled-fallback',
+        partial: result.partial,
         count: result.emotes.length,
+        providers: result.providers,
         emotes: result.emotes,
       });
     } catch (error: unknown) {
@@ -3060,16 +3252,81 @@ export function createApiApp(options: CreateApiAppOptions): express.Express {
     }
 
     try {
-      const result = await getChannelBttvEmotes(login);
+      res.setHeader('Cache-Control', 'no-store');
+      const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      const cleanLogin = login.toLowerCase();
+      if (forceRefresh) {
+        bttvChannelCache.delete(cleanLogin);
+        twitchUserCache.delete(cleanLogin);
+      }
+      const oauthSession = getSessionFromRequest(req, {
+        allowDesktopFallback: true,
+        runtimeMode,
+      });
+      const result = await getChannelBttvEmotes(cleanLogin, { forceRefresh, oauthSession });
       res.json({
-        channel: login.toLowerCase(),
+        channel: cleanLogin,
         source: result.live ? 'betterttv-v3' : 'bundled-fallback',
+        partial: result.partial,
         count: result.emotes.length,
+        providers: result.providers,
         emotes: result.emotes,
       });
     } catch (error: unknown) {
       logOperationError('api.bttv.channel', error, { login });
       res.status(500).json({ error: 'Failed to load channel BetterTTV emotes.' });
+    }
+  });
+
+  app.post('/api/bttv/reload', async (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const rawChannel =
+        req.body && typeof req.body === 'object' && typeof req.body.channelLogin === 'string'
+          ? req.body.channelLogin.trim()
+          : '';
+      if (rawChannel && !CHANNEL_LOGIN_RE.test(rawChannel)) {
+        res.status(400).json({ error: 'Invalid Twitch channel login.' });
+        return;
+      }
+
+      const cleanChannel = rawChannel ? rawChannel.toLowerCase() : null;
+      bttvGlobalCache.entry = null;
+      bttvChannelCache.clear();
+      twitchUserCache.clear();
+
+      const oauthSession = getSessionFromRequest(req, {
+        allowDesktopFallback: true,
+        runtimeMode,
+      });
+
+      const globalResult = await getGlobalBttvEmotes({ forceRefresh: true });
+      const channelResult = cleanChannel
+        ? await getChannelBttvEmotes(cleanChannel, { forceRefresh: true, oauthSession })
+        : null;
+
+      const live = channelResult ? globalResult.live || channelResult.live : globalResult.live;
+      const partial = channelResult
+        ? globalResult.partial || channelResult.partial
+        : globalResult.partial;
+
+      res.json({
+        ok: true,
+        live,
+        partial,
+        source: live ? 'betterttv-v3' : 'bundled-fallback',
+        globalCount: globalResult.emotes.length,
+        channelCount: channelResult ? channelResult.emotes.length : 0,
+        channelLogin: cleanChannel,
+        providers: {
+          global: globalResult.providers,
+          ...(channelResult ? { channel: channelResult.providers } : {}),
+        },
+        reloadedAt: Date.now(),
+      });
+    } catch (error: unknown) {
+      logOperationError('api.bttv.reload', error);
+      res.status(500).json({ error: 'Failed to reload BTTV / 7TV / FFZ emotes.' });
     }
   });
 

@@ -28,6 +28,10 @@ import {
   type TwitchBadgeDef,
   type TwitchBadgeLookup,
 } from '../utils/twitchBadges';
+import {
+  getEmoteRetryDelayMs,
+  shouldRetryEmoteResponse,
+} from '../utils/emoteReload';
 import { logOperationError } from '../utils/errorLogger';
 import { readJsonResponse } from '../utils/safeJson';
 
@@ -78,6 +82,7 @@ export function useTwitchChat({
   const [recentEventsById, setRecentEventsById] = useState<Record<string, ChatTopEvent>>({});
   const [dismissedEventIds, setDismissedEventIds] = useState<string[]>([]);
   const [eventClockTick, setEventClockTick] = useState(0);
+  const [emoteReloadNonce, setEmoteReloadNonce] = useState(0);
 
   const wsRef = useRef<WebSocket | null>(null);
   const activeChannelLoginRef = useRef(channel.login.toLowerCase());
@@ -202,7 +207,21 @@ export function useTwitchChat({
       let latestDueEvent: ChatTopEvent | null = null;
       const now = Date.now();
       for (const packet of due) {
-        if (packet.message) dueMessages.push(packet.message);
+        if (packet.message) {
+          dueMessages.push(
+            packet.message.rawText
+              ? {
+                  ...packet.message,
+                  tokens: tokenizeChatMessage(
+                    packet.message.rawText,
+                    bttvMapRef.current,
+                    packet.message.twitchEmotesTag,
+                    channelDisplayRef.current
+                  ),
+                }
+              : packet.message
+          );
+        }
         if (packet.topEvent) {
           // Shift event anchor time to when it actually enters chat after chat delay
           latestDueEvent = {
@@ -265,54 +284,160 @@ export function useTwitchChat({
     flushDueDelayedMessages();
   }, [chatDelaySeconds, flushDueDelayedMessages]);
 
-  // Fetch global BetterTTV + 7TV + FFZ emotes once via our Express proxy
+  const [emoteFetchEpoch, setEmoteFetchEpoch] = useState(0);
+  const emoteRefreshRequestedRef = useRef(false);
+
+  const reloadEmotes = useCallback(() => {
+    emoteRefreshRequestedRef.current = true;
+    setEmoteFetchEpoch((n) => n + 1);
+    setEmoteReloadNonce((n) => n + 1);
+  }, []);
+
+  // Listen for Settings / global force-reload commands so active chats update immediately
+  useEffect(() => {
+    const onReloadEvent = () => {
+      reloadEmotes();
+    };
+    window.addEventListener('couchcast:reload-emotes', onReloadEvent);
+    return () => window.removeEventListener('couchcast:reload-emotes', onReloadEvent);
+  }, [reloadEmotes]);
+
+  // Fetch global BetterTTV + 7TV + FFZ emotes with retry backoff & network recovery
   useEffect(() => {
     let cancelled = false;
-    (async () => {
+    let retryTimer: number | null = null;
+    let retryAttempt = 0;
+
+    const loadGlobal = async (forceRefresh: boolean) => {
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
       try {
-        const res = await fetch('/api/bttv/global');
+        const res = await fetch(`/api/bttv/global${forceRefresh ? '?refresh=1' : ''}`, {
+          cache: 'no-store',
+        });
         if (!res.ok) {
           throw new Error(`HTTP ${res.status} loading global emotes`);
         }
-        const data = await readJsonResponse<{ emotes?: BttvEmote[] }>(res);
-        if (cancelled || !data || !Array.isArray(data.emotes)) return;
-        setGlobalEmotes(data.emotes);
+        const data = await readJsonResponse<{ source?: string; emotes?: BttvEmote[] }>(res);
+        if (cancelled) return;
+        if (data && Array.isArray(data.emotes)) {
+          setGlobalEmotes(data.emotes);
+        }
+        if (shouldRetryEmoteResponse(data?.source, true) && retryAttempt < 5) {
+          const delayMs = getEmoteRetryDelayMs(retryAttempt);
+          retryAttempt += 1;
+          retryTimer = window.setTimeout(() => {
+            void loadGlobal(true);
+          }, delayMs);
+        }
       } catch (error: unknown) {
         if (!cancelled) {
           logOperationError('emotes.fetchGlobal', error);
+          if (retryAttempt < 5) {
+            const delayMs = getEmoteRetryDelayMs(retryAttempt);
+            retryAttempt += 1;
+            retryTimer = window.setTimeout(() => {
+              void loadGlobal(true);
+            }, delayMs);
+          }
         }
       }
-    })();
+    };
+
+    const forceInitial = emoteRefreshRequestedRef.current;
+    void loadGlobal(forceInitial);
+
+    const onOnline = () => {
+      if (!cancelled) {
+        retryAttempt = 0;
+        void loadGlobal(true);
+      }
+    };
+    window.addEventListener('online', onOnline);
 
     return () => {
       cancelled = true;
+      window.removeEventListener('online', onOnline);
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+      }
     };
-  }, []);
+  }, [emoteFetchEpoch]);
 
-  // Fetch channel-specific BetterTTV + 7TV + FFZ emotes whenever channel changes
+  // Fetch channel-specific BetterTTV + 7TV + FFZ emotes with retry backoff & force-reload support
   useEffect(() => {
     let cancelled = false;
-    setChannelEmotes([]);
-    (async () => {
+    let retryTimer: number | null = null;
+    let retryAttempt = 0;
+    const isReloadRun = emoteRefreshRequestedRef.current;
+    if (!isReloadRun) {
+      setChannelEmotes([]);
+    }
+
+    const loadChannel = async (forceRefresh: boolean) => {
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
       try {
-        const res = await fetch(`/api/bttv/channel/${encodeURIComponent(channel.login)}`);
+        const headers: Record<string, string> = {};
+        if (oauthSessionToken) {
+          headers.Authorization = `Bearer ${oauthSessionToken}`;
+        }
+        const res = await fetch(
+          `/api/bttv/channel/${encodeURIComponent(channel.login)}${forceRefresh ? '?refresh=1' : ''}`,
+          { cache: 'no-store', headers }
+        );
         if (!res.ok) {
           throw new Error(`HTTP ${res.status} loading channel emotes`);
         }
-        const data = await readJsonResponse<{ emotes?: BttvEmote[] }>(res);
-        if (cancelled || !data || !Array.isArray(data.emotes)) return;
-        setChannelEmotes(data.emotes);
+        const data = await readJsonResponse<{ source?: string; emotes?: BttvEmote[] }>(res);
+        if (cancelled) return;
+        if (data && Array.isArray(data.emotes)) {
+          setChannelEmotes(data.emotes);
+        }
+        if (shouldRetryEmoteResponse(data?.source, true) && retryAttempt < 5) {
+          const delayMs = getEmoteRetryDelayMs(retryAttempt);
+          retryAttempt += 1;
+          retryTimer = window.setTimeout(() => {
+            void loadChannel(true);
+          }, delayMs);
+        }
       } catch (error: unknown) {
         if (!cancelled) {
           logOperationError('emotes.fetchChannel', error, { channel: channel.login });
+          if (retryAttempt < 5) {
+            const delayMs = getEmoteRetryDelayMs(retryAttempt);
+            retryAttempt += 1;
+            retryTimer = window.setTimeout(() => {
+              void loadChannel(true);
+            }, delayMs);
+          }
         }
       }
-    })();
+    };
+
+    void loadChannel(isReloadRun);
+    emoteRefreshRequestedRef.current = false;
+
+    const onOnline = () => {
+      if (!cancelled) {
+        retryAttempt = 0;
+        void loadChannel(true);
+      }
+    };
+    window.addEventListener('online', onOnline);
 
     return () => {
       cancelled = true;
+      window.removeEventListener('online', onOnline);
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+      }
     };
-  }, [channel.login]);
+  }, [channel.login, oauthSessionToken, emoteFetchEpoch]);
 
   // Fetch official Twitch global & channel-specific chat badges (subscriber tiers, bits, etc.)
   useEffect(() => {
@@ -863,6 +988,8 @@ export function useTwitchChat({
     topEvent,
     recentEventsById,
     refreshChannelEvents,
+    reloadEmotes,
+    emoteReloadNonce,
     dismissTopEvent,
     sendLocalMessage,
   };

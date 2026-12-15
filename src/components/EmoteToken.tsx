@@ -200,17 +200,23 @@ interface EmoteTokenProps {
   emote: BttvEmote;
   sizeClass?: string;
   highRes?: boolean;
+  reloadNonce?: number;
 }
 
-export function EmoteToken({ emote, sizeClass = 'h-7', highRes = false }: EmoteTokenProps) {
+export function EmoteToken({
+  emote,
+  sizeClass = 'h-7',
+  highRes = false,
+  reloadNonce = 0,
+}: EmoteTokenProps) {
   const candidateUrls = useMemo(() => buildEmoteCandidateUrls(emote, highRes), [emote, highRes]);
   const [attemptIdx, setAttemptIdx] = useState(0);
   const { triggerRef, coords, open, close } = useTooltipPosition();
 
-  // Reset attempt counter whenever the emote URL changes (prevents stale failed state across reused nodes)
+  // Reset attempt counter whenever the emote URL or reloadNonce changes
   useEffect(() => {
     setAttemptIdx(0);
-  }, [emote.url, emote.id]);
+  }, [emote.url, emote.id, reloadNonce]);
 
   const activeUrl = candidateUrls[attemptIdx] ?? null;
   const providerLabel = getEmoteProviderLabel(emote.provider);
@@ -277,6 +283,7 @@ interface TwitchEmoteTokenProps {
   channelName?: string;
   sizeClass?: string;
   highRes?: boolean;
+  reloadNonce?: number;
 }
 
 export function TwitchEmoteToken({
@@ -287,6 +294,7 @@ export function TwitchEmoteToken({
   channelName,
   sizeClass = 'h-7',
   highRes = false,
+  reloadNonce = 0,
 }: TwitchEmoteTokenProps) {
   const candidateUrls = useMemo(
     () => buildTwitchEmoteCandidateUrls(url, previewUrl, highRes),
@@ -297,7 +305,7 @@ export function TwitchEmoteToken({
 
   useEffect(() => {
     setAttemptIdx(0);
-  }, [url, id]);
+  }, [url, id, reloadNonce]);
 
   const activeUrl = candidateUrls[attemptIdx] ?? null;
 

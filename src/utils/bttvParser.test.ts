@@ -50,7 +50,7 @@ test('parseIrcMessage ignores PING and non-PRIVMSG frames', () => {
 
 test('tokenizeChatMessage parses Twitch emotes (Unicode-safe) and BTTV/7TV emotes with invisible bypass chars', () => {
   const map = buildBttvLookupMap(DEFAULT_BTTV_EMOTES, { enableGlobal: true, enableChannel: true });
-  const tokens = tokenizeChatMessage('🔥 Kappa CatJAM\u{E0000} PogU nice', map, '25:2-6', 'xQc');
+  const tokens = tokenizeChatMessage('🔥 Kappa CatJAM\u{E0000} PogU\u2060\ufe0f Pepega nice', map, '25:2-6', 'xQc');
 
   const twitchToken = tokens.find((t) => t.type === 'twitch-emote');
   assert.ok(twitchToken && twitchToken.type === 'twitch-emote');
@@ -58,9 +58,14 @@ test('tokenizeChatMessage parses Twitch emotes (Unicode-safe) and BTTV/7TV emote
   assert.equal(twitchToken.channelName, 'xQc');
 
   const bttvTokens = tokens.filter((t) => t.type === 'bttv');
-  assert.equal(bttvTokens.length, 2);
+  assert.equal(bttvTokens.length, 3);
   assert.equal(bttvTokens[0].type === 'bttv' && bttvTokens[0].emote.code, 'CatJAM');
   assert.equal(bttvTokens[1].type === 'bttv' && bttvTokens[1].emote.code, 'PogU');
+  assert.equal(bttvTokens[2].type === 'bttv' && bttvTokens[2].emote.code, 'Pepega');
+  assert.equal(
+    bttvTokens[2].type === 'bttv' && bttvTokens[2].emote.id,
+    '5aca62163e290877a25481ad'
+  );
 });
 
 test('getEmoteProviderLabel formats provider names clearly for Chatterino tooltips', () => {

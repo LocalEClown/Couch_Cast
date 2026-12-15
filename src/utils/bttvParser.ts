@@ -9,7 +9,8 @@ import type {
 } from '../types/twitch';
 
 const TWITCH_LOGIN_RE = /^[a-z0-9_]{2,25}$/;
-const INVISIBLE_BYPASS_RE = /[\u034f\u200b-\u200d\ufeff\u{E0000}-\u{E007F}]/gu;
+const INVISIBLE_BYPASS_RE =
+  /[\u034f\u180e\u200b-\u200f\u2060\ufe00-\ufe0f\ufeff\u{E0000}-\u{E007F}]/gu;
 
 export interface ChannelValidationResult {
   valid: boolean;

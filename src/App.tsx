@@ -27,6 +27,10 @@ import {
 import { logOperationError } from './utils/errorLogger';
 import { readJsonResponse } from './utils/safeJson';
 import {
+  formatEmoteReloadStatusMessage,
+  type EmoteReloadApiResponse,
+} from './utils/emoteReload';
+import {
   computePinnedAlertDismissDelayMs,
   evaluatePinnedLiveTransitions,
 } from './utils/pinnedLiveNotifier';
@@ -205,6 +209,11 @@ export default function App() {
   const [showQuitConfirm, setShowQuitConfirm] = useState(false);
   const [isQuittingApp, setIsQuittingApp] = useState(false);
   const [quitWebNotice, setQuitWebNotice] = useState<string | null>(null);
+  const [isReloadingEmotes, setIsReloadingEmotes] = useState(false);
+  const [emoteReloadStatus, setEmoteReloadStatus] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
   const isFullscreenPlayer = Boolean(playerChannel && playerMode === 'fullscreen');
   const hasOpenModal = Boolean(
     inspectedChannel || unfollowTarget || isControllerWizardOpen || showQuitConfirm
@@ -1082,6 +1091,44 @@ export default function App() {
   const handleUpdateChatSettings = useCallback((patch: Partial<ChatOverlaySettings>) => {
     setChatSettings((prev) => ({ ...prev, ...patch }));
   }, []);
+
+  const handleForceReloadEmotes = useCallback(async () => {
+    if (isReloadingEmotes) return;
+    setIsReloadingEmotes(true);
+    setEmoteReloadStatus(null);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (oauthSessionTokenRef.current) {
+        headers.Authorization = `Bearer ${oauthSessionTokenRef.current}`;
+      }
+      const activeCh = activeWatchLoginRef.current || playerChannel?.login || null;
+      const res = await fetch('/api/bttv/reload', {
+        method: 'POST',
+        headers,
+        cache: 'no-store',
+        body: JSON.stringify({ channelLogin: activeCh }),
+      });
+      const data = await readJsonResponse<EmoteReloadApiResponse>(res);
+      if (!res.ok) {
+        setEmoteReloadStatus(formatEmoteReloadStatusMessage({ ok: false }));
+      } else {
+        setEmoteReloadStatus(
+          formatEmoteReloadStatusMessage(data, playerChannel?.displayName ?? activeCh)
+        );
+      }
+      window.dispatchEvent(
+        new CustomEvent('couchcast:reload-emotes', {
+          detail: { channelLogin: activeCh, ts: Date.now() },
+        })
+      );
+    } catch (error: unknown) {
+      logOperationError('emotes.forceReload', error);
+      setEmoteReloadStatus(formatEmoteReloadStatusMessage({ ok: false }));
+      window.dispatchEvent(new CustomEvent('couchcast:reload-emotes'));
+    } finally {
+      setIsReloadingEmotes(false);
+    }
+  }, [isReloadingEmotes, playerChannel?.login, playerChannel?.displayName]);
 
   const handleUpdateVideoPreview = useCallback((patch: Partial<VideoPreviewSettings>) => {
     setVideoPreview((prev) => ({ ...prev, ...patch }));
@@ -2087,6 +2134,9 @@ export default function App() {
                 onResetDefaults={handleResetDefaults}
                 onDeleteAllSavedInfo={handleDeleteAllSavedInfo}
                 onRequestQuitApp={handleOpenQuitConfirm}
+                isReloadingEmotes={isReloadingEmotes}
+                emoteReloadStatus={emoteReloadStatus}
+                onForceReloadEmotes={handleForceReloadEmotes}
               />
             )}
           </div>
@@ -2156,6 +2206,9 @@ export default function App() {
           onChangeLowLatencyMode={setLowLatencyMode}
           onChangeShowVideoStats={setShowVideoStats}
           onUpdateChatSettings={handleUpdateChatSettings}
+          isReloadingEmotes={isReloadingEmotes}
+          emoteReloadStatus={emoteReloadStatus}
+          onForceReloadEmotes={handleForceReloadEmotes}
           onRegisterRemoteControls={handleRegisterPlayerControls}
         />
       )}

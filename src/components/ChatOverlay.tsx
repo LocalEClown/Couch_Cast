@@ -93,6 +93,7 @@ interface ChatOverlayProps {
   ircState: 'connecting' | 'connected' | 'error';
   ircAuthMode?: 'authenticated' | 'anonymous';
   signedInUser?: string | null;
+  emoteReloadNonce?: number;
   osdVisible?: boolean;
   topEvent?: ChatTopEvent | null;
   recentEventsById?: Record<string, ChatTopEvent>;
@@ -195,6 +196,7 @@ export function ChatOverlay({
   pinnedChannels = [],
   badgeLookup,
   signedInUser = null,
+  emoteReloadNonce = 0,
   osdVisible = true,
   topEvent = null,
   recentEventsById = {},
@@ -1677,7 +1679,12 @@ export function ChatOverlay({
                           }
                           if (token.type === 'bttv') {
                             return (
-                              <EmoteToken key={idx} emote={token.emote} sizeClass={scale.emote} />
+                              <EmoteToken
+                                key={idx}
+                                emote={token.emote}
+                                sizeClass={scale.emote}
+                                reloadNonce={emoteReloadNonce}
+                              />
                             );
                           }
                           return (
@@ -1689,6 +1696,7 @@ export function ChatOverlay({
                               previewUrl={token.previewUrl}
                               channelName={token.channelName || channelDisplayName}
                               sizeClass={scale.emote}
+                              reloadNonce={emoteReloadNonce}
                             />
                           );
                         })}
@@ -1707,6 +1715,7 @@ export function ChatOverlay({
                           emote={gigantifiedToken.emote}
                           sizeClass="h-20"
                           highRes
+                          reloadNonce={emoteReloadNonce}
                         />
                       ) : gigantifiedToken.type === 'twitch-emote' ? (
                         <TwitchEmoteToken
@@ -1717,6 +1726,7 @@ export function ChatOverlay({
                           channelName={gigantifiedToken.channelName || channelDisplayName}
                           sizeClass="h-20"
                           highRes
+                          reloadNonce={emoteReloadNonce}
                         />
                       ) : null}
                     </div>
@@ -1858,7 +1868,7 @@ export function ChatOverlay({
                       onClick={() => insertEmote(emote.code)}
                       className="tv-focusable flex items-center gap-1 px-2 py-1 rounded-md bg-white/5 hover:bg-white/15 border border-white/10 text-xs text-slate-200"
                     >
-                      <EmoteToken emote={emote} sizeClass="h-5" />
+                      <EmoteToken emote={emote} sizeClass="h-5" reloadNonce={emoteReloadNonce} />
                       <span className="font-mono text-[11px]">{emote.code}</span>
                     </button>
                   ))}
@@ -1885,7 +1895,7 @@ export function ChatOverlay({
                       onClick={() => insertEmote(emote.code)}
                       className="tv-focusable flex items-center gap-1 px-2 py-1 rounded-md bg-white/5 hover:bg-white/15 border border-white/10 text-xs text-slate-200"
                     >
-                      <EmoteToken emote={emote} sizeClass="h-5" />
+                      <EmoteToken emote={emote} sizeClass="h-5" reloadNonce={emoteReloadNonce} />
                       <span className="font-mono text-[11px]">{emote.code}</span>
                     </button>
                   ))}
@@ -1918,7 +1928,7 @@ export function ChatOverlay({
                           onClick={() => insertEmote(emote.code)}
                           className="tv-focusable flex items-center gap-1 px-2 py-1 rounded-md bg-white/5 hover:bg-white/15 border border-white/10 text-xs text-slate-200"
                         >
-                          <EmoteToken emote={emote} sizeClass="h-5" />
+                          <EmoteToken emote={emote} sizeClass="h-5" reloadNonce={emoteReloadNonce} />
                           <span className="font-mono text-[11px]">{emote.code}</span>
                         </button>
                       ))}
@@ -1950,7 +1960,7 @@ export function ChatOverlay({
                         onClick={() => insertEmote(emote.code)}
                         className="tv-focusable flex items-center gap-1 px-2 py-1 rounded-md bg-white/5 hover:bg-white/15 border border-white/10 text-xs text-slate-200"
                       >
-                        <EmoteToken emote={emote} sizeClass="h-5" />
+                        <EmoteToken emote={emote} sizeClass="h-5" reloadNonce={emoteReloadNonce} />
                         <span className="font-mono text-[11px]">{emote.code}</span>
                       </button>
                     ))}
@@ -1977,7 +1987,7 @@ export function ChatOverlay({
                         onClick={() => insertEmote(emote.code)}
                         className="tv-focusable flex items-center gap-1 px-2 py-1 rounded-md bg-white/5 hover:bg-white/15 border border-white/10 text-xs text-slate-200"
                       >
-                        <EmoteToken emote={emote} sizeClass="h-5" />
+                        <EmoteToken emote={emote} sizeClass="h-5" reloadNonce={emoteReloadNonce} />
                         <span className="font-mono text-[11px]">{emote.code}</span>
                       </button>
                     ))}

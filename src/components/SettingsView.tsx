@@ -157,6 +157,9 @@ interface SettingsViewProps {
   onResetDefaults: () => void;
   onDeleteAllSavedInfo: () => Promise<void> | void;
   onRequestQuitApp?: () => void;
+  isReloadingEmotes?: boolean;
+  emoteReloadStatus?: { ok: boolean; message: string } | null;
+  onForceReloadEmotes?: () => Promise<void> | void;
 }
 
 const SETTINGS_NAV_ITEMS: Array<{
@@ -234,6 +237,9 @@ export function SettingsView({
   onResetDefaults,
   onDeleteAllSavedInfo,
   onRequestQuitApp,
+  isReloadingEmotes = false,
+  emoteReloadStatus = null,
+  onForceReloadEmotes,
 }: SettingsViewProps) {
   const [activeCategory, setActiveCategory] = useState<PrimarySettingsCategoryId>(
     normalizeSettingsCategory(initialCategory)
@@ -819,6 +825,48 @@ export function SettingsView({
                       className="tv-focusable w-4 h-4 accent-[#7C5CFF] rounded shrink-0"
                     />
                   </label>
+
+                  {onForceReloadEmotes && (
+                    <div className="px-5 py-3.5 space-y-2.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                          <span className="block text-sm font-medium text-slate-100">
+                            Reload BTTV · 7TV · FFZ Emotes
+                          </span>
+                          <span className="block text-xs text-slate-400">
+                            Clear cached emote sets and re-download global &amp; channel emotes if they are not showing up.
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="settings-force-reload-emotes-btn"
+                          disabled={isReloadingEmotes}
+                          onClick={() => void onForceReloadEmotes()}
+                          className="tv-focusable inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg bg-white/8 hover:bg-[#7C5CFF] border border-white/12 text-xs font-semibold text-white whitespace-nowrap shrink-0 transition-colors disabled:opacity-60"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${isReloadingEmotes ? 'animate-spin' : ''}`}
+                            aria-hidden="true"
+                          />
+                          {isReloadingEmotes ? 'Reloading Emotes...' : 'Force Reload Emotes'}
+                        </button>
+                      </div>
+
+                      {emoteReloadStatus && (
+                        <p
+                          role="status"
+                          data-testid="settings-reload-emotes-status"
+                          className={`rounded-lg border px-3 py-2 text-xs font-medium ${
+                            emoteReloadStatus.ok
+                              ? 'bg-emerald-500/10 border-emerald-400/25 text-emerald-200'
+                              : 'bg-amber-500/10 border-amber-400/25 text-amber-200'
+                          }`}
+                        >
+                          {emoteReloadStatus.message}
+                        </p>
+                      )}
+                    </div>
+                  )}
 
                   <label className="px-5 py-3.5 flex items-center justify-between gap-4 cursor-pointer hover:bg-white/[0.02]">
                     <div>
