@@ -24,7 +24,7 @@ const APPIMAGETOOL_URL =
 const OUTPUT_APPIMAGE = process.env.COUCHCAST_APPIMAGE_OUT
   ? path.resolve(process.env.COUCHCAST_APPIMAGE_OUT)
   : path.join(ROOT_DIR, 'CouchCast-x86_64.AppImage');
-const TEMP_APPIMAGE = `${OUTPUT_APPIMAGE}.tmp-${process.pid}`;
+const TEMP_APPIMAGE = path.join(STAGING_ROOT, `CouchCast-x86_64.AppImage.tmp-${process.pid}`);
 
 const SKIP_VITE = process.argv.includes('--skip-vite');
 const TWITCH_CLIENT_ID_RE = /^[a-z0-9]{15,40}$/i;
@@ -286,6 +286,7 @@ X-AppImage-Name=CouchCast
   fixRuntimePermissions(APPDIR);
 
   console.log('[CouchCast:AppImage] Packing CouchCast-x86_64.AppImage...');
+  fs.mkdirSync(STAGING_ROOT, { recursive: true });
   fs.mkdirSync(path.dirname(OUTPUT_APPIMAGE), { recursive: true });
   fs.rmSync(TEMP_APPIMAGE, { force: true });
   execFileSync(
@@ -299,7 +300,17 @@ X-AppImage-Name=CouchCast
   );
 
   fs.chmodSync(TEMP_APPIMAGE, 0o755);
-  fs.renameSync(TEMP_APPIMAGE, OUTPUT_APPIMAGE);
+  try {
+    fs.renameSync(TEMP_APPIMAGE, OUTPUT_APPIMAGE);
+  } catch (err) {
+    if (err && typeof err === 'object' && 'code' in err && err.code === 'EXDEV') {
+      fs.copyFileSync(TEMP_APPIMAGE, OUTPUT_APPIMAGE);
+      fs.chmodSync(OUTPUT_APPIMAGE, 0o755);
+      fs.rmSync(TEMP_APPIMAGE, { force: true });
+    } else {
+      throw err;
+    }
+  }
   fs.rmSync(APPDIR, { recursive: true, force: true });
 
   const sizeMb = (fs.statSync(OUTPUT_APPIMAGE).size / (1024 * 1024)).toFixed(1);
