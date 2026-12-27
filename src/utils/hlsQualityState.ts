@@ -184,3 +184,143 @@ export function decideHlsFatalRecovery({
   }
   return 'fail';
 }
+
+export interface HlsPlaybackModeConfig {
+  lowLatencyMode: boolean;
+  backBufferLength: number;
+  maxBufferLength: number;
+  maxMaxBufferLength: number;
+  maxBufferHole: number;
+  nudgeOffset: number;
+  nudgeMaxRetry: number;
+  nudgeOnVideoHole: boolean;
+  liveSyncDurationCount?: number;
+  liveMaxLatencyDurationCount?: number;
+  liveSyncOnStallIncrease?: number;
+  maxLiveSyncPlaybackRate?: number;
+  liveDurationInfinity?: boolean;
+  highBufferWatchdogPeriod?: number;
+}
+
+/**
+ * Builds HLS.js playback timing and buffering settings.
+ *
+ * Uses segment-relative `liveSyncDurationCount` / `liveMaxLatencyDurationCount`
+ * instead of hardcoded seconds so broadcasters with 2s, 3s, or 4s GOPs all keep
+ * enough completed buffer to avoid repeating 2-3s stalls, and disables Apple LL-HLS
+ * part mode (Twitch Usher serves standard HLSv3 segments, not `#EXT-X-PART`).
+ */
+export function buildHlsPlayerConfig({
+  isVod,
+  lowLatencyMode,
+}: {
+  isVod: boolean;
+  lowLatencyMode: boolean;
+}): HlsPlaybackModeConfig {
+  if (isVod) {
+    return {
+      lowLatencyMode: false,
+      backBufferLength: 30,
+      maxBufferLength: 30,
+      maxMaxBufferLength: 60,
+      maxBufferHole: 0.5,
+      nudgeOffset: 0.1,
+      nudgeMaxRetry: 5,
+      nudgeOnVideoHole: true,
+    };
+  }
+
+  if (lowLatencyMode) {
+    return {
+      lowLatencyMode: false,
+      backBufferLength: 16,
+      maxBufferLength: 20,
+      maxMaxBufferLength: 40,
+      liveSyncDurationCount: 2.2,
+      liveMaxLatencyDurationCount: 6.5,
+      liveSyncOnStallIncrease: 1.5,
+      maxLiveSyncPlaybackRate: 1,
+      liveDurationInfinity: true,
+      highBufferWatchdogPeriod: 2,
+      maxBufferHole: 0.5,
+      nudgeOffset: 0.1,
+      nudgeMaxRetry: 5,
+      nudgeOnVideoHole: true,
+    };
+  }
+
+  return {
+    lowLatencyMode: false,
+    backBufferLength: 20,
+    maxBufferLength: 30,
+    maxMaxBufferLength: 60,
+    liveSyncDurationCount: 3.5,
+    liveMaxLatencyDurationCount: 10,
+    liveSyncOnStallIncrease: 1.5,
+    maxLiveSyncPlaybackRate: 1,
+    liveDurationInfinity: true,
+    maxBufferHole: 0.5,
+    nudgeOffset: 0.1,
+    nudgeMaxRetry: 5,
+    nudgeOnVideoHole: true,
+  };
+}
+
+export interface AdaptiveSyncAdjustment {
+  recentStallTimestampsMs: number[];
+  adjusted: boolean;
+  nextSyncDurationCount: number;
+  nextMaxLatencyDurationCount: number;
+}
+
+const ADAPTIVE_STALL_WINDOW_MS = 20_000;
+const ADAPTIVE_STALL_THRESHOLD = 2;
+const ADAPTIVE_SYNC_STEP = 0.8;
+const ADAPTIVE_SYNC_CAP = 4.0;
+
+/**
+ * When a low-latency live stream stalls repeatedly within a short window (e.g.
+ * broadcaster encoder jitter or irregular keyframe intervals), incrementally
+ * widens `liveSyncDurationCount` up to a safe cap so playback self-stabilizes.
+ */
+export function computeNextAdaptiveLowLatencySyncCount({
+  currentSyncDurationCount,
+  currentMaxLatencyDurationCount,
+  stallTimestampsMs,
+  nowMs,
+}: {
+  currentSyncDurationCount: number;
+  currentMaxLatencyDurationCount: number;
+  stallTimestampsMs: number[];
+  nowMs: number;
+}): AdaptiveSyncAdjustment {
+  const recent = stallTimestampsMs
+    .filter((ts) => nowMs - ts <= ADAPTIVE_STALL_WINDOW_MS && ts <= nowMs)
+    .concat(nowMs);
+
+  if (recent.length < ADAPTIVE_STALL_THRESHOLD || currentSyncDurationCount >= ADAPTIVE_SYNC_CAP) {
+    return {
+      recentStallTimestampsMs: recent,
+      adjusted: false,
+      nextSyncDurationCount: currentSyncDurationCount,
+      nextMaxLatencyDurationCount: currentMaxLatencyDurationCount,
+    };
+  }
+
+  const nextSyncDurationCount = Math.min(
+    ADAPTIVE_SYNC_CAP,
+    Math.round((currentSyncDurationCount + ADAPTIVE_SYNC_STEP) * 10) / 10
+  );
+  const nextMaxLatencyDurationCount = Math.max(
+    currentMaxLatencyDurationCount,
+    Math.round((nextSyncDurationCount + 4.0) * 10) / 10
+  );
+
+  return {
+    recentStallTimestampsMs: [],
+    adjusted: nextSyncDurationCount > currentSyncDurationCount,
+    nextSyncDurationCount,
+    nextMaxLatencyDurationCount,
+  };
+}
+

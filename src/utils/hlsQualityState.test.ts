@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildHlsPlayerConfig,
+  computeNextAdaptiveLowLatencySyncCount,
   decideHlsFatalRecovery,
   evaluateBufferQualityShift,
   formatHlsLevelLabel,
@@ -156,4 +158,69 @@ test('decideHlsFatalRecovery escalates media and network errors before failing',
     decideHlsFatalRecovery({ errorType: 'network', mediaAttempts: 0, networkAttempts: 1, autoReconnects: 3 }),
     'fail'
   );
+});
+
+test('buildHlsPlayerConfig uses segment-relative live sync counts without Apple LL-HLS mode', () => {
+  const ll = buildHlsPlayerConfig({ isVod: false, lowLatencyMode: true });
+  assert.equal(ll.lowLatencyMode, false);
+  assert.ok(typeof ll.liveSyncDurationCount === 'number' && ll.liveSyncDurationCount >= 2);
+  assert.ok(
+    typeof ll.liveMaxLatencyDurationCount === 'number' &&
+      ll.liveMaxLatencyDurationCount > (ll.liveSyncDurationCount ?? 0)
+  );
+  assert.equal('liveSyncDuration' in ll, false);
+  assert.equal('liveMaxLatencyDuration' in ll, false);
+  assert.equal(ll.nudgeOnVideoHole, true);
+
+  const standard = buildHlsPlayerConfig({ isVod: false, lowLatencyMode: false });
+  assert.equal(standard.lowLatencyMode, false);
+  assert.ok((standard.liveSyncDurationCount ?? 0) > (ll.liveSyncDurationCount ?? 0));
+  assert.ok(
+    (standard.liveMaxLatencyDurationCount ?? 0) > (standard.liveSyncDurationCount ?? 0)
+  );
+
+  const vod = buildHlsPlayerConfig({ isVod: true, lowLatencyMode: true });
+  assert.equal(vod.liveSyncDurationCount, undefined);
+  assert.equal(vod.liveDurationInfinity, undefined);
+});
+
+test('computeNextAdaptiveLowLatencySyncCount widens sync margin after repeated stalls within 20s', () => {
+  const first = computeNextAdaptiveLowLatencySyncCount({
+    currentSyncDurationCount: 2.2,
+    currentMaxLatencyDurationCount: 6.5,
+    stallTimestampsMs: [],
+    nowMs: 10_000,
+  });
+  assert.equal(first.adjusted, false);
+  assert.deepEqual(first.recentStallTimestampsMs, [10_000]);
+
+  const second = computeNextAdaptiveLowLatencySyncCount({
+    currentSyncDurationCount: 2.2,
+    currentMaxLatencyDurationCount: 6.5,
+    stallTimestampsMs: first.recentStallTimestampsMs,
+    nowMs: 14_000,
+  });
+  assert.equal(second.adjusted, true);
+  assert.equal(second.nextSyncDurationCount, 3.0);
+  assert.equal(second.nextMaxLatencyDurationCount, 7.0);
+  assert.deepEqual(second.recentStallTimestampsMs, []);
+
+  // Old stalls outside the 20s window do not trigger an adjustment
+  const stale = computeNextAdaptiveLowLatencySyncCount({
+    currentSyncDurationCount: 2.2,
+    currentMaxLatencyDurationCount: 6.5,
+    stallTimestampsMs: [1_000],
+    nowMs: 30_000,
+  });
+  assert.equal(stale.adjusted, false);
+
+  // Never exceeds the 4.0 cap
+  const capped = computeNextAdaptiveLowLatencySyncCount({
+    currentSyncDurationCount: 4.0,
+    currentMaxLatencyDurationCount: 8.0,
+    stallTimestampsMs: [10_000],
+    nowMs: 12_000,
+  });
+  assert.equal(capped.adjusted, false);
+  assert.equal(capped.nextSyncDurationCount, 4.0);
 });

@@ -77,7 +77,7 @@ test('stripTwitchAdSlateSegments keeps original playlist if all segments are ad-
   assert.equal(stripTwitchAdSlateSegments(adOnly), adOnly);
 });
 
-test('optimizeTwitchLowLatencyPlaylist lowers inflated TARGETDURATION and promotes first prefetch segment', () => {
+test('optimizeTwitchLowLatencyPlaylist lowers inflated TARGETDURATION and strips unfinished prefetch tags', () => {
   const liveVariant = [
     '#EXTM3U',
     '#EXT-X-VERSION:3',
@@ -97,12 +97,13 @@ test('optimizeTwitchLowLatencyPlaylist lowers inflated TARGETDURATION and promot
   assert.equal(optimized.includes('#EXT-X-TARGETDURATION:2'), true);
   assert.equal(optimized.includes('#EXT-X-TARGETDURATION:6'), false);
   assert.equal(optimized.includes('#EXT-X-TWITCH-PREFETCH:'), false);
-  assert.equal(optimized.includes('https://cdn.hls.ttvnw.net/v1/segment/prefetch0.ts'), true);
+  assert.equal(optimized.includes('https://cdn.hls.ttvnw.net/v1/segment/prefetch0.ts'), false);
   assert.equal(optimized.includes('https://cdn.hls.ttvnw.net/v1/segment/prefetch1.ts'), false);
-  assert.equal(optimized.includes('#EXT-X-PROGRAM-DATE-TIME:2026-12-08T02:54:06.584Z'), true);
+  assert.equal(optimized.includes('https://cdn.hls.ttvnw.net/v1/segment/seg14125.ts'), true);
+  assert.equal(optimized.includes('https://cdn.hls.ttvnw.net/v1/segment/seg14126.ts'), true);
 });
 
-test('optimizeTwitchLowLatencyPlaylist respects RFC 8216 max segment duration and skips ad playlists', () => {
+test('optimizeTwitchLowLatencyPlaylist respects RFC 8216 max segment duration and skips ad/VOD playlists', () => {
   const longerSegs = [
     '#EXTM3U',
     '#EXT-X-TARGETDURATION:6',
@@ -120,4 +121,13 @@ test('optimizeTwitchLowLatencyPlaylist respects RFC 8216 max segment duration an
     'https://cdn.example.net/ad.ts',
   ].join('\n');
   assert.equal(optimizeTwitchLowLatencyPlaylist(adPlaylist), adPlaylist);
+
+  const vodPlaylist = [
+    '#EXTM3U',
+    '#EXT-X-TARGETDURATION:6',
+    '#EXTINF:2.000,vod',
+    'https://cdn.example.net/vod1.ts',
+    '#EXT-X-ENDLIST',
+  ].join('\n');
+  assert.equal(optimizeTwitchLowLatencyPlaylist(vodPlaylist), vodPlaylist);
 });

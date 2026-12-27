@@ -77,6 +77,7 @@ import {
   applyVolumeStep,
   assignGamepadBinding,
   getDefaultGamepadBindings,
+  selectNextBumperChannel,
   type GamepadBindableAction,
   type GamepadBindingsConfig,
 } from './utils/gamepadBindings';
@@ -1250,17 +1251,22 @@ export default function App() {
     return directoryChannels.filter((ch) => !hiddenSet.has(ch.login.toLowerCase()));
   }, [directoryChannels, hiddenLogins]);
 
+  const followedChannelsRef = useRef<StreamChannel[]>([]);
+
   const handleBumper = useCallback(
     (delta: -1 | 1) => {
       if (hasOpenModal) return;
       if (isFullscreenPlayer && playerChannel) {
-        const pool = visibleDirectoryChannels.length > 0 ? visibleDirectoryChannels : directoryChannels;
-        if (pool.length <= 1) return;
-        const currentIdx = pool.findIndex((c) => c.login === playerChannel.login);
-        const startIdx = currentIdx >= 0 ? currentIdx : 0;
-        const nextIdx = (startIdx + delta + pool.length) % pool.length;
-        setPlayerVod(null);
-        setPlayerChannel(pool[nextIdx]);
+        const nextFollowed = selectNextBumperChannel({
+          enabled: Boolean(gamepadBindings.bumperSwitchFollowedLive),
+          currentLogin: playerChannel.login,
+          followedChannels: followedChannelsRef.current,
+          delta,
+        });
+        if (nextFollowed) {
+          setPlayerVod(null);
+          setPlayerChannel(nextFollowed);
+        }
         return;
       }
       if (!BROWSE_TABS.includes(view)) {
@@ -1270,7 +1276,13 @@ export default function App() {
       const nextTab = cycleTabOrder(BROWSE_TABS, view, delta);
       setView(nextTab);
     },
-    [hasOpenModal, isFullscreenPlayer, playerChannel, visibleDirectoryChannels, directoryChannels, view]
+    [
+      hasOpenModal,
+      isFullscreenPlayer,
+      playerChannel,
+      gamepadBindings.bumperSwitchFollowedLive,
+      view,
+    ]
   );
 
   const handleAdjustVolume = useCallback(
@@ -1695,6 +1707,7 @@ export default function App() {
     followedStatusMap,
     directoryChannels,
   ]);
+  followedChannelsRef.current = followedChannels;
 
   const sidebarChannels = useMemo(
     () =>

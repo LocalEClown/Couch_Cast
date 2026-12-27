@@ -1698,7 +1698,7 @@ export function SettingsView({
                           Volume Shortcut Step
                         </span>
                         <p className="text-xs text-slate-400">
-                          Step size for Volume Up and Volume Down controller shortcuts.
+                          Step size for Volume Up/Down controller shortcuts and Ctrl+Up / Ctrl+Down.
                         </p>
                       </div>
                       <div
@@ -1730,6 +1730,60 @@ export function SettingsView({
                             </button>
                           );
                         })}
+                      </div>
+                    </div>
+
+                    {/* LB / RB Switch Live Followed Streams */}
+                    <div className="px-5 py-3.5 flex items-center justify-between gap-4">
+                      <div>
+                        <span className="block text-sm font-medium text-slate-100">
+                          Bumpers Switch Live Followed Streams
+                        </span>
+                        <p className="text-xs text-slate-400">
+                          Allow LB / RB in fullscreen player to cycle between your other live followed channels.
+                        </p>
+                      </div>
+                      <div
+                        role="group"
+                        aria-label="Toggle bumper switching between live followed streams"
+                        className="inline-flex items-center gap-1 p-1 rounded-lg bg-white/[0.04] border border-white/8 shrink-0"
+                      >
+                        <button
+                          type="button"
+                          data-testid="controller-bumper-switch-on"
+                          aria-pressed={Boolean(gamepadBindings.bumperSwitchFollowedLive)}
+                          onClick={() =>
+                            onUpdateGamepadBindings({
+                              ...gamepadBindings,
+                              bumperSwitchFollowedLive: true,
+                            })
+                          }
+                          className={`tv-focusable px-3 py-1 text-xs font-medium rounded-md ${
+                            gamepadBindings.bumperSwitchFollowedLive
+                              ? 'bg-[#7C5CFF] text-white'
+                              : 'text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          On
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="controller-bumper-switch-off"
+                          aria-pressed={!gamepadBindings.bumperSwitchFollowedLive}
+                          onClick={() =>
+                            onUpdateGamepadBindings({
+                              ...gamepadBindings,
+                              bumperSwitchFollowedLive: false,
+                            })
+                          }
+                          className={`tv-focusable px-3 py-1 text-xs font-medium rounded-md ${
+                            !gamepadBindings.bumperSwitchFollowedLive
+                              ? 'bg-[#7C5CFF] text-white'
+                              : 'text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          Off
+                        </button>
                       </div>
                     </div>
                   </div>

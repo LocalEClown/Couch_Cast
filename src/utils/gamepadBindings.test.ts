@@ -6,7 +6,9 @@ import {
   formatGamepadButtonLabel,
   formatKeyPromptVisual,
   getDefaultGamepadBindings,
+  resolveKeyboardVolumeDirection,
   sanitizeGamepadBindings,
+  selectNextBumperChannel,
 } from './gamepadBindings.ts';
 
 test('sanitizeGamepadBindings validates valid indices, mappingProfile, preserves nulls, and rejects garbage', () => {
@@ -88,4 +90,112 @@ test('applyVolumeStep raises and lowers volume by configured step and unmutes wh
   const unmuteUp = applyVolumeStep(40, true, 1, 5);
   assert.equal(unmuteUp.volume, 5);
   assert.equal(unmuteUp.isMuted, false);
+});
+
+test('bumperSwitchFollowedLive defaults to false and sanitizes cleanly', () => {
+  const defaults = getDefaultGamepadBindings();
+  assert.equal(defaults.bumperSwitchFollowedLive, false);
+
+  const enabled = sanitizeGamepadBindings({ bumperSwitchFollowedLive: true });
+  assert.equal(enabled.bumperSwitchFollowedLive, true);
+
+  const invalid = sanitizeGamepadBindings({ bumperSwitchFollowedLive: 'yes' });
+  assert.equal(invalid.bumperSwitchFollowedLive, false);
+});
+
+test('selectNextBumperChannel disables switching when off and cycles strictly among live followed channels when on', () => {
+  const followed = [
+    { login: 'alpha', isLive: true },
+    { login: 'offline_friend', isLive: false },
+    { login: 'beta', isLive: true },
+    { login: 'gamma', isLive: true },
+  ];
+
+  // Disabled (default): never switches
+  assert.equal(
+    selectNextBumperChannel({
+      enabled: false,
+      currentLogin: 'alpha',
+      followedChannels: followed,
+      delta: 1,
+    }),
+    null
+  );
+
+  // Enabled: cycles forward & backward strictly through live followed channels (skips offline_friend)
+  assert.equal(
+    selectNextBumperChannel({
+      enabled: true,
+      currentLogin: 'alpha',
+      followedChannels: followed,
+      delta: 1,
+    })?.login,
+    'beta'
+  );
+  assert.equal(
+    selectNextBumperChannel({
+      enabled: true,
+      currentLogin: 'alpha',
+      followedChannels: followed,
+      delta: -1,
+    })?.login,
+    'gamma'
+  );
+
+  // Currently watching an unfollowed stream: jumps to first/last live followed stream
+  assert.equal(
+    selectNextBumperChannel({
+      enabled: true,
+      currentLogin: 'unfollowed_streamer',
+      followedChannels: followed,
+      delta: 1,
+    })?.login,
+    'alpha'
+  );
+  assert.equal(
+    selectNextBumperChannel({
+      enabled: true,
+      currentLogin: 'unfollowed_streamer',
+      followedChannels: followed,
+      delta: -1,
+    })?.login,
+    'gamma'
+  );
+
+  // Only one live followed channel and already watching it -> returns null
+  assert.equal(
+    selectNextBumperChannel({
+      enabled: true,
+      currentLogin: 'alpha',
+      followedChannels: [
+        { login: 'alpha', isLive: true },
+        { login: 'offline_friend', isLive: false },
+      ],
+      delta: 1,
+    }),
+    null
+  );
+});
+
+test('resolveKeyboardVolumeDirection matches only Ctrl+ArrowUp and Ctrl+ArrowDown', () => {
+  assert.equal(
+    resolveKeyboardVolumeDirection({ key: 'ArrowUp', ctrlKey: true, altKey: false, metaKey: false }),
+    1
+  );
+  assert.equal(
+    resolveKeyboardVolumeDirection({ key: 'ArrowDown', ctrlKey: true, altKey: false, metaKey: false }),
+    -1
+  );
+  assert.equal(
+    resolveKeyboardVolumeDirection({ key: 'ArrowUp', ctrlKey: false, altKey: false, metaKey: false }),
+    null
+  );
+  assert.equal(
+    resolveKeyboardVolumeDirection({ key: 'ArrowDown', ctrlKey: true, altKey: true, metaKey: false }),
+    null
+  );
+  assert.equal(
+    resolveKeyboardVolumeDirection({ key: 'ArrowLeft', ctrlKey: true, altKey: false, metaKey: false }),
+    null
+  );
 });

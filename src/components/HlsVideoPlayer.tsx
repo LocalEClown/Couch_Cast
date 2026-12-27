@@ -4,6 +4,8 @@ import { ArrowDown, ArrowLeft, ArrowUp, Loader2, RefreshCw, Volume2 } from 'luci
 import type { VideoQuality } from '../types/twitch';
 import { resolveLocalHlsManifestUrls, selectHlsLevelForQuality } from '../utils/bttvParser';
 import {
+  buildHlsPlayerConfig,
+  computeNextAdaptiveLowLatencySyncCount,
   decideHlsFatalRecovery,
   evaluateBufferQualityShift,
   formatHlsLevelLabel,
@@ -296,45 +298,20 @@ export function HlsVideoPlayer({
             manifestLoadingMaxRetry: 4,
           };
 
-          const hls = new Hls(
-            vodId
-              ? {
-                  ...commonHlsConfig,
-                  lowLatencyMode: false,
-                  backBufferLength: 30,
-                  maxBufferLength: 30,
-                  maxMaxBufferLength: 60,
-                }
-              : lowLatencyMode
-                ? {
-                    ...commonHlsConfig,
-                    lowLatencyMode: true,
-                    backBufferLength: 14,
-                    maxBufferLength: 18,
-                    maxMaxBufferLength: 36,
-                    liveSyncDuration: 3.5,
-                    liveMaxLatencyDuration: 10.0,
-                    maxLiveSyncPlaybackRate: 1,
-                    liveDurationInfinity: true,
-                    highBufferWatchdogPeriod: 2,
-                  }
-                : {
-                    ...commonHlsConfig,
-                    lowLatencyMode: false,
-                    backBufferLength: 20,
-                    maxBufferLength: 30,
-                    maxMaxBufferLength: 60,
-                    liveSyncDuration: 6.0,
-                    liveMaxLatencyDuration: 14.0,
-                    maxLiveSyncPlaybackRate: 1,
-                    liveDurationInfinity: true,
-                  }
-          );
+          const playbackModeConfig = buildHlsPlayerConfig({
+            isVod: Boolean(vodId),
+            lowLatencyMode,
+          });
+          const hls = new Hls({
+            ...commonHlsConfig,
+            ...playbackModeConfig,
+          });
           hlsRef.current = hls;
 
           let mediaRecoveryAttempts = 0;
           let networkRecoveryAttempts = 0;
           let isRefreshingManifest = false;
+          let recentBufferStallTimestamps: number[] = [];
 
           const scheduleHealthyReset = () => {
             if (healthyTimer !== null) {
@@ -451,7 +428,34 @@ export function HlsVideoPlayer({
 
           hls.on(Hls.Events.ERROR, (_event, data) => {
             if (cancelled || isRefreshingManifest) return;
-            if (!data.fatal) return;
+            if (!data.fatal) {
+              if (
+                !vodId &&
+                lowLatencyMode &&
+                data.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR
+              ) {
+                const currentSync =
+                  typeof hls.config.liveSyncDurationCount === 'number'
+                    ? hls.config.liveSyncDurationCount
+                    : 2.2;
+                const currentMax =
+                  typeof hls.config.liveMaxLatencyDurationCount === 'number'
+                    ? hls.config.liveMaxLatencyDurationCount
+                    : 6.5;
+                const adjustment = computeNextAdaptiveLowLatencySyncCount({
+                  currentSyncDurationCount: currentSync,
+                  currentMaxLatencyDurationCount: currentMax,
+                  stallTimestampsMs: recentBufferStallTimestamps,
+                  nowMs: Date.now(),
+                });
+                recentBufferStallTimestamps = adjustment.recentStallTimestampsMs;
+                if (adjustment.adjusted) {
+                  hls.config.liveSyncDurationCount = adjustment.nextSyncDurationCount;
+                  hls.config.liveMaxLatencyDurationCount = adjustment.nextMaxLatencyDurationCount;
+                }
+              }
+              return;
+            }
 
             const errorType: 'network' | 'media' | 'other' =
               data.type === Hls.ErrorTypes.MEDIA_ERROR

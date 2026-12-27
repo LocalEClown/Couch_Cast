@@ -34,6 +34,23 @@ test('buildControllerDiagramCallouts maps bound actions, live presses, and profi
   assert.ok(lbCallout);
   assert.equal(lbCallout.boundAction, 'bumperLeft');
   assert.equal(lbCallout.isPressed, true);
+  assert.equal(lbCallout.actionLabel, 'Previous Tab');
+
+  const calloutsWithBumperSwitch = buildControllerDiagramCallouts({
+    bindings: { ...bindings, bumperSwitchFollowedLive: true },
+    profile: 'linux-hid',
+    liveInput: null,
+    highlightedAction: null,
+    capturingAction: null,
+  });
+  assert.equal(
+    calloutsWithBumperSwitch.find((c) => c.id === 'lb')?.actionLabel,
+    'Prev Tab / Followed'
+  );
+  assert.equal(
+    calloutsWithBumperSwitch.find((c) => c.id === 'rb')?.actionLabel,
+    'Next Tab / Followed'
+  );
 
   const dpadCallout = callouts.find((c) => c.id === 'dpad');
   assert.ok(dpadCallout);

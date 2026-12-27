@@ -48,6 +48,7 @@ export const KEY_PROMPT_STYLE_OPTIONS: ReadonlyArray<{
 export interface GamepadBindingsConfig {
   buttons: Record<GamepadBindableAction, number | null>;
   enableRightStickScroll: boolean;
+  bumperSwitchFollowedLive?: boolean;
   mappingProfile?: GamepadMappingProfile;
   volumeStepPercent?: VolumeStepPercent;
   showKeyPrompts?: boolean;
@@ -121,13 +122,15 @@ export const GAMEPAD_BINDING_DESCRIPTORS: ReadonlyArray<GamepadBindingDescriptor
   },
   {
     action: 'bumperLeft',
-    label: 'Previous Top Tab / Previous Channel',
-    description: 'Switch left across Followed, Browse, Search, Profile, and Settings (or previous stream)',
+    label: 'Previous Top Tab (Optional: Prev Followed Live)',
+    description:
+      'Switch left across Followed, Browse, Search, Profile, and Settings (and previous followed live stream if enabled above)',
   },
   {
     action: 'bumperRight',
-    label: 'Next Top Tab / Next Channel',
-    description: 'Switch right across Followed, Browse, Search, Profile, and Settings (or next stream)',
+    label: 'Next Top Tab (Optional: Next Followed Live)',
+    description:
+      'Switch right across Followed, Browse, Search, Profile, and Settings (and next followed live stream if enabled above)',
   },
   {
     action: 'menu',
@@ -189,6 +192,7 @@ export const DEFAULT_GAMEPAD_BINDINGS: GamepadBindingsConfig = {
     scrollDown: null,
   },
   enableRightStickScroll: true,
+  bumperSwitchFollowedLive: false,
   mappingProfile: 'auto',
   volumeStepPercent: 5,
   showKeyPrompts: true,
@@ -413,6 +417,7 @@ export function getDefaultGamepadBindings(): GamepadBindingsConfig {
   return {
     buttons: { ...DEFAULT_GAMEPAD_BINDINGS.buttons },
     enableRightStickScroll: DEFAULT_GAMEPAD_BINDINGS.enableRightStickScroll,
+    bumperSwitchFollowedLive: DEFAULT_GAMEPAD_BINDINGS.bumperSwitchFollowedLive,
     mappingProfile: DEFAULT_GAMEPAD_BINDINGS.mappingProfile,
     volumeStepPercent: DEFAULT_GAMEPAD_BINDINGS.volumeStepPercent,
     showKeyPrompts: DEFAULT_GAMEPAD_BINDINGS.showKeyPrompts,
@@ -539,6 +544,10 @@ export function sanitizeGamepadBindings(raw: unknown): GamepadBindingsConfig {
       typeof obj.enableRightStickScroll === 'boolean'
         ? obj.enableRightStickScroll
         : defaults.enableRightStickScroll,
+    bumperSwitchFollowedLive:
+      typeof obj.bumperSwitchFollowedLive === 'boolean'
+        ? obj.bumperSwitchFollowedLive
+        : defaults.bumperSwitchFollowedLive,
     mappingProfile,
     volumeStepPercent: sanitizeVolumeStepPercent(obj.volumeStepPercent),
     showKeyPrompts:
@@ -572,3 +581,73 @@ export function assignGamepadBinding(
     buttons: nextButtons,
   };
 }
+
+export interface SelectNextBumperChannelInput<T extends { login: string; isLive?: boolean }> {
+  enabled: boolean;
+  currentLogin: string;
+  followedChannels: ReadonlyArray<T>;
+  delta: -1 | 1;
+}
+
+/**
+ * Selects the next live followed channel when LB/RB fullscreen stream switching
+ * is explicitly enabled. Returns null when disabled, when no other live followed
+ * channel exists, and NEVER falls back to unfollowed directory channels.
+ */
+export function selectNextBumperChannel<T extends { login: string; isLive?: boolean }>({
+  enabled,
+  currentLogin,
+  followedChannels,
+  delta,
+}: SelectNextBumperChannelInput<T>): T | null {
+  if (!enabled) return null;
+
+  const seen = new Set<string>();
+  const liveFollowed: T[] = [];
+  for (const ch of followedChannels) {
+    if (ch.isLive === false) continue;
+    const key = ch.login.trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    liveFollowed.push(ch);
+  }
+
+  if (liveFollowed.length === 0) return null;
+
+  const normalizedCurrent = currentLogin.trim().toLowerCase();
+  const currentIdx = liveFollowed.findIndex(
+    (ch) => ch.login.trim().toLowerCase() === normalizedCurrent
+  );
+
+  if (currentIdx >= 0) {
+    if (liveFollowed.length <= 1) return null;
+    const nextIdx = (currentIdx + delta + liveFollowed.length) % liveFollowed.length;
+    return liveFollowed[nextIdx];
+  }
+
+  // Currently watching an unfollowed or offline stream: jump into the followed live list
+  return delta > 0 ? liveFollowed[0] : liveFollowed[liveFollowed.length - 1];
+}
+
+export interface KeyboardVolumeShortcutEventLike {
+  key: string;
+  ctrlKey: boolean;
+  altKey: boolean;
+  metaKey: boolean;
+}
+
+/**
+ * Matches Ctrl+ArrowUp (volume up) and Ctrl+ArrowDown (volume down) without
+ * intercepting plain arrows or Alt/Meta combinations.
+ */
+export function resolveKeyboardVolumeDirection(
+  event: KeyboardVolumeShortcutEventLike
+): 1 | -1 | null {
+  if (!event.ctrlKey || event.altKey || event.metaKey) {
+    return null;
+  }
+  if (event.key === 'ArrowUp') return 1;
+  if (event.key === 'ArrowDown') return -1;
+  return null;
+}
+

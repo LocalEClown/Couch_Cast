@@ -514,6 +514,9 @@ export function PlayerView({
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) {
+        return;
+      }
       if (isArrowDir(e.key)) {
         e.preventDefault();
         e.stopPropagation();

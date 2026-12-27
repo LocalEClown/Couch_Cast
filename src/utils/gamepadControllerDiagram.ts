@@ -49,8 +49,8 @@ export interface ControllerCalloutDescriptor {
 const ACTION_SHORT_LABELS: Record<GamepadBindableAction, string> = {
   confirm: 'Select / Confirm',
   back: 'Back / Mini Player',
-  bumperLeft: 'Previous Tab / Stream',
-  bumperRight: 'Next Tab / Stream',
+  bumperLeft: 'Previous Tab',
+  bumperRight: 'Next Tab',
   actionX: 'Sidebar / Mute Audio',
   actionY: 'Mini Player / Chat Mode',
   menu: 'Settings / OSD',
@@ -63,7 +63,14 @@ const ACTION_SHORT_LABELS: Record<GamepadBindableAction, string> = {
   scrollDown: 'Scroll Down',
 };
 
-export function getShortActionLabel(action: GamepadBindableAction): string {
+export function getShortActionLabel(
+  action: GamepadBindableAction,
+  bindings?: Pick<GamepadBindingsConfig, 'bumperSwitchFollowedLive'>
+): string {
+  if (bindings?.bumperSwitchFollowedLive) {
+    if (action === 'bumperLeft') return 'Prev Tab / Followed';
+    if (action === 'bumperRight') return 'Next Tab / Followed';
+  }
   return (
     ACTION_SHORT_LABELS[action] ??
     GAMEPAD_BINDING_DESCRIPTORS.find((d) => d.action === action)?.label ??
@@ -183,7 +190,7 @@ export function buildControllerDiagramCallouts(options: {
   ): ControllerCalloutDescriptor => {
     const boundAction = findActionBoundToButton(bindings, cfg.buttonIndex);
     const actionLabel = boundAction
-      ? getShortActionLabel(boundAction)
+      ? getShortActionLabel(boundAction, bindings)
       : cfg.fallbackActionLabel ?? 'Unassigned';
     const isCapturing = Boolean(capturingAction && boundAction === capturingAction);
     const isHighlighted = Boolean(

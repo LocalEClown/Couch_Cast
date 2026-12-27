@@ -16,6 +16,7 @@ import {
   type SpatialDirection,
   type ZoneLayoutSummary,
 } from '../utils/spatialNav';
+import { resolveKeyboardVolumeDirection } from '../utils/gamepadBindings';
 import { logOperationError } from '../utils/errorLogger';
 
 export interface SpatialNavController {
@@ -1531,11 +1532,33 @@ export function useSpatialNavigation({
       }
     };
 
+    const onCaptureVolumeKeyDown = (e: KeyboardEvent) => {
+      try {
+        if (
+          document.visibilityState !== 'visible' ||
+          (window as unknown as { __COUCHCAST_WINDOW_FOCUSED__?: boolean })
+            .__COUCHCAST_WINDOW_FOCUSED__ === false
+        ) {
+          return;
+        }
+        const volumeDir = resolveKeyboardVolumeDirection(e);
+        if (volumeDir !== null) {
+          e.preventDefault();
+          e.stopPropagation();
+          handlersRef.current.onVolumeStep?.(volumeDir);
+        }
+      } catch (error: unknown) {
+        logOperationError('spatialNav.volumeShortcut', error, { key: e.key });
+      }
+    };
+
+    window.addEventListener('keydown', onCaptureVolumeKeyDown, true);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
     return () => {
       clearChannelHold();
+      window.removeEventListener('keydown', onCaptureVolumeKeyDown, true);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
