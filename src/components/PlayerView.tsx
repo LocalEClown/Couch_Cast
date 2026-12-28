@@ -64,6 +64,8 @@ import {
 import type { GamepadBindingsConfig } from '../utils/gamepadBindings';
 import { formatViewerCount } from '../utils/bttvParser';
 import { logOperationError } from '../utils/errorLogger';
+import type { OutgoingRaidTarget } from '../utils/twitchRaid';
+import { useOutgoingRaidDetector } from '../hooks/useOutgoingRaidDetector';
 import { useTwitchChat } from '../hooks/useTwitchChat';
 import { ChannelSidebar } from './ChannelSidebar';
 import { ChatNotificationMenu, type NotificationMenuTarget } from './ChatNotificationMenu';
@@ -131,6 +133,7 @@ interface PlayerViewProps {
   isReloadingEmotes?: boolean;
   emoteReloadStatus?: { ok: boolean; message: string } | null;
   onForceReloadEmotes?: () => Promise<void> | void;
+  onOutgoingRaid?: (target: OutgoingRaidTarget) => void;
   onRegisterRemoteControls?: (controls: PlayerRemoteControls | null) => void;
 }
 
@@ -221,6 +224,7 @@ export function PlayerView({
   isReloadingEmotes = false,
   emoteReloadStatus = null,
   onForceReloadEmotes,
+  onOutgoingRaid,
   onRegisterRemoteControls,
 }: PlayerViewProps) {
   const isPip = mode === 'pip';
@@ -352,6 +356,49 @@ export function PlayerView({
     signedInUser,
     oauthSessionToken,
     canSendIrc,
+  });
+
+  const [raidNotice, setRaidNotice] = useState<{
+    fromName: string;
+    toName: string;
+    viewerCount: number | null;
+  } | null>(null);
+  const raidNoticeTimerRef = useRef<number | null>(null);
+  const channelDisplayNameRef = useRef(channel.displayName);
+  channelDisplayNameRef.current = channel.displayName;
+  const onOutgoingRaidRef = useRef(onOutgoingRaid);
+  onOutgoingRaidRef.current = onOutgoingRaid;
+
+  useEffect(() => {
+    return () => {
+      if (raidNoticeTimerRef.current !== null) {
+        window.clearTimeout(raidNoticeTimerRef.current);
+        raidNoticeTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleOutgoingRaidDetected = useCallback((target: OutgoingRaidTarget) => {
+    setRaidNotice({
+      fromName: channelDisplayNameRef.current || target.fromLogin,
+      toName: target.toDisplayName || target.toLogin,
+      viewerCount: target.viewerCount ?? null,
+    });
+    if (raidNoticeTimerRef.current !== null) {
+      window.clearTimeout(raidNoticeTimerRef.current);
+    }
+    raidNoticeTimerRef.current = window.setTimeout(() => {
+      setRaidNotice(null);
+      raidNoticeTimerRef.current = null;
+    }, 4500);
+    onOutgoingRaidRef.current?.(target);
+  }, []);
+
+  useOutgoingRaidDetector({
+    channelLogin: channel.login,
+    isVod: Boolean(vod?.id),
+    oauthSessionToken,
+    onOutgoingRaid: handleOutgoingRaidDetected,
   });
 
   const handleSyncToLiveEdge = useCallback(() => {
@@ -1302,6 +1349,34 @@ export function PlayerView({
           onBack={onBack}
           onResolutionDetected={setDetectedRes}
         />
+
+        {raidNotice && (
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="player-raid-notice"
+            className={`pointer-events-none absolute z-40 rounded-lg bg-[#11151E]/92 border border-[#7C5CFF]/60 backdrop-blur-md shadow-2xl text-white ${
+              isPip
+                ? 'top-11 left-2 right-2 px-2.5 py-1.5 text-[11px]'
+                : 'top-6 left-1/2 -translate-x-1/2 px-4 py-2 text-sm'
+            }`}
+            style={
+              !isPip && fullscreenDockedReserveRight
+                ? { left: `calc((100% - ${fullscreenDockedReserveRight}) / 2)` }
+                : undefined
+            }
+          >
+            <div className="flex items-center justify-center gap-2 min-w-0">
+              <span className="w-2 h-2 rounded-full bg-[#7C5CFF] shrink-0" aria-hidden="true" />
+              <span className="truncate font-medium">
+                {raidNotice.fromName} raided into <span className="font-semibold text-[#C4B5FD]">{raidNotice.toName}</span>
+                {!isPip && typeof raidNotice.viewerCount === 'number' && raidNotice.viewerCount > 0
+                  ? ` · ${formatViewerCount(raidNotice.viewerCount)} viewers`
+                  : ''}
+              </span>
+            </div>
+          </div>
+        )}
 
         {isPip && (
           <>

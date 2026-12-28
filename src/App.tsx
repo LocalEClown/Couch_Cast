@@ -18,6 +18,7 @@ import type {
 import { useGamepadNav, type GamepadAction } from './hooks/useGamepadNav';
 import { useSpatialNavigation } from './hooks/useSpatialNavigation';
 import { cycleTabOrder } from './utils/spatialNav';
+import type { OutgoingRaidTarget } from './utils/twitchRaid';
 import {
   isChannelFollowed,
   isLoginInList,
@@ -71,6 +72,13 @@ import {
   sanitizeSplashVersion,
   type UpdateSplashState,
 } from './utils/updateSplash';
+import {
+  buildResumeStreamChannel,
+  consumeUpdateResumeStream,
+  createUpdateResumeStream,
+  persistUpdateResumeStream,
+  type UpdateResumeStream,
+} from './utils/updateResumeStream';
 import type { PipPosition } from './utils/pipGeometry';
 
 import {
@@ -104,15 +112,29 @@ export default function App() {
     return false;
   });
 
+  const [initialUpdateSplash] = useState<UpdateSplashState | null>(() =>
+    consumeCompletedUpdateSplash()
+  );
+  const [initialUpdateResume] = useState<UpdateResumeStream | null>(() => {
+    if (!initialUpdateSplash) return null;
+    return consumeUpdateResumeStream();
+  });
+
   const [view, setView] = useState<Exclude<AppView, 'watch'>>('followed');
   const [directoryChannels, setDirectoryChannels] = useState<StreamChannel[]>(CURATED_CHANNELS);
-  const [playerChannel, setPlayerChannel] = useState<StreamChannel | null>(() =>
-    initialAutostart ? CURATED_CHANNELS[0] : null
+  const [playerChannel, setPlayerChannel] = useState<StreamChannel | null>(() => {
+    if (initialUpdateResume) {
+      return buildResumeStreamChannel(initialUpdateResume, createCustomChannel);
+    }
+    return initialAutostart ? CURATED_CHANNELS[0] : null;
+  });
+  const [playerVod, setPlayerVod] = useState<ChannelVod | null>(
+    () => initialUpdateResume?.vod ?? null
   );
-  const [playerVod, setPlayerVod] = useState<ChannelVod | null>(null);
-  const [playerMode, setPlayerMode] = useState<'fullscreen' | 'pip' | null>(() =>
-    initialAutostart ? 'fullscreen' : null
-  );
+  const [playerMode, setPlayerMode] = useState<'fullscreen' | 'pip' | null>(() => {
+    if (initialUpdateResume) return 'pip';
+    return initialAutostart ? 'fullscreen' : null;
+  });
   const [inspectedChannel, setInspectedChannel] = useState<StreamChannel | null>(null);
   const [unfollowTarget, setUnfollowTarget] = useState<StreamChannel | null>(null);
   const [playerMuted, setPlayerMuted] = useState<boolean>(Boolean(initialSnapshot.playerMuted));
@@ -194,9 +216,9 @@ export default function App() {
   const [isInstallingUpdate, setIsInstallingUpdate] = useState(false);
   const [isRestartingForUpdate, setIsRestartingForUpdate] = useState(false);
   const [updateActionError, setUpdateActionError] = useState<string | null>(null);
-  const [updateSplash, setUpdateSplash] = useState<UpdateSplashState | null>(() =>
-    consumeCompletedUpdateSplash()
-  );
+  const [updateSplash, setUpdateSplash] = useState<UpdateSplashState | null>(initialUpdateSplash);
+  const isPostUpdateBootRef = useRef(Boolean(initialUpdateSplash));
+  const resumedStreamFromUpdateRef = useRef(Boolean(initialUpdateResume));
   const silentUpdateAttemptedRef = useRef(false);
 
   // Pinned stream goes-live slide-in pill state (5s min + hold while selected)
@@ -220,6 +242,10 @@ export default function App() {
   );
   const activeWatchLoginRef = useRef<string | null>(null);
   activeWatchLoginRef.current = isFullscreenPlayer && playerChannel ? playerChannel.login : null;
+  const playerChannelRef = useRef<StreamChannel | null>(playerChannel);
+  playerChannelRef.current = playerChannel;
+  const playerVodRef = useRef<ChannelVod | null>(playerVod);
+  playerVodRef.current = playerVod;
 
   const refreshAuthSession = useCallback(async (explicitToken?: string | null) => {
     try {
@@ -590,6 +616,64 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [updateSplash?.phase]);
 
+  // After an update restart, reopen the previously playing stream in PiP (covering both
+  // same-origin reloads and Electron relaunches where the local port changed).
+  useEffect(() => {
+    if (!isPostUpdateBootRef.current) return undefined;
+    let cancelled = false;
+
+    const hydrateLiveChannel = async (login: string) => {
+      try {
+        const res = await fetch('/api/twitch/channels/status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ logins: [login] }),
+        });
+        if (!res.ok || cancelled) return;
+        const payload = (await res.json()) as { channels?: StreamChannel[] };
+        const hydrated = payload.channels?.find(
+          (ch) => normalizeLogin(ch.login) === login
+        );
+        if (!hydrated || cancelled) return;
+        setPlayerChannel((prev) =>
+          prev && normalizeLogin(prev.login) === login
+            ? { ...prev, ...hydrated, isLive: hydrated.isLive !== false }
+            : prev
+        );
+      } catch {
+        // non-fatal metadata hydration
+      }
+    };
+
+    if (initialUpdateResume && !initialUpdateResume.vod) {
+      void hydrateLiveChannel(initialUpdateResume.login);
+    }
+
+    void (async () => {
+      try {
+        const res = await fetch('/api/updates/resume-stream', { cache: 'no-store' });
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { resumeStream?: UpdateResumeStream | null };
+        const serverResume = data.resumeStream;
+        if (!serverResume || cancelled || resumedStreamFromUpdateRef.current) return;
+        resumedStreamFromUpdateRef.current = true;
+        if (playerChannelRef.current) return;
+        setPlayerChannel(buildResumeStreamChannel(serverResume, createCustomChannel));
+        setPlayerVod(serverResume.vod ?? null);
+        setPlayerMode('pip');
+        if (!serverResume.vod) {
+          void hydrateLiveChannel(serverResume.login);
+        }
+      } catch {
+        // non-fatal resume fetch
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [initialUpdateResume]);
+
   const applyStagedUpdateWithSplash = useCallback(
     async (fromVer: string, toVer: string) => {
       const fromVersion = sanitizeSplashVersion(fromVer);
@@ -602,11 +686,21 @@ export default function App() {
         toVersion,
       });
 
+      const resumeStream = createUpdateResumeStream(
+        playerChannelRef.current,
+        playerVodRef.current
+      );
+      persistUpdateResumeStream(resumeStream);
+
       // Let the overlay fade in cleanly before closing/restarting the app
       await new Promise((resolve) => window.setTimeout(resolve, 260));
 
       try {
-        const res = await fetch('/api/updates/restart', { method: 'POST' });
+        const res = await fetch('/api/updates/restart', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ resumeStream }),
+        });
         const data = (await res.json()) as { restarting?: boolean };
         if (!data.restarting) {
           persistCompletedUpdateSplash(fromVersion, toVersion);
@@ -614,6 +708,7 @@ export default function App() {
           return;
         }
         window.setTimeout(() => {
+          persistUpdateResumeStream(null);
           setIsRestartingForUpdate(false);
           setUpdateSplash(null);
           setUpdateActionError(
@@ -622,6 +717,7 @@ export default function App() {
         }, 15000);
       } catch (error: unknown) {
         logOperationError('updates.restart', error);
+        persistUpdateResumeStream(null);
         setIsRestartingForUpdate(false);
         setUpdateSplash(null);
         setUpdateActionError(
@@ -910,6 +1006,56 @@ export default function App() {
       setPlayerVod(null);
       setPlayerChannel(target);
       setPlayerMode('fullscreen');
+    },
+    [followedStatusMap, accountFollowedChannels, directoryChannels]
+  );
+
+  // Follow an outgoing raid inside the exact same player layout (keeps fullscreen vs PiP, chat mode, volume, and quality)
+  const handleFollowRaid = useCallback(
+    (target: OutgoingRaidTarget) => {
+      const cleanLogin = normalizeTwitchLogin(target.toLogin);
+      if (!cleanLogin) return;
+
+      const existing =
+        followedStatusMap[cleanLogin] ||
+        accountFollowedChannels.find((ch) => ch.login.toLowerCase() === cleanLogin) ||
+        directoryChannels.find((ch) => ch.login.toLowerCase() === cleanLogin) ||
+        CURATED_CHANNELS.find((ch) => ch.login.toLowerCase() === cleanLogin);
+
+      const immediateTarget: StreamChannel = existing
+        ? { ...existing, isLive: true }
+        : {
+            ...createCustomChannel(cleanLogin),
+            displayName: target.toDisplayName || cleanLogin,
+            isLive: true,
+          };
+
+      setPlayerVod(null);
+      setPlayerChannel(immediateTarget);
+
+      // Hydrate live title, game, viewer count, and avatar in the background
+      void (async () => {
+        try {
+          const res = await fetch('/api/twitch/channels/status', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ logins: [cleanLogin] }),
+          });
+          if (!res.ok) return;
+          const payload = (await res.json()) as { channels?: StreamChannel[] };
+          const hydrated = payload.channels?.find(
+            (ch) => normalizeLogin(ch.login) === cleanLogin
+          );
+          if (!hydrated) return;
+          setPlayerChannel((prev) =>
+            prev && normalizeLogin(prev.login) === cleanLogin
+              ? { ...prev, ...hydrated, isLive: hydrated.isLive !== false }
+              : prev
+          );
+        } catch {
+          // keep immediate target if metadata hydration fails
+        }
+      })();
     },
     [followedStatusMap, accountFollowedChannels, directoryChannels]
   );
@@ -2196,6 +2342,7 @@ export default function App() {
           isReloadingEmotes={isReloadingEmotes}
           emoteReloadStatus={emoteReloadStatus}
           onForceReloadEmotes={handleForceReloadEmotes}
+          onOutgoingRaid={handleFollowRaid}
           onRegisterRemoteControls={handleRegisterPlayerControls}
         />
       )}

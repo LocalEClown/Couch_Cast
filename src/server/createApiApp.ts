@@ -32,7 +32,12 @@ import {
   stripTwitchAdSlateSegments,
 } from '../utils/twitchHlsFilter.ts';
 import { createUpdateManager, UpdateManagerError } from './updateManager.ts';
-import { markUpdateHandoffReady } from './updateHandoff.ts';
+import {
+  consumeActiveUpdateResumeStream,
+  markUpdateHandoffReady,
+  writeUpdateResumeStream,
+} from './updateHandoff.ts';
+import { sanitizeUpdateResumeStream } from '../utils/updateResumeStream.ts';
 import {
   clearUserPreferences,
   loadUserPreferences,
@@ -1990,6 +1995,47 @@ async function fetchChannelActiveEvents(login: string): Promise<{
   return { poll, prediction, hypeTrain, pinnedMessage };
 }
 
+const broadcasterIdCache = new Map<string, { id: string; expiresAt: number }>();
+
+async function resolveTwitchBroadcasterId(login: string): Promise<string | null> {
+  const cleanLogin = String(login || '').trim().toLowerCase();
+  if (!CHANNEL_LOGIN_RE.test(cleanLogin)) return null;
+
+  const cached = broadcasterIdCache.get(cleanLogin);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.id;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch('https://gql.twitch.tv/gql', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Client-ID': TWITCH_PUBLIC_WEB_CLIENT_ID,
+        'Content-Type': 'application/json',
+        'User-Agent': 'CouchCast-Fedora-Flatpak/1.0',
+      },
+      body: JSON.stringify({
+        query: `query($login: String!) { user(login: $login) { id } }`,
+        variables: { login: cleanLogin },
+      }),
+    });
+    if (!res.ok) return null;
+    const payload = (await res.json()) as { data?: { user?: { id?: string } | null } };
+    const id = typeof payload.data?.user?.id === 'string' ? payload.data.user.id.trim() : '';
+    if (!/^\d+$/.test(id)) return null;
+    broadcasterIdCache.set(cleanLogin, { id, expiresAt: Date.now() + 6 * 60 * 60 * 1000 });
+    return id;
+  } catch (error: unknown) {
+    logOperationError('twitch.resolveBroadcasterId', error, { login: cleanLogin });
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchChannelStatusesByLogins(logins: string[]): Promise<unknown[]> {
   const cleanLogins = Array.from(
     new Set(
@@ -3053,6 +3099,116 @@ export function createApiApp(options: CreateApiAppOptions): express.Express {
     }
   });
 
+  app.get('/api/twitch/channel/:login/raid-config', async (req, res) => {
+    const login = String(req.params.login || '').trim().toLowerCase();
+    if (!CHANNEL_LOGIN_RE.test(login)) {
+      res.status(400).json({ error: 'Invalid Twitch channel login.' });
+      return;
+    }
+
+    try {
+      const channelId = await resolveTwitchBroadcasterId(login);
+      const session = getSessionFromRequest(req, {
+        allowDesktopFallback: true,
+        runtimeMode,
+      });
+      const eventSubReady = Boolean(session && getConfiguredServerClientId());
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        login,
+        channelId,
+        publicWebClientId: TWITCH_PUBLIC_WEB_CLIENT_ID,
+        eventSubReady,
+      });
+    } catch (error: unknown) {
+      logOperationError('api.twitch.raidConfig', error, { login });
+      res.status(500).json({
+        login,
+        channelId: null,
+        publicWebClientId: TWITCH_PUBLIC_WEB_CLIENT_ID,
+        eventSubReady: false,
+      });
+    }
+  });
+
+  app.post('/api/twitch/eventsub/raid', async (req, res) => {
+    try {
+      const login = String(req.body?.channelLogin || '').trim().toLowerCase();
+      const sessionId = String(req.body?.sessionId || '').trim();
+      if (!CHANNEL_LOGIN_RE.test(login)) {
+        res.status(400).json({ error: 'Invalid Twitch channel login.' });
+        return;
+      }
+      if (!/^[A-Za-z0-9_-]{8,160}$/.test(sessionId)) {
+        res.status(400).json({ error: 'Invalid EventSub WebSocket session ID.' });
+        return;
+      }
+
+      const clientId = getConfiguredServerClientId();
+      const session = getSessionFromRequest(req, {
+        allowDesktopFallback: true,
+        runtimeMode,
+      });
+      if (!clientId || !session) {
+        res.status(401).json({ error: 'Authenticated Twitch session required for EventSub.' });
+        return;
+      }
+
+      const fresh = await ensureFreshSessionToken(session);
+      if (!fresh) {
+        res.status(401).json({ error: 'Twitch session expired.' });
+        return;
+      }
+
+      const channelId = await resolveTwitchBroadcasterId(login);
+      if (!channelId) {
+        res.status(404).json({ error: `Unable to resolve channel ID for @${login}.` });
+        return;
+      }
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6000);
+      try {
+        const subRes = await fetch('https://api.twitch.tv/helix/eventsub/subscriptions', {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Client-Id': clientId,
+            Authorization: `Bearer ${session.accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            type: 'channel.raid',
+            version: '1',
+            condition: {
+              from_broadcaster_user_id: channelId,
+            },
+            transport: {
+              method: 'websocket',
+              session_id: sessionId,
+            },
+          }),
+        });
+
+        if (!subRes.ok) {
+          res.status(subRes.status).json({
+            ok: false,
+            error: `Twitch EventSub subscription rejected (HTTP ${subRes.status}).`,
+          });
+          return;
+        }
+
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ ok: true, channelId });
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch (error: unknown) {
+      logOperationError('api.twitch.eventsubRaid', error);
+      res.status(500).json({ ok: false, error: 'Unable to subscribe to outgoing raid events.' });
+    }
+  });
+
   app.get('/api/twitch/channel/:login/info', async (req, res) => {
     const login = String(req.params.login || '').trim().toLowerCase();
     if (!CHANNEL_LOGIN_RE.test(login)) {
@@ -3558,12 +3714,26 @@ export function createApiApp(options: CreateApiAppOptions): express.Express {
     }
   });
 
-  app.post('/api/updates/restart', (_req, res) => {
+  app.post('/api/updates/restart', (req, res) => {
     try {
+      const candidate = (req.body as { resumeStream?: unknown } | undefined)?.resumeStream;
+      const sanitizedResume = sanitizeUpdateResumeStream(candidate);
+      writeUpdateResumeStream(sanitizedResume);
       res.json(updateManager.requestRestart());
     } catch (error: unknown) {
       logOperationError('api.updates.restart', error);
       res.status(500).json({ error: 'Unable to restart CouchCast.' });
+    }
+  });
+
+  app.get('/api/updates/resume-stream', (_req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const resumeStream = consumeActiveUpdateResumeStream();
+      res.json({ resumeStream });
+    } catch (error: unknown) {
+      logOperationError('api.updates.resumeStream', error);
+      res.status(500).json({ error: 'Unable to read update resume stream.' });
     }
   });
 
