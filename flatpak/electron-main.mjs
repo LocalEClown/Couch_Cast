@@ -58,8 +58,10 @@ function extractWatchLoginFromArgv(argv) {
 
 let pendingWatchLogin = extractWatchLoginFromArgv(process.argv);
 
-const gotSingleInstanceLock = IS_CLEANUP_MODE ? true : app.requestSingleInstanceLock();
-if (!gotSingleInstanceLock) {
+const IS_UPDATE_RELAUNCH = process.argv.includes('--update-relaunch');
+let gotSingleInstanceLock = IS_CLEANUP_MODE ? true : app.requestSingleInstanceLock();
+const shouldAbortAsDuplicate = !gotSingleInstanceLock && !IS_UPDATE_RELAUNCH;
+if (shouldAbortAsDuplicate) {
   app.quit();
 }
 
@@ -160,12 +162,12 @@ function buildNativeSplashHtml(fromVer, toVer) {
 <title>Updating CouchCast</title>
 <style>
   *,*::before,*::after{box-sizing:border-box}
-  html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#0B0E14;color:#F1F5F9;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;user-select:none}
-  .wrap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#0B0E14}
-  .card{display:flex;flex-direction:column;align-items:center;text-align:center;padding:32px}
-  .spinner{width:40px;height:40px;border-radius:9999px;border:3px solid rgba(255,255,255,0.12);border-top-color:#7C5CFF;animation:spin 0.9s linear infinite}
-  h1{margin:20px 0 0;font-size:22px;font-weight:600;letter-spacing:-0.01em;color:#fff}
-  p{margin:6px 0 0;font-size:14px;color:#94A3B8}
+  html,body{margin:0;padding:0;width:100vw;height:100vh;overflow:hidden;background:#0B0E14;color:#F1F5F9;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;user-select:none}
+  .wrap{position:fixed;inset:0;width:100vw;height:100vh;display:flex;align-items:center;justify-content:center;background:#0B0E14;padding:32px}
+  .card{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;width:100%;max-width:480px;margin:0 auto}
+  .spinner{width:40px;height:40px;flex-shrink:0;border-radius:9999px;border:3px solid rgba(255,255,255,0.12);border-top-color:#7C5CFF;animation:spin 0.9s linear infinite}
+  h1{margin:20px 0 0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:22px;line-height:28px;font-weight:600;letter-spacing:-0.01em;color:#FFFFFF;text-align:center;white-space:nowrap}
+  p{margin:6px 0 0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:14px;line-height:20px;font-weight:400;letter-spacing:0;color:#94A3B8;text-align:center;white-space:nowrap}
   @keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
 </style>
 </head>
@@ -423,7 +425,7 @@ function buildCleanAppImageRelaunchArgs() {
   const builtinDir = path.resolve(__dirname);
   return process.argv.slice(1).filter((arg) => {
     if (!arg) return false;
-    if (arg === '--reset-data' || arg === '--uninstall-cleanup') return false;
+    if (arg === '--reset-data' || arg === '--uninstall-cleanup' || arg === '--update-relaunch') return false;
     if (arg.startsWith('--watch=') || arg.startsWith('--channel=') || /^couchcast:\/\//i.test(arg)) return false;
     if (arg.startsWith('/tmp/.mount_')) return false;
     if (arg === builtinDir || arg.startsWith(builtinDir + path.sep)) return false;
@@ -480,6 +482,8 @@ async function openNativeSplashWindow(fromVersion, toVersion) {
     const splashWin = new BrowserWindow({
       ...(bounds ? { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height } : {}),
       fullscreen: isFullscreen,
+      center: true,
+      useContentSize: true,
       frame: false,
       transparent: false,
       alwaysOnTop: true,
@@ -497,20 +501,12 @@ async function openNativeSplashWindow(fromVersion, toVersion) {
     });
     splashWin.setAlwaysOnTop(true, 'screen-saver');
 
-    const readyPromise = new Promise((resolve) => {
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        resolve();
-      };
-      splashWin.once('ready-to-show', done);
-      setTimeout(done, 250);
-    });
-
     const html = buildNativeSplashHtml(fromVersion, toVersion);
-    void splashWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
-    await readyPromise;
+    const loadPromise = splashWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    await Promise.race([
+      loadPromise.catch(() => undefined),
+      new Promise((resolve) => setTimeout(resolve, 600)),
+    ]);
 
     if (!splashWin.isDestroyed()) {
       splashWin.setAlwaysOnTop(true, 'screen-saver');
@@ -546,8 +542,17 @@ async function fallbackRelaunchProcess(opts = {}) {
     // ignore close errors
   }
 
-  const cleanArgs = buildCleanAppImageRelaunchArgs();
+  const relaunchArgs = [...buildCleanAppImageRelaunchArgs(), '--update-relaunch'];
   const rawAppImage = (process.env.APPIMAGE || '').trim();
+
+  // Release the single-instance lock BEFORE spawning the new process so it can boot
+  // and render its splash cleanly while this window keeps the old splash on top.
+  try {
+    app.releaseSingleInstanceLock();
+  } catch {
+    // ignore if unavailable
+  }
+
   let spawned = false;
   if (rawAppImage) {
     try {
@@ -557,10 +562,18 @@ async function fallbackRelaunchProcess(opts = {}) {
         delete cleanEnv.APPDIR;
         delete cleanEnv.ARGV0;
         delete cleanEnv.OWD;
-        const child = spawn(appImagePath, cleanArgs, {
+        const child = spawn(appImagePath, relaunchArgs, {
           detached: true,
           stdio: 'ignore',
           env: cleanEnv,
+        });
+        child.once('error', (err) => {
+          logElectronError('updates.spawnAppImageFallbackError', err);
+          try {
+            app.relaunch({ args: relaunchArgs });
+          } catch {
+            // ignore fallback error
+          }
         });
         child.unref();
         spawned = true;
@@ -571,11 +584,11 @@ async function fallbackRelaunchProcess(opts = {}) {
   }
 
   if (!spawned) {
-    app.relaunch({ args: cleanArgs });
+    app.relaunch({ args: relaunchArgs });
   }
 
   const startedAt = Date.now();
-  const maxWaitMs = 12_000;
+  const maxWaitMs = 20_000;
   const pollTimer = setInterval(() => {
     const handoff = readSplashHandoff();
     const timedOut = Date.now() - startedAt >= maxWaitMs;
@@ -696,8 +709,8 @@ async function applyUpdateInPlaceOrRelaunch() {
     await mainWindowRef.loadURL(handoffUrl.toString());
     markBootHealthy(nextPayload.activeOverrideVersion);
 
-    // Wait briefly so React paints the completed splash overlay before lifting the native splash cover
-    await new Promise((resolve) => setTimeout(resolve, 220));
+    // Wait briefly so React paints the solid completed splash overlay before lifting the native splash cover
+    await new Promise((resolve) => setTimeout(resolve, 320));
     if (splashWin && !splashWin.isDestroyed()) {
       splashWin.close();
       splashWin = null;
@@ -788,6 +801,21 @@ app
   .whenReady()
   .then(async () => {
     try {
+      if (shouldAbortAsDuplicate) {
+        return;
+      }
+      if (!gotSingleInstanceLock && IS_UPDATE_RELAUNCH) {
+        const deadline = Date.now() + 15_000;
+        while (!gotSingleInstanceLock && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          gotSingleInstanceLock = app.requestSingleInstanceLock();
+        }
+        if (!gotSingleInstanceLock) {
+          logElectronError('app.updateRelaunchLockTimeout', new Error('Timed out waiting for single-instance lock'));
+          app.quit();
+          return;
+        }
+      }
       if (IS_CLEANUP_MODE) {
         await session.defaultSession.clearStorageData().catch(() => undefined);
         await session.defaultSession.clearCache().catch(() => undefined);

@@ -161,12 +161,12 @@ export function buildNativeUpdateSplashHtml(opts: {
 <title>Updating CouchCast</title>
 <style>
   *,*::before,*::after{box-sizing:border-box}
-  html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#0B0E14;color:#F1F5F9;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;user-select:none}
-  .wrap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#0B0E14}
-  .card{display:flex;flex-direction:column;align-items:center;text-align:center;padding:32px}
-  .spinner{width:40px;height:40px;border-radius:9999px;border:3px solid rgba(255,255,255,0.12);border-top-color:#7C5CFF;animation:spin 0.9s linear infinite}
-  h1{margin:20px 0 0;font-size:22px;font-weight:600;letter-spacing:-0.01em;color:#fff}
-  p{margin:6px 0 0;font-size:14px;color:#94A3B8}
+  html,body{margin:0;padding:0;width:100vw;height:100vh;overflow:hidden;background:#0B0E14;color:#F1F5F9;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;user-select:none}
+  .wrap{position:fixed;inset:0;width:100vw;height:100vh;display:flex;align-items:center;justify-content:center;background:#0B0E14;padding:32px}
+  .card{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;width:100%;max-width:480px;margin:0 auto}
+  .spinner{width:40px;height:40px;flex-shrink:0;border-radius:9999px;border:3px solid rgba(255,255,255,0.12);border-top-color:#7C5CFF;animation:spin 0.9s linear infinite}
+  h1{margin:20px 0 0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:22px;line-height:28px;font-weight:600;letter-spacing:-0.01em;color:#FFFFFF;text-align:center;white-space:nowrap}
+  p{margin:6px 0 0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:14px;line-height:20px;font-weight:400;letter-spacing:0;color:#94A3B8;text-align:center;white-space:nowrap}
   @keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
 </style>
 </head>
@@ -198,8 +198,8 @@ export function injectUpdateSplashHtml(
     toVersion,
   });
 
-  const headScript = `<style id="cc-boot-splash-style">@keyframes cc-boot-spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}</style><script>window.__COUCHCAST_UPDATE_SPLASH__=${scriptPayload};</script>`;
-  const bootOverlay = `<div id="cc-boot-splash" style="position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:#0B0E14;color:#F1F5F9;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;user-select:none"><div style="display:flex;flex-direction:column;align-items:center;text-align:center;padding:32px"><div style="width:40px;height:40px;border-radius:9999px;border:3px solid rgba(255,255,255,0.12);border-top-color:#7C5CFF;animation:cc-boot-spin 0.9s linear infinite"></div><div style="margin-top:20px;font-size:22px;font-weight:600;letter-spacing:-0.01em;color:#fff">Updating CouchCast</div><div style="margin-top:6px;font-size:14px;color:#94A3B8">Restarting to v${toVersion}…</div></div></div>`;
+  const headScript = `<style id="cc-boot-splash-style">@keyframes cc-boot-spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}#cc-boot-splash,#cc-boot-splash *{box-sizing:border-box}#cc-boot-splash{position:fixed;inset:0;width:100vw;height:100vh;z-index:99999;display:flex;align-items:center;justify-content:center;background:#0B0E14;color:#F1F5F9;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;user-select:none;padding:32px;overflow:hidden}</style><script>window.__COUCHCAST_UPDATE_SPLASH__=${scriptPayload};</script>`;
+  const bootOverlay = `<div id="cc-boot-splash"><div style="display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;width:100%;max-width:480px;margin:0 auto"><div style="width:40px;height:40px;flex-shrink:0;border-radius:9999px;border:3px solid rgba(255,255,255,0.12);border-top-color:#7C5CFF;animation:cc-boot-spin 0.9s linear infinite"></div><div style="margin:20px 0 0;font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;font-size:22px;line-height:28px;font-weight:600;letter-spacing:-0.01em;color:#FFFFFF;text-align:center;white-space:nowrap">Updating CouchCast</div><div style="margin:6px 0 0;font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:20px;font-weight:400;letter-spacing:0;color:#94A3B8;text-align:center;white-space:nowrap">Restarting to v${toVersion}…</div></div></div>`;
 
   let out = html;
   if (out.includes('</head>')) {

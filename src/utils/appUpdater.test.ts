@@ -254,6 +254,7 @@ describe('appUpdater pure-Node USTAR extractor & rollback transitions', () => {
         '/tmp/.mount_CouchCAb1234/usr/lib/couchcast/resources/app',
         '--reset-data',
         '--uninstall-cleanup',
+        '--update-relaunch',
         '--start-fullscreen',
       ],
       {

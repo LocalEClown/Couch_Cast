@@ -535,7 +535,9 @@ export function sanitizeAppImageRelaunchArgs(
 
   return argv.slice(1).filter((arg) => {
     if (!arg) return false;
-    if (arg === '--reset-data' || arg === '--uninstall-cleanup') return false;
+    if (arg === '--reset-data' || arg === '--uninstall-cleanup' || arg === '--update-relaunch') {
+      return false;
+    }
     if (arg.startsWith('/tmp/.mount_')) return false;
     if (builtinDir && (arg === builtinDir || arg.startsWith(builtinDir + path.sep))) {
       return false;

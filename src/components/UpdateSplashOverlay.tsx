@@ -15,11 +15,13 @@ export function UpdateSplashOverlay({ state }: UpdateSplashOverlayProps) {
     }
     const timer = window.setTimeout(() => {
       setFadingOut(true);
-    }, 220);
+    }, 350);
     return () => window.clearTimeout(timer);
   }, [state]);
 
   if (!state) return null;
+
+  const isComplete = state.phase === 'complete';
 
   return (
     <div
@@ -29,19 +31,23 @@ export function UpdateSplashOverlay({ state }: UpdateSplashOverlayProps) {
       aria-label="Updating CouchCast"
       data-testid="update-splash-overlay"
       data-phase={state.phase}
-      className={`fixed inset-0 z-[100] flex items-center justify-center bg-[#0B0E14] text-[#F1F5F9] overflow-hidden select-none transition-opacity duration-250 ease-out ${
-        fadingOut ? 'opacity-0 pointer-events-none' : 'opacity-100 cc-splash-fade-in'
+      className={`cc-splash-root fixed inset-0 z-[100] flex items-center justify-center bg-[#0B0E14] text-[#F1F5F9] p-8 overflow-hidden select-none transition-opacity duration-300 ease-out ${
+        fadingOut
+          ? 'opacity-0 pointer-events-none'
+          : isComplete
+            ? 'opacity-100'
+            : 'opacity-100 cc-splash-fade-in'
       }`}
     >
-      <div className="flex flex-col items-center text-center p-8">
+      <div className="cc-splash-card flex flex-col items-center justify-center text-center">
         <div
           aria-hidden="true"
-          className="w-10 h-10 rounded-full border-[3px] border-white/12 border-t-[#7C5CFF] cc-splash-spin"
+          className="w-10 h-10 shrink-0 rounded-full border-[3px] border-white/12 border-t-[#7C5CFF] cc-splash-spin"
         />
-        <h1 className="mt-5 text-[22px] font-semibold tracking-tight text-white">
+        <h1 className="cc-splash-title mt-5 text-white">
           Updating CouchCast
         </h1>
-        <p data-testid="update-splash-versions" className="mt-1.5 text-sm text-slate-400">
+        <p data-testid="update-splash-versions" className="cc-splash-subtitle mt-1.5 text-[#94A3B8]">
           Restarting to v{state.toVersion}…
         </p>
       </div>

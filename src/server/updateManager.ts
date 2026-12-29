@@ -930,7 +930,11 @@ export function createUpdateManager(options: UpdateManagerOptions) {
   };
 
   type ElectronModuleLike = {
-    app?: { exit?: (code?: number) => void };
+    app?: {
+      exit?: (code?: number) => void;
+      releaseSingleInstanceLock?: () => void;
+      relaunch?: (opts?: { args?: string[] }) => void;
+    };
     BrowserWindow?: {
       new (opts: Record<string, unknown>): ElectronWindowLike;
       getAllWindows?: () => ElectronWindowLike[];
@@ -968,6 +972,8 @@ export function createUpdateManager(options: UpdateManagerOptions) {
       const splashWin = new BrowserWindowCtor({
         ...(bounds ? { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height } : {}),
         fullscreen: true,
+        center: true,
+        useContentSize: true,
         frame: false,
         transparent: false,
         alwaysOnTop: true,
@@ -990,19 +996,14 @@ export function createUpdateManager(options: UpdateManagerOptions) {
         toVersion,
         phase: 'applying',
       });
-      const readyPromise = new Promise<void>((resolve) => {
-        let settled = false;
-        const done = () => {
-          if (settled) return;
-          settled = true;
-          resolve();
-        };
-        splashWin.once?.('ready-to-show', done);
-        setTimeout(done, 240);
-      });
-
-      void splashWin.loadURL?.(`data:text/html;charset=utf-8,${encodeURIComponent(splashHtml)}`);
-      await readyPromise;
+      const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(splashHtml)}`;
+      const loadPromise = splashWin.loadURL?.(dataUrl) ?? Promise.resolve();
+      await Promise.race([
+        loadPromise.catch(() => undefined),
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, 600);
+        }),
+      ]);
       if (!splashWin.isDestroyed?.()) {
         splashWin.setAlwaysOnTop?.(true, 'screen-saver');
         if (typeof splashWin.showInactive === 'function') {
@@ -1049,20 +1050,40 @@ export function createUpdateManager(options: UpdateManagerOptions) {
       const cleanArgs = sanitizeAppImageRelaunchArgs(process.argv, {
         appDir: process.env.APPDIR || null,
       });
-      const child = spawn(appImagePath, cleanArgs, {
+      const relaunchArgs = [...cleanArgs, '--update-relaunch'];
+
+      // Release Electron's single-instance lock BEFORE spawning the new AppImage so
+      // even older installed AppImage binaries can acquire it immediately without quitting.
+      try {
+        electronMod?.app?.releaseSingleInstanceLock?.();
+      } catch {
+        // ignore if unavailable on older runtimes
+      }
+
+      let spawnFailed = false;
+      const child = spawn(appImagePath, relaunchArgs, {
         detached: true,
         stdio: 'ignore',
         env: buildCleanAppImageSpawnEnv(process.env),
+      });
+      child.once('error', (err) => {
+        spawnFailed = true;
+        logOperationError('updates.relaunchAppImageSpawnError', err);
+        try {
+          electronMod?.app?.relaunch?.({ args: relaunchArgs });
+        } catch {
+          // ignore fallback relaunch error
+        }
       });
       child.unref();
 
       // Keep the splash screen visibly on top until the newly launched AppImage renders its splash
       const startedAt = Date.now();
-      const maxWaitMs = 12_000;
+      const maxWaitMs = 20_000;
       const pollTimer = setInterval(() => {
         const handoff = readActiveUpdateHandoff();
         const timedOut = Date.now() - startedAt >= maxWaitMs;
-        if ((handoff && handoff.ready) || timedOut) {
+        if ((handoff && handoff.ready) || timedOut || spawnFailed) {
           clearInterval(pollTimer);
           setTimeout(
             () => {

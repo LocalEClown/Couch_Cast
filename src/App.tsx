@@ -612,7 +612,7 @@ export default function App() {
     if (updateSplash?.phase !== 'complete') return undefined;
     const timer = window.setTimeout(() => {
       setUpdateSplash((curr) => (curr?.phase === 'complete' ? null : curr));
-    }, 520);
+    }, 700);
     return () => window.clearTimeout(timer);
   }, [updateSplash?.phase]);
 
