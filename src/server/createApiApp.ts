@@ -31,6 +31,7 @@ import {
   optimizeTwitchLowLatencyPlaylist,
   stripTwitchAdSlateSegments,
 } from '../utils/twitchHlsFilter.ts';
+import { resolveStreamUptimeLabel } from '../utils/streamUptime.ts';
 import { createUpdateManager, UpdateManagerError } from './updateManager.ts';
 import {
   consumeActiveUpdateResumeStream,
@@ -1227,7 +1228,7 @@ async function fetchLiveTwitchDirectory(): Promise<unknown[]> {
         },
         body: JSON.stringify({
           query:
-            'query { streams(first: 9, options: { sort: VIEWER_COUNT }) { edges { node { id title viewersCount broadcaster { login displayName profileImageURL(width: 70) } game { name } previewImageURL(width: 1280, height: 720) } } } }',
+            'query { streams(first: 9, options: { sort: VIEWER_COUNT }) { edges { node { id title viewersCount createdAt broadcaster { login displayName profileImageURL(width: 70) } game { name } previewImageURL(width: 1280, height: 720) } } } }',
         }),
       }),
       fetchChannelStatusesByLogins([...FEATURED_SUGGESTED_LOGINS]).catch(() => []),
@@ -1260,6 +1261,7 @@ async function fetchLiveTwitchDirectory(): Promise<unknown[]> {
               id?: string;
               title?: string;
               viewersCount?: number;
+              createdAt?: string;
               broadcaster?: { login?: string; displayName?: string; profileImageURL?: string };
               game?: { name?: string };
               previewImageURL?: string;
@@ -1296,7 +1298,10 @@ async function fetchLiveTwitchDirectory(): Promise<unknown[]> {
           bitrateKbps: 8000,
           thumbnail: safeThumb,
           ...(avatarUrl ? { avatarUrl } : {}),
-          uptime: 'LIVE',
+          ...(typeof node?.createdAt === 'string' && node.createdAt
+            ? { startedAt: node.createdAt }
+            : {}),
+          uptime: resolveStreamUptimeLabel({ startedAt: node?.createdAt }) || 'LIVE',
           accentColor: '#7C5CFF',
           isFeatured: idx === 0,
           isLive: true,
@@ -2050,7 +2055,7 @@ async function fetchChannelStatusesByLogins(logins: string[]): Promise<unknown[]
   const fields = cleanLogins
     .map(
       (login, idx) =>
-        `u${idx}: user(login: "${login}") { id login displayName profileImageURL(width: 70) stream { id title viewersCount game { name } previewImageURL(width: 1280, height: 720) } }`
+        `u${idx}: user(login: "${login}") { id login displayName profileImageURL(width: 70) stream { id title viewersCount createdAt game { name } previewImageURL(width: 1280, height: 720) } }`
     )
     .join('\n');
 
@@ -2086,6 +2091,7 @@ async function fetchChannelStatusesByLogins(logins: string[]): Promise<unknown[]
             id?: string;
             title?: string;
             viewersCount?: number;
+            createdAt?: string;
             game?: { name?: string };
             previewImageURL?: string;
           } | null;
@@ -2121,7 +2127,10 @@ async function fetchChannelStatusesByLogins(logins: string[]): Promise<unknown[]
         bitrateKbps: 8000,
         thumbnail: safeThumb,
         ...(avatarUrl ? { avatarUrl } : {}),
-        uptime: isLive ? 'LIVE' : 'OFFLINE',
+        ...(isLive && typeof stream?.createdAt === 'string' && stream.createdAt
+          ? { startedAt: stream.createdAt }
+          : {}),
+        uptime: isLive ? resolveStreamUptimeLabel({ startedAt: stream?.createdAt }) || 'LIVE' : 'OFFLINE',
         accentColor: '#7C5CFF',
         isLive,
         bttvCount: 78,
@@ -2173,6 +2182,7 @@ async function fetchHelixFollowedStreams(session: OAuthSessionRecord): Promise<u
         title?: string;
         game_name?: string;
         viewer_count?: number;
+        started_at?: string;
         thumbnail_url?: string;
       }>;
     };
@@ -2237,7 +2247,10 @@ async function fetchHelixFollowedStreams(session: OAuthSessionRecord): Promise<u
         bitrateKbps: 8000,
         thumbnail: safeThumb,
         ...(avatarUrl ? { avatarUrl } : {}),
-        uptime: 'LIVE',
+        ...(typeof item.started_at === 'string' && item.started_at
+          ? { startedAt: item.started_at }
+          : {}),
+        uptime: resolveStreamUptimeLabel({ startedAt: item.started_at }) || 'LIVE',
         accentColor: '#7C5CFF',
         isLive: true,
         isAccountFollow: true,

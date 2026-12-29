@@ -63,6 +63,7 @@ import {
 } from '../utils/localAccountStorage';
 import type { GamepadBindingsConfig } from '../utils/gamepadBindings';
 import { formatViewerCount } from '../utils/bttvParser';
+import { resolveStreamUptimeLabel } from '../utils/streamUptime';
 import { logOperationError } from '../utils/errorLogger';
 import type { OutgoingRaidTarget } from '../utils/twitchRaid';
 import { useOutgoingRaidDetector } from '../hooks/useOutgoingRaidDetector';
@@ -236,6 +237,7 @@ export function PlayerView({
   const backBtnRef = useRef<HTMLButtonElement>(null);
   const channelsTabBtnRef = useRef<HTMLButtonElement>(null);
   const followBtnRef = useRef<HTMLButtonElement>(null);
+  const avatarBtnRef = useRef<HTMLButtonElement>(null);
   const volumeBtnRef = useRef<HTMLButtonElement>(null);
   const chatModeBtnRef = useRef<HTMLButtonElement>(null);
   const overlayBtnRef = useRef<HTMLButtonElement>(null);
@@ -320,6 +322,68 @@ export function PlayerView({
   const [detectedRes, setDetectedRes] = useState<string | null>(null);
   const [liveSyncNonce, setLiveSyncNonce] = useState(0);
   const [isSyncingLive, setIsSyncingLive] = useState(false);
+  const [uptimeNowMs, setUptimeNowMs] = useState(() => Date.now());
+  const [liveStreamMeta, setLiveStreamMeta] = useState<{
+    login: string;
+    startedAt?: string;
+    avatarUrl?: string;
+    uptime?: string;
+  } | null>(null);
+  const [avatarLoadFailed, setAvatarLoadFailed] = useState(false);
+
+  const normalizedChannelLogin = channel.login.trim().toLowerCase();
+  const matchingLiveMeta =
+    liveStreamMeta && liveStreamMeta.login === normalizedChannelLogin ? liveStreamMeta : null;
+  const effectiveAvatarUrl = channel.avatarUrl || matchingLiveMeta?.avatarUrl;
+  const effectiveStartedAt = channel.startedAt || matchingLiveMeta?.startedAt;
+  const effectiveUptimeRaw = channel.uptime || matchingLiveMeta?.uptime;
+
+  useEffect(() => {
+    setAvatarLoadFailed(false);
+  }, [effectiveAvatarUrl, normalizedChannelLogin]);
+
+  // Fetch stream start time / avatar when opening a live channel that lacks them
+  useEffect(() => {
+    if (Boolean(vod?.id) || !normalizedChannelLogin) return undefined;
+    if (channel.startedAt && channel.avatarUrl) return undefined;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch('/api/twitch/channels/status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ logins: [normalizedChannelLogin] }),
+        });
+        if (!res.ok || cancelled) return;
+        const payload = (await res.json()) as { channels?: StreamChannel[] };
+        const hydrated = payload.channels?.find(
+          (ch) => ch.login.trim().toLowerCase() === normalizedChannelLogin
+        );
+        if (!hydrated || cancelled) return;
+        setLiveStreamMeta({
+          login: normalizedChannelLogin,
+          ...(hydrated.startedAt ? { startedAt: hydrated.startedAt } : {}),
+          ...(hydrated.avatarUrl ? { avatarUrl: hydrated.avatarUrl } : {}),
+          ...(hydrated.uptime ? { uptime: hydrated.uptime } : {}),
+        });
+      } catch {
+        // non-fatal metadata hydration
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [normalizedChannelLogin, vod?.id, channel.startedAt, channel.avatarUrl]);
+
+  // Tick live uptime clock every second while fullscreen OSD is visible
+  useEffect(() => {
+    if (isPip || Boolean(vod?.id) || !showOsd) return undefined;
+    setUptimeNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      setUptimeNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isPip, vod?.id, showOsd, normalizedChannelLogin, effectiveStartedAt]);
 
   const hasOpenMenu =
     showChannelsSidebar ||
@@ -870,11 +934,14 @@ export function PlayerView({
                           ? 'channels-tab'
                           : activeEl === followBtnRef.current
                             ? 'follow'
-                            : null;
+                            : activeEl === avatarBtnRef.current
+                              ? 'channel-card'
+                              : null;
 
         const hasFloatingPill = Boolean(
           document.querySelector('[data-testid="pinned-live-pill"]')
         );
+        const hasChannelCardBtn = Boolean(avatarBtnRef.current);
 
         const intent = resolvePlayerNavIntent(direction, {
           osdVisible: curState.showOsd,
@@ -887,6 +954,7 @@ export function PlayerView({
           focusedArea,
           focusedControl,
           hasFloatingPill,
+          hasChannelCardBtn,
         });
 
         if (intent.kind === 'wake-osd') {
@@ -956,6 +1024,8 @@ export function PlayerView({
               return focusControlEl(channelsTabBtnRef.current);
             case 'follow':
               return focusControlEl(followBtnRef.current);
+            case 'channel-card':
+              return focusControlEl(avatarBtnRef.current);
             case 'play':
               return focusControlEl(playBtnRef.current);
             case 'live':
@@ -1604,7 +1674,7 @@ export function PlayerView({
               </div>
 
               <div className="min-w-0">
-                <div className="flex items-center gap-2.5 text-xs font-mono tabular-nums text-slate-300">
+                <div className="flex items-center flex-wrap gap-x-2.5 gap-y-0.5 text-xs font-mono tabular-nums text-slate-300">
                   <span
                     className={`font-semibold ${
                       activeVod ? 'text-[#A78BFA]' : 'text-rose-400'
@@ -1612,6 +1682,27 @@ export function PlayerView({
                   >
                     {activeVod ? 'VOD' : 'LIVE'}
                   </span>
+                  {(() => {
+                    const uptimeLabel = !activeVod
+                      ? resolveStreamUptimeLabel(
+                          { startedAt: effectiveStartedAt, uptime: effectiveUptimeRaw },
+                          uptimeNowMs
+                        )
+                      : null;
+                    if (!uptimeLabel) return null;
+                    return (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span
+                          data-testid="player-stream-uptime"
+                          title="Stream uptime"
+                          className="text-slate-200"
+                        >
+                          {uptimeLabel}
+                        </span>
+                      </>
+                    );
+                  })()}
                   <span aria-hidden="true">·</span>
                   <span>{activeVod ? activeVod.gameName || channel.category : channel.category}</span>
                   {!activeVod && channel.viewers > 0 && (
@@ -1638,40 +1729,82 @@ export function PlayerView({
               </div>
             </div>
 
-            <button
-              ref={followBtnRef}
-              type="button"
-              data-testid="player-follow-btn"
-              data-followed={isFollowed ? 'true' : 'false'}
-              onClick={() => {
-                if (isFollowed) {
-                  if (onRequestUnfollow) {
-                    onRequestUnfollow(channel);
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                ref={followBtnRef}
+                type="button"
+                data-testid="player-follow-btn"
+                data-followed={isFollowed ? 'true' : 'false'}
+                onClick={() => {
+                  if (isFollowed) {
+                    if (onRequestUnfollow) {
+                      onRequestUnfollow(channel);
+                    } else {
+                      onToggleFollow(channel);
+                    }
                   } else {
                     onToggleFollow(channel);
                   }
-                } else {
-                  onToggleFollow(channel);
-                }
-              }}
-              aria-label={isFollowed ? `Following ${channel.displayName} (click to unfollow)` : `Follow ${channel.displayName}`}
-              title={isFollowed ? `Following ${channel.displayName}` : `Follow ${channel.displayName}`}
-              className={`tv-focusable inline-flex items-center justify-center rounded-lg border shrink-0 ${
-                isFollowed
-                  ? 'w-11 h-11 bg-[#7C5CFF]/18 hover:bg-[#7C5CFF]/28 border-[#7C5CFF]/65 text-[#7C5CFF]'
-                  : 'gap-2 px-4 py-2.5 bg-black/70 hover:bg-black/90 border-white/15 text-sm font-medium text-white whitespace-nowrap'
-              }`}
-            >
-              <Heart
-                className={
+                }}
+                aria-label={isFollowed ? `Following ${channel.displayName} (click to unfollow)` : `Follow ${channel.displayName}`}
+                title={isFollowed ? `Following ${channel.displayName}` : `Follow ${channel.displayName}`}
+                className={`tv-focusable inline-flex items-center justify-center rounded-lg border shrink-0 ${
                   isFollowed
-                    ? 'w-5 h-5 fill-[#7C5CFF] text-[#7C5CFF]'
-                    : 'w-4 h-4 fill-none text-white'
-                }
-                aria-hidden="true"
-              />
-              {!isFollowed && <span>Follow</span>}
-            </button>
+                    ? 'w-11 h-11 bg-[#7C5CFF]/18 hover:bg-[#7C5CFF]/28 border-[#7C5CFF]/65 text-[#7C5CFF]'
+                    : 'gap-2 px-4 py-2.5 bg-black/70 hover:bg-black/90 border-white/15 text-sm font-medium text-white whitespace-nowrap'
+                }`}
+              >
+                <Heart
+                  className={
+                    isFollowed
+                      ? 'w-5 h-5 fill-[#7C5CFF] text-[#7C5CFF]'
+                      : 'w-4 h-4 fill-none text-white'
+                  }
+                  aria-hidden="true"
+                />
+                {!isFollowed && <span>Follow</span>}
+              </button>
+
+              {onInspectChannel && (
+                <button
+                  ref={avatarBtnRef}
+                  type="button"
+                  data-testid="player-channel-card-btn"
+                  onClick={() =>
+                    onInspectChannel({
+                      ...channel,
+                      ...(effectiveAvatarUrl && !channel.avatarUrl
+                        ? { avatarUrl: effectiveAvatarUrl }
+                        : {}),
+                      ...(effectiveStartedAt && !channel.startedAt
+                        ? { startedAt: effectiveStartedAt }
+                        : {}),
+                    })
+                  }
+                  aria-label={`Open ${channel.displayName} channel card`}
+                  title={`${channel.displayName} channel info`}
+                  className="tv-focusable inline-flex items-center justify-center w-11 h-11 rounded-full border border-white/20 bg-black/70 hover:bg-black/90 hover:border-[#7C5CFF]/80 overflow-hidden shrink-0 transition-colors"
+                >
+                  {effectiveAvatarUrl && !avatarLoadFailed ? (
+                    <img
+                      src={effectiveAvatarUrl}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      onError={() => setAvatarLoadFailed(true)}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <span
+                      className="w-full h-full flex items-center justify-center text-sm font-bold text-white"
+                      style={{ backgroundColor: channel.accentColor || '#7C5CFF' }}
+                      aria-hidden="true"
+                    >
+                      {channel.displayName.slice(0, 1).toUpperCase()}
+                    </span>
+                  )}
+                </button>
+              )}
+            </div>
           </div>
         )}
 

@@ -748,5 +748,82 @@ describe('resolvePlayerVerticalShortcut & resolvePlayerNavIntent', () => {
       }),
       { kind: 'stay' }
     );
+
+    assert.deepEqual(
+      resolvePlayerNavIntent('ArrowRight', {
+        osdVisible: true,
+        hasOpenModal: false,
+        hasOpenMenu: false,
+        chatMode: 'overlay',
+        chatLayoutEditing: false,
+        isScrollPaused: false,
+        hasTopChatBanner: true,
+        hasChannelCardBtn: true,
+        focusedArea: 'osd-top',
+        focusedControl: 'follow',
+      }),
+      { kind: 'focus-target', target: 'channel-card' }
+    );
+
+    assert.deepEqual(
+      resolvePlayerNavIntent('ArrowLeft', {
+        osdVisible: true,
+        hasOpenModal: false,
+        hasOpenMenu: false,
+        chatMode: 'overlay',
+        chatLayoutEditing: false,
+        isScrollPaused: false,
+        hasChannelCardBtn: true,
+        focusedArea: 'osd-top',
+        focusedControl: 'channel-card',
+      }),
+      { kind: 'focus-target', target: 'follow' }
+    );
+
+    assert.deepEqual(
+      resolvePlayerNavIntent('ArrowRight', {
+        osdVisible: true,
+        hasOpenModal: false,
+        hasOpenMenu: false,
+        chatMode: 'overlay',
+        chatLayoutEditing: false,
+        isScrollPaused: false,
+        hasTopChatBanner: true,
+        hasChannelCardBtn: true,
+        focusedArea: 'osd-top',
+        focusedControl: 'channel-card',
+      }),
+      { kind: 'focus-target', target: 'chat-event-action' }
+    );
+
+    assert.deepEqual(
+      resolvePlayerNavIntent('ArrowLeft', {
+        osdVisible: true,
+        hasOpenModal: false,
+        hasOpenMenu: false,
+        chatMode: 'overlay',
+        chatLayoutEditing: false,
+        isScrollPaused: false,
+        hasTopChatBanner: true,
+        hasChannelCardBtn: true,
+        focusedArea: 'chat-event-action',
+      }),
+      { kind: 'focus-target', target: 'channel-card' }
+    );
+
+    assert.deepEqual(
+      resolvePlayerNavIntent('ArrowDown', {
+        osdVisible: true,
+        hasOpenModal: false,
+        hasOpenMenu: false,
+        chatMode: 'overlay',
+        chatLayoutEditing: false,
+        isScrollPaused: false,
+        hasChannelCardBtn: true,
+        focusedArea: 'osd-top',
+        focusedControl: 'channel-card',
+      }),
+      { kind: 'focus-target', target: 'quality' }
+    );
   });
 });

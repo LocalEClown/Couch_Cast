@@ -54,6 +54,7 @@ export interface StreamChannel {
   thumbnail: string;
   avatarUrl?: string;
   uptime: string;
+  startedAt?: string;
   accentColor: string;
   isFeatured?: boolean;
   isLiveDirectory?: boolean;

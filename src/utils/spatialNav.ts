@@ -696,8 +696,10 @@ export interface PlayerNavSnapshot {
     | 'back'
     | 'channels-tab'
     | 'follow'
+    | 'channel-card'
     | null;
   hasFloatingPill?: boolean;
+  hasChannelCardBtn?: boolean;
 }
 
 export type PlayerNavIntent =
@@ -714,6 +716,7 @@ export type PlayerNavIntent =
         | 'back'
         | 'channels-tab'
         | 'follow'
+        | 'channel-card'
         | 'play'
         | 'live'
         | 'volume'
@@ -808,15 +811,39 @@ export function resolvePlayerNavIntent(
       state.focusedArea === 'chat-overlay-box')
   ) {
     if (state.focusedArea === 'chat-event-action') {
-      return { kind: 'focus-target', target: 'follow' };
+      return { kind: 'focus-target', target: state.hasChannelCardBtn ? 'channel-card' : 'follow' };
     }
     return { kind: 'focus-target', target: 'quality' };
+  }
+
+  if (
+    direction === 'ArrowLeft' &&
+    state.focusedArea === 'osd-top' &&
+    state.focusedControl === 'channel-card'
+  ) {
+    return { kind: 'focus-target', target: 'follow' };
   }
 
   if (
     direction === 'ArrowRight' &&
     state.focusedArea === 'osd-top' &&
     state.focusedControl === 'follow'
+  ) {
+    if (state.hasChannelCardBtn) {
+      return { kind: 'focus-target', target: 'channel-card' };
+    }
+    if (state.hasTopChatBanner) {
+      return { kind: 'focus-target', target: 'chat-event-action' };
+    }
+    if (state.chatMode === 'overlay') {
+      return { kind: 'focus-target', target: 'chat-overlay-box' };
+    }
+  }
+
+  if (
+    direction === 'ArrowRight' &&
+    state.focusedArea === 'osd-top' &&
+    state.focusedControl === 'channel-card'
   ) {
     if (state.hasTopChatBanner) {
       return { kind: 'focus-target', target: 'chat-event-action' };
@@ -844,7 +871,10 @@ export function resolvePlayerNavIntent(
       ) {
         return { kind: 'focus-target', target: 'floating-pill' };
       }
-      if (direction === 'ArrowDown' && state.focusedControl === 'follow') {
+      if (
+        direction === 'ArrowDown' &&
+        (state.focusedControl === 'follow' || state.focusedControl === 'channel-card')
+      ) {
         return { kind: 'focus-target', target: 'quality' };
       }
       const mapped = resolvePlayerVerticalShortcut(direction, {
